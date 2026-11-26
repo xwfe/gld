@@ -558,7 +558,7 @@ gld node run --config node.json
 不会把网络停机当成重复节点。Hub 关停返回 HTTP503，可重试。Ctrl-C 可中断连接、退避和收尾等待，
 退出节点连接进程；这不表示已开始的同步工具被强制取消，也不回滚已经执行的动作。
 
-先在 Hub 调 `list_workspaces`，找到 `kind: node` 的项目，用它的 `id` 调 `read_file`，例如 `{"workspace":"<节点项目句柄>","path":"README.md"}`。不要传目标机的路径或本地项目 ID。句柄由机器和项目的稳定 ID 决定，同名项目不能互换；离线后仍可识别，但不会改在 Hub 本机或经 CCNM 读取。
+先在 Hub 调 `list_workspaces`，找到 `kind: node` 的项目，用它的 `id` 调 `read_file`，例如 `{"workspace":"<节点项目句柄>","path":"README.md"}`。不要传目标机的路径或本地项目 ID。完整的 `n_` 节点句柄不按名称匹配；就算本机项目恰好同名，也须用那个项目自己的 ID 访问。节点句柄由机器和项目的稳定 ID 决定，同名项目不能互换；离线后仍可识别，但不会改在 Hub 本机或经 CCNM 读取。
 
 目录中的 `tools: ["read_file"]` 是当前协议可用的操作。Hub 先按本次 grant 的项目范围查句柄；节点验证已配对 Hub 的签名，再检查请求项目、共享名单以及本地项目的读取限制。客户端传入的 `_meta` 不作为身份。写 grant 经这条链也只得到一次文件读取权限；`workspace_context`、图片、补丁、命令和会话控制不在这一步开放。读回包的 `_meta["gld/workspace"]` 标明实际节点项目。
 

@@ -1,5 +1,18 @@
 use super::*;
 
+#[test]
+fn a_missing_native_handle_never_resolves_to_a_local_name() {
+    let selector = crate::nodes::workspace_handle("machine", "absent-project");
+    let (_root, profile) = workspace(&selector, &[("README.md", "local")]);
+    let local_id = profile.id.clone();
+    let members = [Member::Local(profile)];
+    assert!(resolve_member(&members, &local_id).is_ok());
+    let Err(error) = resolve_member(&members, &selector) else {
+        panic!("native handle resolved by name")
+    };
+    assert_eq!(error["error"]["code"], "WORKSPACE_NOT_IN_HUB");
+}
+
 #[derive(Default)]
 struct Bridge {
     fail_members: std::sync::atomic::AtomicBool,

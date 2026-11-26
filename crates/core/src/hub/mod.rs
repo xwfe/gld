@@ -1441,6 +1441,16 @@ fn read_only_allows(name: &str) -> bool {
 /// 不复用命令行的 `-w` 解析：那边还认路径、报错教人跑 `gld workspace list`，
 /// 而这里的读者是模型，候选列表只能来自 hub 成员——漏出其他工作区的名字就是泄露。
 fn resolve_member<'a>(members: &'a [Member], selector: &str) -> Result<&'a Member, Value> {
+    // 已发出的原生句柄只能按 ID 解析。摘掉节点或过滤授权后，不能落到碰巧同名的本机目录。
+    if selector
+        .strip_prefix("n_")
+        .is_some_and(crate::nodes::config::valid_id)
+    {
+        return members
+            .iter()
+            .find(|m| matches!(m, Member::Native(_)) && m.id() == selector)
+            .ok_or_else(|| workspace_not_in_hub(selector, members));
+    }
     if let Some(found) = members.iter().find(|member| member.id() == selector) {
         return Ok(found);
     }
@@ -1468,7 +1478,11 @@ fn resolve_member<'a>(members: &'a [Member], selector: &str) -> Result<&'a Membe
             }
         }
     }
-    Err(tool_err(WorkspaceError::ToolDetails {
+    Err(workspace_not_in_hub(selector, members))
+}
+
+fn workspace_not_in_hub(selector: &str, members: &[Member]) -> Value {
+    tool_err(WorkspaceError::ToolDetails {
         code: "WORKSPACE_NOT_IN_HUB",
         message: format!(
             "No workspace \"{selector}\" in this hub. Available: {}",
@@ -1477,7 +1491,7 @@ fn resolve_member<'a>(members: &'a [Member], selector: &str) -> Result<&'a Membe
         category: "validation",
         retryable: false,
         details: json!({ "available": members.iter().map(member_ref).collect::<Vec<_>>() }),
-    }))
+    })
 }
 
 fn workspace_required(tool: &str, members: &[Member]) -> Value {
