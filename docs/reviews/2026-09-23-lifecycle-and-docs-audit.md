@@ -6428,3 +6428,21 @@ CLI 帮助、MCP 工具表或 `docs/concepts.md`；`task_plan.md` 状态未改�
 - 没有更换本机二进制、重启本机守护进程或改动真实 grant。
 
 **对 §155 的更正（审查方要求，旧节不改）：**§155 范围段写的「task_plan 状态未改」已被 798f689 推翻，D19-A 行已改成 A1 样例已落。
+
+## 156. 2026-11-26：D18-C 的 CCNM 写会话归属
+
+在 `637448d` 上通过 Hub 工具入口连续两次调用 `remote_coding_begin`，同一调用方拿到了不同的句柄。
+原实现分开保存句柄与连接：begin 每次另发句柄，call 检查句柄后可再开连接，end 检查后按成员 ID 摘连接。
+
+- `a20ba02` 将每个成员的写连接、稳定 CallerId、成员配置和句柄放在同一条租约内（`crates/core/src/bridge/session/coding.rs`）。握手成功才交付句柄；
+  关闭先停止接收新调用，再等已经发出的调用返回。没有向 daemon、执行代或节点协议加字段。
+- 合成传输：六个同主体并发 begin 只开一次；同一 grant 的两个 OAuth client_id 不共享写槽；
+  握手中移除成员、排队调用遇到 end、旧 end 到达新会话、只读收紧后恢复及旧成员快照晚到都覆盖。
+  断线不重开，另一个成员不等本成员关闭。会话组 31 条、Hub 定向组 78 条通过；三条并发用例额外各跑 25 次，无失败。既有网络 grant 拒绝用例仍通过。
+- macOS 上用真实 **ccnm 1.0.0**（二进制 SHA-256 前 16 位 `55c3beaba19ca844`）运行 `ccnm_background_lifecycle` 的三个用例。远端进程由隔离的本机管道启动：
+  后台命令在另一调用方尝试 begin/end 后仍存活，原主体保持原句柄；正常结束会话或连接超时后进程退出。这里没有经过 SSH。
+- 在隔离的 `GLD_HOME` 下，`a20ba02` 通过 `cargo build --workspace --locked`、`cargo test --workspace --all-targets --locked`
+  （**76 个目标，1574 passed / 0 failed / 0 ignored**）、严格 Clippy 和格式检查；同一源码也通过最低支持版本 Rust 1.89 的全仓 all-targets 检查。
+
+本节不作为网络 grant 写入或原生节点转发的验收：尚未接按 GrantId 撤销 CCNM 租约，也未用网络客户端验 Selected / All 远端写入。
+未操作真实 grant、替换本机二进制、重启正在使用的守护进程或推送。

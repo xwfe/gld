@@ -348,7 +348,7 @@ NodeBridge 不新增关闭方法，丢弃 Arc 也不能替代显式关闭。执�
 `gld_host::nodes`；节点本地执行、配对持久化、共享传输和成员模型留 core。
 D18-A 的原生节点身份转换和转发明确返回 `AUTH_NOT_READY`，没有旧主凭据映射或本机执行回退。
 C 必须接通新 grant 与目标机共享权限的交集，并验证旧节点拒绝行为后，才能恢复客户端经节点执行；
-CCNM 写入也要先完成按 CallerId 隔离的唯一写租约，不新增独立 RemoteCoding 服务能力。
+CCNM 的写租约由 core 的 `bridge::session` 按成员和 CallerId 管理。Hub 在调用连接层之前检查权限，持有租约本身不授予远端写权限。
 
 ## daemon：协议与进程
 
