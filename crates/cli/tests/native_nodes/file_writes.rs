@@ -59,9 +59,8 @@ fn explicit_local_write_permissions_do_not_authorize_legacy_forwarded_metadata()
         true
     );
     let before = std::fs::read(&path).unwrap();
-    assert_node_auth_pending(&NodeProcess::start(&machine, &path).rejected());
+    wait_catalog(&hub, &path, &mut NodeProcess::start(&machine, &path));
     assert_eq!(std::fs::read(&path).unwrap(), before);
-    assert_no_native_projects(&hub);
 
     for metadata in [
         json!({"gld.node":{"hub_id":registration["hub_id"],"subject":"local","read_only":false}}),

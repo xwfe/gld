@@ -6,28 +6,28 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
-use serde_json::Value;
-use sha2::{Digest, Sha256};
+use gld_core::nodes::identity::forwarded_meta;
+use gld_core::nodes::transport::{PeerError, HUB_CALL_TIMEOUT};
+use gld_protocol::node::{Catalog, CAPABILITY, READ_FILE, VERSION};
+use serde::Deserialize;
+use serde_json::{json, Value};
 
 use gld_core::auth::AuthContext;
-use gld_core::bridge::session::Offered;
 use gld_core::hub::NodeBridge;
 use gld_core::nodes::config::{self, AuthenticatedMachine};
 use gld_core::nodes::hub_key::MessageSigner;
-use gld_core::nodes::NativeMember;
+use gld_core::nodes::{workspace_handle, NativeMember};
 use gld_core::tools::workspace::{tool_err, wrap_tool_result, WorkspaceError};
 
 use super::connection::{Connection, ConnectionError};
 
 const HANDSHAKE: Duration = Duration::from_secs(10);
-const AUTH_NOT_READY_MESSAGE: &str =
-    "Native node authorization forwarding is not connected; no workspace tool was called.";
 
 struct Entry {
     generation: String,
     authenticated: AuthenticatedMachine,
     connection: Option<Arc<Connection>>,
-    offered: Option<Offered>,
+    read_projects: Option<Vec<config::NodeProject>>,
     retired: bool,
 }
 
@@ -76,7 +76,7 @@ impl Nodes {
                 generation: generation.clone(),
                 authenticated,
                 connection: None,
-                offered: None,
+                read_projects: None,
                 retired: false,
             },
         );
@@ -99,7 +99,7 @@ impl Nodes {
                     && entry.authenticated.machine.credential_sha256 == machine.credential_sha256
                     && entry.authenticated.machine.credential_generation
                         == machine.credential_generation
-                    && entry.offered.is_some()
+                    && entry.read_projects.is_some()
                     && entry.connection.as_ref().is_some_and(|c| !c.is_closed())
             });
             for project in &machine.projects {
@@ -110,7 +110,7 @@ impl Nodes {
                     remote_workspace_id: project.id.clone(),
                     online,
                     revoked: machine.revoked,
-                    tool_profile: project.tool_profile.clone(),
+                    tool_profile: "read-only".into(),
                 });
             }
         }
@@ -119,12 +119,125 @@ impl Nodes {
 
     pub fn call(
         &self,
-        _auth: &AuthContext,
-        _member: &NativeMember,
-        _name: &str,
-        _args: Value,
+        auth: &AuthContext,
+        member: &NativeMember,
+        name: &str,
+        mut args: Value,
     ) -> Value {
-        failure("AUTH_NOT_READY", AUTH_NOT_READY_MESSAGE, false)
+        if name != READ_FILE {
+            return failure(
+                "NODE_TOOL_NOT_ALLOWED",
+                "This native protocol only permits read_file; nothing was sent.",
+                false,
+            );
+        }
+        let target = &member.remote_workspace_id;
+        if workspace_handle(&member.machine_id, target) != member.id {
+            return failure(
+                "NODE_TARGET_MISMATCH",
+                "Native project handle does not match the target.",
+                false,
+            );
+        }
+        let meta = match forwarded_meta(auth, &member.id, target) {
+            Ok(meta) => meta,
+            Err(_) => {
+                return failure(
+                    "NODE_AUTH_REQUIRED",
+                    "No project read authority for this native target.",
+                    false,
+                )
+            }
+        };
+        let Some(arguments) = args.as_object_mut() else {
+            return failure("INVALID_ARGUMENT", "Expected an arguments object.", false);
+        };
+        arguments.remove("_meta");
+        arguments.insert("workspace".into(), json!(target));
+        let live = {
+            let entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+            entries.get(&member.machine_id).and_then(|entry| {
+                if entry.retired {
+                    return None;
+                }
+                let project = entry
+                    .read_projects
+                    .as_ref()?
+                    .iter()
+                    .find(|p| &p.id == target)?;
+                let confirmed = NativeMember {
+                    id: member.id.clone(),
+                    machine_id: member.machine_id.clone(),
+                    remote_workspace_id: project.id.clone(),
+                    name: format!("{}/{}", entry.authenticated.machine.name, project.name),
+                    online: true,
+                    revoked: false,
+                    tool_profile: project.tool_profile.clone(),
+                };
+                Some((
+                    entry.connection.clone()?,
+                    entry.authenticated.clone(),
+                    confirmed,
+                ))
+            })
+        };
+        let Some((connection, authenticated, confirmed)) = live else {
+            return match config::snapshot() {
+                Err(_) => failure(
+                    "NODE_REGISTRY_UNAVAILABLE",
+                    "Cannot read the node registry.",
+                    true,
+                ),
+                Ok((_, machines))
+                    if machines
+                        .iter()
+                        .any(|m| m.id == member.machine_id && m.revoked) =>
+                {
+                    failure(
+                        "MACHINE_REVOKED",
+                        "This machine credential was revoked; nothing was sent.",
+                        false,
+                    )
+                }
+                _ => failure(
+                    "MACHINE_OFFLINE",
+                    "No ready connection for this native project.",
+                    true,
+                ),
+            };
+        };
+        match connection.with_peer(|peer| {
+            match config::is_current(&authenticated) {
+                Ok(true) => {}
+                Ok(false) => {
+                    return Ok(failure(
+                        "NODE_AUTH_REQUIRED",
+                        "Node registration is no longer current.",
+                        false,
+                    ))
+                }
+                Err(_) => {
+                    return Ok(failure(
+                        "NODE_REGISTRY_UNAVAILABLE",
+                        "Cannot read the node registry.",
+                        true,
+                    ))
+                }
+            }
+            peer.call_tool_with_meta(READ_FILE, args, meta, HUB_CALL_TIMEOUT)
+                .map(|result| tag_result(result, &confirmed))
+        }) {
+            Ok(result) => result,
+            Err(ConnectionError::Busy) => failure(
+                "MACHINE_BUSY",
+                "The native node is busy; nothing was sent.",
+                true,
+            ),
+            Err(ConnectionError::Closed) => {
+                failure("MACHINE_OFFLINE", "The native connection is closed.", true)
+            }
+            Err(ConnectionError::Peer(error)) => peer_failure(error),
+        }
     }
 
     /// 持久凭据变更后收回失效连接。锁内读当前代次，避免较早的清理误关新连接。
@@ -219,7 +332,11 @@ impl Reservation {
 }
 
 impl Nodes {
-    fn validate_reservation(&self, machine_id: &str, generation: &str) -> Result<(), String> {
+    fn validate_reservation(
+        &self,
+        machine_id: &str,
+        generation: &str,
+    ) -> Result<AuthenticatedMachine, String> {
         let authenticated = {
             let entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
             if self.stopped.load(Ordering::Acquire) {
@@ -235,7 +352,7 @@ impl Nodes {
         if !config::is_current(&authenticated)? {
             return Err("INVALID_NODE_CREDENTIALS".into());
         }
-        Ok(())
+        Ok(authenticated)
     }
 
     fn initialize(
@@ -245,24 +362,26 @@ impl Nodes {
         connection: &Arc<Connection>,
     ) -> Result<(), String> {
         self.validate_reservation(machine_id, generation)?;
-        // Protocol negotiation needs no caller authority. Project discovery must wait for
-        // the trusted forwarding contract; it must never impersonate a local operator.
-        connection
+        let result = connection
             .with_peer(|peer| {
-                peer.initialize("gld-hub", HANDSHAKE)?;
-                peer.list_tools(HANDSHAKE)?;
-                Ok(())
+                peer.initialize_with_capabilities(
+                    "gld-hub",
+                    json!({"experimental":{CAPABILITY:VERSION}}),
+                    HANDSHAKE,
+                )
             })
-            .map_err(|error| {
-                match error {
-                    ConnectionError::Busy => "NODE_PROTOCOL_BUSY",
-                    ConnectionError::Closed => "NODE_CONNECTION_CLOSED",
-                    ConnectionError::Peer(_) => "NODE_PROTOCOL_HANDSHAKE_FAILED",
-                }
-                .to_string()
-            })?;
-        self.validate_reservation(machine_id, generation)?;
-        Err(format!("AUTH_NOT_READY: {AUTH_NOT_READY_MESSAGE}"))
+            .map_err(|_| "Native node initialization failed")?;
+        let catalog = parse_read_catalog(&result)?;
+        // 数据层在写锁内复核凭据代次；目录落盘不占用其他节点的连接表。
+        let authenticated = self.validate_reservation(machine_id, generation)?;
+        config::update_projects(&authenticated, &catalog)?;
+        let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        let entry = entries
+            .get_mut(machine_id)
+            .filter(|e| !e.retired && e.generation == generation)
+            .ok_or("NODE_CONNECTION_REPLACED")?;
+        entry.read_projects = Some(catalog);
+        Ok(())
     }
 }
 
@@ -280,10 +399,73 @@ impl Drop for Reservation {
     }
 }
 
-fn workspace_handle(machine_id: &str, workspace_id: &str) -> String {
-    let encoded = serde_json::to_vec(&(machine_id, workspace_id)).expect("string pair");
-    let digest = format!("{:x}", Sha256::digest(encoded));
-    format!("n_{}", &digest[..32])
+fn parse_read_catalog(result: &Value) -> Result<Vec<config::NodeProject>, String> {
+    let catalog: Catalog =
+        Catalog::deserialize(&result["capabilities"]["experimental"][CAPABILITY])
+            .map_err(|_| "Missing or invalid native authorization protocol")?;
+    if catalog.version != VERSION {
+        return Err("Unsupported native authorization protocol".into());
+    }
+    Ok(catalog
+        .projects
+        .into_iter()
+        .map(|p| config::NodeProject {
+            id: p.id,
+            name: p.name,
+            tool_profile: "read-only".into(),
+        })
+        .collect())
+}
+
+fn tag_result(mut result: Value, member: &NativeMember) -> Value {
+    let old = result.get("structuredContent").cloned();
+    if let Some(structured) = result
+        .get_mut("structuredContent")
+        .and_then(Value::as_object_mut)
+    {
+        structured.insert("hub_workspace".into(), member.listed());
+    }
+    // 只同步 structuredContent 的等值 JSON 文本副本，不重写远端正文或图片。
+    let updated = result.get("structuredContent").cloned();
+    if let (Some(old), Some(updated), Some(content)) = (
+        old,
+        updated,
+        result.get_mut("content").and_then(Value::as_array_mut),
+    ) {
+        for block in content {
+            if block["type"] == "text"
+                && block["text"].as_str().is_some_and(|text| {
+                    serde_json::from_str::<Value>(text).is_ok_and(|value| value == old)
+                })
+            {
+                block["text"] = json!(updated.to_string());
+            }
+        }
+    }
+    if let Some(object) = result.as_object_mut() {
+        let meta = object.entry("_meta").or_insert_with(|| json!({}));
+        if !meta.is_object() {
+            *meta = json!({});
+        }
+        meta["gld/workspace"] = member.listed();
+    }
+    result
+}
+
+fn peer_failure(error: PeerError) -> Value {
+    match error {
+        PeerError::Unsupported { argument: Some(_), .. } =>
+            failure("NODE_ARGUMENT_UNSUPPORTED", "This node does not accept one of the supplied arguments; nothing was sent.", false),
+        PeerError::Unsupported { .. } =>
+            failure("NODE_TOOL_UNSUPPORTED", "This node does not offer this tool; nothing was sent.", false),
+        PeerError::Remote { .. } =>
+            failure("NODE_REQUEST_REJECTED", "The node rejected the JSON-RPC request.", false),
+        PeerError::Write(error) if error.kind() == std::io::ErrorKind::InvalidInput =>
+            failure("NODE_REQUEST_TOO_LARGE", "The request exceeds the node message limit; nothing was sent.", false),
+        PeerError::Write(error) if error.kind() == std::io::ErrorKind::NotConnected =>
+            failure("MACHINE_OFFLINE", "The selected machine is offline; nothing was sent.", true),
+        _ => failure("NODE_OUTCOME_UNKNOWN", "The connection failed before a valid reply arrived. The outcome is unknown; the request was not replayed.", false),
+    }
 }
 
 fn failure(code: &'static str, message: &str, retryable: bool) -> Value {
@@ -306,6 +488,21 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn missing_or_incompatible_catalog_is_not_a_read_capability() {
+        for value in [
+            json!(null),
+            json!({"projects":[]}),
+            json!({"version":0,"projects":[]}),
+            json!({"version":VERSION,"projects":[{"id":"p","name":"p","write":true}]}),
+        ] {
+            assert!(parse_read_catalog(
+                &json!({"capabilities":{"experimental":{CAPABILITY:value}}})
+            )
+            .is_err());
+        }
+    }
+
+    #[test]
     fn workspace_handles_are_stable_and_machine_scoped() {
         assert_eq!(
             workspace_handle("one", "api"),
@@ -320,7 +517,46 @@ mod tests {
     }
 
     #[test]
-    fn no_identity_can_use_the_retired_node_forwarding_path() {
+    fn a_selected_handle_cannot_be_retargeted_by_a_generation() {
+        let project = "1".repeat(32);
+        let machine = "2".repeat(32);
+        let handle = workspace_handle(&machine, &project);
+        let auth = AuthContext::verified_mcp(
+            "hub",
+            Grant {
+                id: "selected".into(),
+                name: "selected".into(),
+                scope: ProjectScope::Selected(vec![handle.clone()]),
+                permissions: GrantPermissions::default(),
+                status: GrantStatus::Active,
+            },
+            CredentialKind::Token,
+            McpSubject::Token,
+        )
+        .unwrap();
+        let mut other = NativeMember {
+            id: handle,
+            name: "ignored".into(),
+            machine_id: machine,
+            remote_workspace_id: "3".repeat(32),
+            online: true,
+            revoked: false,
+            tool_profile: "commands".into(),
+        };
+        let nodes = Nodes::new();
+        assert_eq!(
+            nodes.call(&auth, &other, READ_FILE, json!({}))["structuredContent"]["error"]["code"],
+            "NODE_TARGET_MISMATCH"
+        );
+        other.id = workspace_handle(&other.machine_id, &other.remote_workspace_id);
+        assert_eq!(
+            nodes.call(&auth, &other, READ_FILE, json!({}))["structuredContent"]["error"]["code"],
+            "NODE_AUTH_REQUIRED"
+        );
+    }
+
+    #[test]
+    fn no_identity_can_send_an_exec_request_over_the_read_protocol() {
         let nodes = Nodes::new();
         let member = NativeMember {
             id: "n_project".into(),
@@ -366,7 +602,7 @@ mod tests {
             let result = nodes.call(&auth, &member, "exec_command", json!({"cmd": "unused"}));
             assert_eq!(
                 result["structuredContent"]["error"]["code"],
-                "AUTH_NOT_READY"
+                "NODE_TOOL_NOT_ALLOWED"
             );
             assert_eq!(result["isError"], true);
         }

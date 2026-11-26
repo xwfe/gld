@@ -207,8 +207,7 @@ fn cli_join_pairs_only_selected_projects_through_tls_and_preserves_confirmation_
     );
 
     assert_no_daemon(&machine);
-    assert_node_auth_pending(&NodeProcess::start(&machine, &config).rejected());
-    assert_no_native_projects(&hub);
+    wait_catalog(&hub, &config, &mut NodeProcess::start(&machine, &config));
     assert_eq!(std::fs::read(&config).unwrap(), saved_bytes);
     assert_eq!(
         std::fs::read_to_string(machine.project.path().join("api/README.md")).unwrap(),

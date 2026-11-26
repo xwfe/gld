@@ -4,7 +4,7 @@ gld 里有十来个概念，名字看着都认识，但**默认值和边界**跟
 这篇只讲"它是什么、什么时候该用、用错了会怎样"，具体怎么配大多在各自的文档里（浏览器那节例外，配置步骤就写在这里）。
 
 > **新授权的客户端接入仍在分步实现。**统一身份、授权存储和内核权限边界已落地；
-> HTTP MCP 的 API token、OAuth access/refresh 和 URL 入口（`/mcp/connect/<secret>`）已在宿主接通；未绑定隧道与原生节点转发仍拒绝。
+> HTTP MCP 的 API token、OAuth access/refresh 和 URL 入口（`/mcp/connect/<secret>`）已在宿主接通；未绑定隧道仍拒绝；原生节点目前只转发获准项目的 `read_file`。
 > 三类凭据的材料签发与轮换内核已具备，统一 CLI 与其他入口尚未接通，不能据此配置真实客户端。
 > Actions 的独立认证仍支持。后续接入顺序见 [RFC-0015](rfc/0015-unified-client-access.md)，本页不代表已上线。
 
@@ -257,11 +257,9 @@ Windows 启动变量，不继承用户 API 密钥或现有执行器配置，并�
 
 ### 原生 gld 节点：项目读写与凭据管理
 
-> D18-A 保留节点配置、登记和连接管理，但客户端身份转换与转发暂返回 `AUTH_NOT_READY`；
-> 本节的项目工具行为须在 C 完成新 grant 与目标机权限交集后恢复验证，不沿用旧服务主凭据授权。
+> D18 源码现已支持原生节点读取共享文件。Hub 和节点均需支持节点授权协议 1，不需要 CCNM、SSH 或其他执行工具；旧节点不能按“缺字段等于只读”接入。
 
-目标机可以主动连回同一个 Hub，Hub 再用已有的项目工具读写目标机文件。
-共享项目默认只读；文件写入和跑命令须由目标机本地操作员逐项目明确开启。
+目标机主动连回 Hub。目标机配置的可写和可执行名单是权限上限；当前网络调用即使在这些名单内也只允许读文件。
 已有预置凭据也可继续使用。设计见 [RFC-0013](rfc/0013-native-machines-and-desktop.md)。
 
 #### 接入一台新机器
@@ -421,14 +419,14 @@ export HTTPS_PROXY=http://proxy.example.com:8080
 
 #### 让目标机跑命令
 
-默认不开。要开就在目标机点名项目，`gld join` 和 `gld node shares` 都用 `--run`：
+以下是目标机的本地授权配置；当前 D18 节点协议尚不转发命令。要配置就在目标机点名项目，`gld join` 和 `gld node shares` 都用 `--run`：
 
 ```bash
 gld node shares --config node.json --share api --share web --run api
 gld node run --config node.json
 ```
 
-这样 `api` 能写文件、能跑命令，`web` 只读。`--run` 自带文件写入，不用再写 `--write`：能跑命令就能改任何文件，
+这样为 `api` 配置的上限是写文件和跑命令，`web` 只读；这不表示当前网络协议已开放写入。`--run` 自带文件写入，不用再写 `--write`：能跑命令就能改任何文件，
 没有“能跑不能写”这一档。注意和 `gld grant` 不一样，那边 `--write` 就包含跑命令；节点这边 `--write` 不开放命令工具
 （有一种例外，见 [security.md](security.md#原生节点目标机认-hub-靠钉住的公钥不只靠证书)）。
 
@@ -560,56 +558,23 @@ gld node run --config node.json
 不会把网络停机当成重复节点。Hub 关停返回 HTTP503，可重试。Ctrl-C 可中断连接、退避和收尾等待，
 退出节点连接进程；这不表示已开始的同步工具被强制取消，也不回滚已经执行的动作。
 
-AI 先用 `list_workspaces` 选定目标，再用 `workspace_context`、`read_file` 读取项目；
-获准写入时，用原有 `patch_check` 预检、`apply_patch` 修改文件，继续传同一个 `workspace` 句柄。
-原生节点成员的 `kind` 是 `node`，名称为 `机器名/项目名`，并返回
-`machine_id`、`online`、`revoked`、`read_only`、`tool_profile`。其 `id` 是绑定机器与目标项目的 Hub 不透明句柄，
-每次调用传这一句柄；不同机器的同名项目不会混用。列表不把远端目录冒充成本机路径。
-成员目录在 Hub 持久保存，离线仍能识别原句柄，重连不会变成另一个项目。
-节点报告 `read_only=true` 时，目录的 `tool_profile` 为 `read-only`；允许文件写入时为 `file-write`。
-`file-write` 是节点目录的能力标记，不是 `gld set` 可设置的全局或本机工具档。
-旧节点未报告 `read_only` 时按只读处理；目录权限以最近一次发现为准，实际调用仍受目标机当前配置约束。
+先在 Hub 调 `list_workspaces`，找到 `kind: node` 的项目，用它的 `id` 调 `read_file`，例如 `{"workspace":"<节点项目句柄>","path":"README.md"}`。不要传目标机的路径或本地项目 ID。句柄由机器和项目的稳定 ID 决定，同名项目不能互换；离线后仍可识别，但不会改在 Hub 本机或经 CCNM 读取。
 
-本阶段在原有节点只读工具上只增加 `apply_patch`、`patch_check`；有效工具集取 Hub、节点上限、
-目标机显式共享和可写名单、本机项目工具档的交集。`confine-reads` 须持续开启，
-目标项目的 [Planning](#planning-三种模式)、路径与符号链接限制、敏感操作的 `confirm` 检查继续生效。
-补丁复用已有版本前置条件、写协调、落盘前复核和回滚；应按
-[文件版本规则](#文件版本别让补丁盖掉别人的改动) 传回 `expected_versions`。
-预检通过不保证稍后的写入通过，也不增加跨编辑器的原子 CAS 或断电恢复保证；
-回滚未完成时仍须先核对实际文件。文件授权不会开放命令启动、Agent 委派或节点配置管理。
-
-D18-A 不再把旧服务主凭据映射成节点全权，身份转换和转发统一拒绝并返回 `AUTH_NOT_READY`。
-C 的恢复条件是：Hub 从新 grant 重建已验证主体，节点核对 Hub，并把该 grant 的项目范围、write
-与目标机共享名单、读写/执行上限相交；客户端提供的内部身份不能作为依据。
-原始凭据不得随工具调用转发，不能回退成 LocalOperator，也不能因缺少新字段兼容旧节点。
-这些是切换前置条件，当前源码尚未完成该转发链。
-
-节点 `workspace_context` 只带项目内联说明及受路径边界约束的根目录
-`AGENTS.override.md`（存在时优先于 `AGENTS.md`）、`CLAUDE.md`、`GEMINI.md`。
-每份最多16 KiB，截断会提示继续读取。不会自动带出该账号的全局说明、Skill、用户级 Prompt
-或本机 MCP 转发；项目文件可通过普通读取工具按需访问。
-回包保留目标机的正文、图片和错误状态，只将 `hub_workspace` 和其等值 JSON 文本副本改成
-Hub 句柄，并在 `_meta["gld/workspace"]` 标注机器路由；目标机路径仍是目标机上的路径。
-`view_image` 是例外：节点消息只有 8 MiB，经目标机时回包里没有 `base64` 字段；默认只回图片块，也没有 `data_url`，
-`output=data_url` 时只留 `data_url`。本机项目的回包不变。
+目录中的 `tools: ["read_file"]` 是当前协议可用的操作。Hub 先按本次 grant 的项目范围查句柄；节点验证已配对 Hub 的签名，再检查请求项目、共享名单以及本地项目的读取限制。客户端传入的 `_meta` 不作为身份。写 grant 经这条链也只得到一次文件读取权限；`workspace_context`、图片、补丁、命令和会话控制不在这一步开放。读回包的 `_meta["gld/workspace"]` 标明实际节点项目。
 
 | 返回代码 | 含义与处理 |
 | --- | --- |
+| `NODE_PROTOCOL_UNSUPPORTED`（HTTP 426） | 节点授权版本缺失或不匹配；使用相互支持的版本，不降级重试 |
+| `NODE_TOOL_NOT_ALLOWED` | 此协议只转发 `read_file`，即使本机已配置写入或命令权限也不会执行 |
 | `MACHINE_ALREADY_CONNECTED`（HTTP 409） | 这台机器已有连接，先关闭原节点；不会把原连接挤掉 |
 | `MACHINE_OFFLINE` | 没有可用连接，本次未发送；不会改用 Hub 本机或另一个同名项目 |
 | `MACHINE_REVOKED` | 该机器的专用凭据已撤销，本次未发送；须由操作员轮换为新凭据后恢复 |
 | `MACHINE_BUSY` | 这台机器的连接忙了 5 秒还没空出来，本次未发送；稍后显式再调 |
-| `NODE_PROJECT_READ_ONLY` | 这个项目是只读共享，本次未发送；要写文件得目标机操作员用 `--write` 打开 |
-| `NODE_COMMANDS_NOT_ALLOWED` | 目标机没给这个项目开命令，什么都没跑；要开见[让目标机跑命令](#让目标机跑命令) |
-| `NODE_TOOL_UNSUPPORTED` | 节点握手工具表没有该工具，本次未发送；核对节点版本与文件写入授权 |
-| `NODE_ARGUMENT_UNSUPPORTED` | 节点不接受某个参数，本次未发送；核对参数后再调 |
 | `NODE_REQUEST_TOO_LARGE` | 请求超出节点消息上限，在写入网络前拒绝 |
-| `NODE_RESPONSE_TOO_LARGE` | 工具已在目标机执行，但结果超过 8 MiB 的节点消息上限被丢弃；连接照常。少要点输出再调，比如 `view_image` 调小 `max_bytes`（回包约为原图 1.33 倍，原图超过约 6 MiB 才会撞上；`output=data_url` 约 2.67 倍，超过约 3 MiB 就撞） |
-| `NODE_OUTCOME_UNKNOWN` | 已进入发送/等待阶段，但未收到有效回复；写入可能已完成，须先核对目标文件，不自动补发 |
+| `NODE_RESPONSE_TOO_LARGE` | 读结果超过 8 MiB，连接保留；减小读取范围再试 |
+| `NODE_OUTCOME_UNKNOWN` | 已进入发送/等待阶段，但未收到有效回复；本次结果未知，不自动补发 |
 
-收到 `NODE_OUTCOME_UNKNOWN` 后，保留原机器和项目句柄，重连后先读回受影响的文件，与原补丁核对；
-跑命令的先用 `list_runs` 查它起来没有。
-确认仍需修改时，再按最新内容和版本提交补丁；无法核实就保留结果未知，不因超时原样重试。
+当前只读协议断线不会重放请求。若仍需要文件，待原项目重新上线后显式再读。
 
 Hub 等一次回包最多 60 秒（工具自己最多等 30 秒，回包在路上再给 30 秒），调用一回包就返回。超过 60 秒才算超时，
 这时连接会被关、节点自动重连，调用方拿到 `NODE_OUTCOME_UNKNOWN`。单条消息写出去最多 30 秒，发满 8 MiB 至少要约 2.2 Mbps 的上行，
@@ -621,8 +586,7 @@ Hub 等一次回包最多 60 秒（工具自己最多等 30 秒，回包在路�
 
 初始化、读写、消息大小与单次工具等待均有上限；空闲期处理标准 WebSocket Ping/Pong 和关闭，
 旧连接确认关闭后才释放名额。一个机器的等待不占全局连接表锁，其他机器可独立处理请求。
-项目文件读写和命令都已接通，桌面仍后置。
-已有 ccnm 的 `remote_*` 契约继续独立使用。
+原生链路后续再接文件写入、命令与会话。已有 CCNM 的 `remote_*` 是可选的另一条链路。
 
 ### 成员还可以在别的机器上
 

@@ -37,6 +37,32 @@ impl Hub {
         Ok(hub)
     }
 
+    pub(crate) fn node_read_catalog(&self) -> Result<gld_protocol::node::Catalog, String> {
+        if !matches!(self.members, Members::Node(_)) {
+            return Err("Not a native node".into());
+        }
+        let (members, _) = self.snapshot()?;
+        let projects = members
+            .into_iter()
+            .filter_map(|m| match m {
+                Member::Local(p)
+                    if p.runtime.confine_reads
+                        && exposed_tool_names(&p.runtime.tool_profile).contains(&"read_file") =>
+                {
+                    Some(gld_protocol::node::Project {
+                        id: p.id,
+                        name: p.name,
+                    })
+                }
+                _ => None,
+            })
+            .collect();
+        Ok(gld_protocol::node::Catalog {
+            version: gld_protocol::node::VERSION,
+            projects,
+        })
+    }
+
     /// 只给节点接收层的测试用：跳过本机项目登记检查，不读数据目录。
     #[cfg(test)]
     pub(crate) fn for_node_tests(shared_ids: Vec<String>) -> Self {
@@ -256,7 +282,7 @@ mod tests {
     }
 
     #[test]
-    fn native_members_wait_for_scoped_forwarding_even_when_the_grant_names_them() {
+    fn a_node_scoped_identity_cannot_forward_to_another_native_node() {
         let local = AuthContext::local_operator();
         assert_eq!(visible_for(vec![native()], &local).len(), 1);
         let client = verified_project_caller("client", vec!["n_example".into()], true);

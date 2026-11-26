@@ -1,4 +1,5 @@
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 
 #[derive(Clone)]
 pub struct NativeMember {
@@ -23,6 +24,14 @@ impl NativeMember {
             "tool_profile": self.tool_profile,
             "read_only": self.read_only(),
             "commands": self.tool_profile == "commands",
+            "tools": [gld_protocol::node::READ_FILE],
         })
     }
+}
+
+/// Hub 项目范围绑定机器与项目的稳定 ID，不绑定显示名或连接代次。
+pub fn workspace_handle(machine_id: &str, workspace_id: &str) -> String {
+    let encoded = serde_json::to_vec(&(machine_id, workspace_id)).expect("string pair");
+    let digest = format!("{:x}", Sha256::digest(encoded));
+    format!("n_{}", &digest[..32])
 }

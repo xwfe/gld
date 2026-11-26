@@ -83,8 +83,7 @@ fn cli_sharing_changes_require_a_stopped_node_and_preserve_its_identity() {
     let mut reconnect: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     reconnect["hub_url"] = json!(format!("https://localhost:{}", relay.port));
     write_config(&machine, "sharing.json", &reconnect);
-    assert_node_auth_pending(&NodeProcess::start(&machine, &path).rejected());
-    assert_no_native_projects(&hub);
+    wait_catalog(&hub, &path, &mut NodeProcess::start(&machine, &path));
     assert_no_daemon(&machine);
 }
 

@@ -865,14 +865,13 @@ impl Hub {
                         category: "validation", retryable: false,
                     })));
                 }
-                let result = self.node_call(auth, native, canonical, args.clone());
-                if canonical == "server_info" && result["structuredContent"]["ok"] == true {
-                    // 工具在节点执行，但 connection 描述的是客户端当前连接的 Hub。
-                    let structured = self.with_connection_surface(result["structuredContent"].clone(), auth);
-                    let mut wrapped = wrap_mcp_tool_result(canonical, &args, structured);
-                    wrapped["_meta"] = result["_meta"].clone();
-                    return Ok(wrapped);
+                if canonical != gld_protocol::node::READ_FILE {
+                    return Ok(plain_result(tool_err(WorkspaceError::Tool {
+                        code:"NODE_TOOL_NOT_ALLOWED",message:"This native node currently offers read_file only.".into(),
+                        category:"permission",retryable:false,
+                    })));
                 }
+                let result = self.node_call(auth, native, canonical, args.clone());
                 Ok(result)
             }
             (Some(tool), Member::Remote(remote)) => {
@@ -1414,7 +1413,9 @@ fn visible_for(members: Vec<Member>, auth: &AuthContext) -> Vec<Member> {
         .into_iter()
         .filter(|member| {
             auth.allows_project(member.id())
-                && (auth.is_local_operator() || !matches!(member, Member::Native(_)))
+                && (!matches!(member, Member::Native(_))
+                    || auth.is_local_operator()
+                    || (auth.scope() == HUB_SCOPE && auth.grant().is_some()))
         })
         .collect()
 }

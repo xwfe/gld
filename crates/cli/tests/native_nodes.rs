@@ -348,13 +348,29 @@ fn assert_auth_not_ready(reply: &common::http::Reply) {
     assert_eq!(reply.header("cache-control"), Some("no-store"));
 }
 
-fn assert_node_auth_pending(error: &str) {
-    assert!(
-        error.contains("node inventory requires scoped authorization; legacy control credentials are not accepted"),
-        "a verified transport must reach the explicit authorization refusal: {error}"
-    );
-    assert!(!error.contains(TOKEN_A));
-    assert!(!error.contains(TOKEN_B));
+/// 等待已配对节点只发布配置点名的项目，不把 TCP 接通算成目录已生效。
+fn wait_catalog(hub: &Env, path: &Path, node: &mut NodeProcess) {
+    let cfg = gld_core::nodes::config::NodeConfig::load(path).unwrap();
+    wait_running(path);
+    wait_until("read-only shared catalog not published", || {
+        assert!(
+            node.0.as_mut().unwrap().try_wait().unwrap().is_none(),
+            "node exited before publication"
+        );
+        stored_machines(hub)
+            .iter()
+            .find(|m| m["id"] == cfg.machine_id)
+            .is_some_and(|m| {
+                m["projects"].as_array().is_some_and(|items| {
+                    items.len() == cfg.workspaces.len()
+                        && cfg.workspaces.iter().all(|id| {
+                            items
+                                .iter()
+                                .any(|p| p["id"] == *id && p["tool_profile"] == "read-only")
+                        })
+                })
+            })
+    });
 }
 
 fn wait_running(config: &Path) {
@@ -455,20 +471,35 @@ fn tls_gateway_and_machine_credentials_do_not_authorize_legacy_node_control() {
     for bearer in [None, Some(TOKEN_A)] {
         assert_auth_not_ready(&post_json(service.port, "/mcp", &request, bearer));
     }
+    // 旧节点就算持有正确机器凭据，也不能通过新协议的准入检查。
+    let path = format!(
+        "/nodes/v1/connect/{}",
+        registration_a["machine_id"].as_str().unwrap()
+    );
+    for version in [
+        "",
+        "x-gld-node-protocol: 0\r\n",
+        "x-gld-node-protocol: 1\r\nx-gld-node-protocol: 1\r\n",
+    ] {
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", service.port)).unwrap();
+        stream.set_read_timeout(Some(WAIT)).unwrap();
+        write!(stream, "GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nAuthorization: Bearer {TOKEN_A}\r\nx-gld-node-nonce: {}\r\n{version}\r\n",gld_core::nodes::hub_key::new_nonce().unwrap()).unwrap();
+        let mut status = String::new();
+        std::io::BufRead::read_line(&mut std::io::BufReader::new(stream), &mut status).unwrap();
+        assert!(status.starts_with("HTTP/1.1 426"), "{status}");
+    }
     let before = relay.connections();
     for (machine, path) in [(&machine_a, &config_a), (&machine_b, &config_b)] {
         let saved = std::fs::read(path).unwrap();
-        let error = NodeProcess::start(machine, path).rejected();
-        assert_node_auth_pending(&error);
+        wait_catalog(&hub, path, &mut NodeProcess::start(machine, path));
         assert_eq!(std::fs::read(path).unwrap(), saved);
         assert_no_daemon(machine);
     }
     assert_eq!(
         relay.connections(),
         before + 2,
-        "unsupported authorization must terminate without retrying"
+        "each paired machine uses one connection"
     );
-    assert_no_native_projects(&hub);
     for (machine, label) in [(&machine_a, "machine-a"), (&machine_b, "machine-b")] {
         for project in ["api", "web", "unshared"] {
             assert_eq!(
@@ -483,7 +514,7 @@ fn tls_gateway_and_machine_credentials_do_not_authorize_legacy_node_control() {
 }
 
 #[test]
-fn an_initial_network_outage_retries_then_stops_at_the_authorization_boundary() {
+fn an_initial_network_outage_retries_then_publishes_the_catalog() {
     let hub = Env::new();
     let service = hub.serve("local", "bearer");
     let relay = TlsRelay::new(service.port);
@@ -500,12 +531,12 @@ fn an_initial_network_outage_retries_then_stops_at_the_authorization_boundary() 
     });
     assert!(node.0.as_mut().unwrap().try_wait().unwrap().is_none());
     relay.set_available(true);
-    assert_node_auth_pending(&node.rejected());
+    wait_catalog(&hub, &path, &mut node);
+    node.stop();
     wait_until("refused connection was not released", || {
         relay.active.load(Ordering::SeqCst) == 0
     });
     assert_eq!(relay.peak.load(Ordering::SeqCst), 1);
-    assert_no_native_projects(&hub);
     assert_no_daemon(&machine);
 }
 
@@ -571,7 +602,7 @@ fn node_credential_rotation_preserves_identity_but_never_grants_project_authorit
     let mut value = config(&machine, &relay, &registration, TOKEN_A, &ids);
     value["hub_url"] = json!(format!("https://localhost:{}", relay.port));
     let path = write_config(&machine, "rotated.json", &value);
-    assert_node_auth_pending(&NodeProcess::start(&machine, &path).rejected());
+    wait_catalog(&hub, &path, &mut NodeProcess::start(&machine, &path));
     let args = [
         "--json",
         "node",
@@ -618,10 +649,12 @@ fn node_credential_rotation_preserves_identity_but_never_grants_project_authorit
             .contains("401"));
         value["credential"] = json!(token);
         write_config(&machine, "rotated.json", &value);
-        let error = NodeProcess::start(&machine, &path).rejected();
-        assert_node_auth_pending(&error);
-        assert!(!error.contains(token));
-        assert_no_native_projects(&hub);
+        let before = relay.connections();
+        let mut node = NodeProcess::start(&machine, &path);
+        wait_until("rotated credential did not connect", || {
+            relay.connections() > before
+        });
+        wait_catalog(&hub, &path, &mut node);
     }
     assert_no_daemon(&machine);
 }

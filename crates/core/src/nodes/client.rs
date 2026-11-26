@@ -12,9 +12,9 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_tungstenite::tungstenite::{client::IntoClientRequest, protocol::Message};
 use tokio_tungstenite::{Connector, MaybeTlsStream, WebSocketStream};
 
-use crate::bridge::peer::PROTOCOL_VERSION;
 use crate::hub::Hub;
 use crate::tools::workspace::{tool_err_code, wrap_tool_result};
+use gld_transport::peer::PROTOCOL_VERSION;
 
 use super::config::NodeConfig;
 use super::hub_key::{
@@ -140,6 +140,10 @@ fn node_request(
             .map_err(|_| "invalid node credential header".to_string())?;
     credential.set_sensitive(true);
     request.headers_mut().insert("authorization", credential);
+    request.headers_mut().insert(
+        gld_protocol::node::VERSION_HEADER,
+        gld_protocol::node::VERSION.into(),
+    );
     Ok(request)
 }
 
@@ -630,79 +634,65 @@ where
         }
         let method = body.get("method").and_then(Value::as_str).unwrap_or("");
         if method == "initialize" {
-            if body
-                .pointer("/params/protocolVersion")
-                .and_then(Value::as_str)
-                != Some(PROTOCOL_VERSION)
+            use gld_protocol::node::{CAPABILITY, VERSION};
+            if initialized
+                || body["params"]["protocolVersion"] != PROTOCOL_VERSION
+                || body["params"]["capabilities"]["experimental"][CAPABILITY] != VERSION
             {
-                let _ = send_response(
-                    &mut socket,
-                    rpc_error(&body, -32602, "Unsupported protocolVersion"),
-                )
-                .await;
-                return Err(Failure::permanent(
-                    "node Hub protocolVersion is unsupported",
-                ));
+                let reason = "Unsupported native node authorization protocol";
+                send_response(&mut socket, rpc_error(&body, -32602, reason)).await?;
+                return Err(Failure::permanent(reason));
             }
+            let handler = hub.clone();
+            let catalog = tokio::task::spawn_blocking(move || handler.node_read_catalog())
+                .await
+                .map_err(|_| Failure::permanent("Node inventory worker failed"))?
+                .map_err(Failure::permanent)?;
+            send_response(&mut socket, json!({"jsonrpc":"2.0","id":body["id"],"result":{
+                "protocolVersion": PROTOCOL_VERSION, "serverInfo":{"name":"gld-node","version":crate::VERSION},
+                "capabilities":{"experimental":{CAPABILITY:catalog}}
+            }})).await?;
             initialized = true;
-        } else if !initialized {
-            let _ = send_response(
+            continue;
+        }
+        if !initialized {
+            send_response(
                 &mut socket,
                 rpc_error(&body, -32600, "Initialize the node first"),
             )
-            .await;
+            .await?;
             return Err(Failure::permanent(
                 "node Hub did not initialize the connection",
             ));
         }
-        // Peer 初始化通知后可立即发 tools/list；通知没有响应，也不占 RPC 槽。
         if method == "notifications/initialized" {
             continue;
         }
-        let auth = if method == "tools/call" {
-            match auth_from_meta(
-                &body["params"],
-                &config.hub_id,
-                &config.workspaces,
-                &config.writable_workspaces,
-            ) {
-                Ok(auth) => auth,
-                Err(_) => {
-                    send_response(
-                        &mut socket,
-                        rpc_error(&body, -32602, "Native node caller authorization is unavailable; legacy metadata is not accepted"),
-                    )
-                    .await?;
-                    continue;
-                }
-            }
-        } else {
+        if method != "tools/call" {
             send_response(
                 &mut socket,
-                rpc_error(
-                    &body,
-                    -32602,
-                    "Native node authorization protocol is not supported yet",
-                ),
+                rpc_error(&body, -32601, "Unsupported native node method"),
             )
             .await?;
-            return Err(Failure::permanent(
-                "node inventory requires scoped authorization; legacy control credentials are not accepted",
-            ));
+            continue;
+        }
+        let auth = match auth_from_meta(&body["params"], &config.hub_id, &config.workspaces) {
+            Ok(auth) => auth,
+            Err(reason) => {
+                send_response(&mut socket, rpc_error(&body, -32602, &reason)).await?;
+                continue;
+            }
         };
-        let tool_call = method == "tools/call";
         let handler = hub.clone();
         let response = tokio::task::spawn_blocking(move || {
             let mut response = handler.handle_request(&auth, &body).0;
-            if tool_call
-                && body.pointer("/params/name").and_then(Value::as_str) == Some("view_image")
-            {
+            if body.pointer("/params/name").and_then(Value::as_str) == Some("view_image") {
                 keep_one_image_copy(&mut response);
             }
             response
         });
         match wait_response(&mut socket, response, shutdown, stability).await? {
-            CallOutcome::Response(result) => send_result(&mut socket, result, tool_call).await?,
+            CallOutcome::Response(result) => send_result(&mut socket, result, true).await?,
             CallOutcome::End(end) => return Ok(end),
         }
     }

@@ -252,7 +252,7 @@ async fn a_relay_cannot_alter_a_hub_message_even_when_it_keeps_the_signature_tag
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_signed_initialize_reaches_the_explicit_authorization_refusal() {
+async fn a_signed_legacy_initialize_is_refused_before_inventory() {
     use super::super::hub_key::{generate_private_key, HubKey, MessageSigner};
     let project = "d".repeat(32);
     let key = Arc::new(HubKey::from_stored(&generate_private_key().unwrap()).unwrap());
@@ -297,7 +297,7 @@ async fn a_signed_initialize_reaches_the_explicit_authorization_refusal() {
     assert_eq!(answered["error"]["code"], -32602);
     assert_eq!(
         answered["error"]["message"],
-        "Native node authorization protocol is not supported yet"
+        "Unsupported native node authorization protocol"
     );
     assert!(answered.get("result").is_none(), "{answered}");
     let failure = tokio::time::timeout(Duration::from_secs(5), serving)
@@ -308,7 +308,7 @@ async fn a_signed_initialize_reaches_the_explicit_authorization_refusal() {
     assert_eq!(failure.retry, reconnect::Retry::Never);
     assert_eq!(
         failure.message,
-        "node inventory requires scoped authorization; legacy control credentials are not accepted"
+        "Unsupported native node authorization protocol"
     );
 }
 

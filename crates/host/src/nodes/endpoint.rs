@@ -85,6 +85,9 @@ pub async fn upgrade(
         (Some(value), None) => value.to_str().ok().map(str::to_owned),
         _ => None,
     };
+    let mut versions = headers.get_all(gld_protocol::node::VERSION_HEADER).iter();
+    let expected = gld_protocol::node::VERSION.to_string();
+    let supported = matches!((versions.next(),versions.next()),(Some(v),None) if v.to_str().ok() == Some(expected.as_str()));
     let admitted = tokio::task::spawn_blocking(move || {
         let authenticated = config::authenticate(&machine_id, &credential).map_err(|error| {
             if error == config::AUTH_FAILED {
@@ -97,6 +100,9 @@ pub async fn upgrade(
         let binding = nonce
             .and_then(|nonce| Binding::new(&authenticated.hub_id, &machine_id, &nonce).ok())
             .ok_or("NODE_NONCE_REQUIRED")?;
+        if !supported {
+            return Err("NODE_PROTOCOL_UNSUPPORTED");
+        }
         let key = config::signing_key().map_err(|_| "NODE_HUB_KEY_UNAVAILABLE")?;
         let hub_id = authenticated.hub_id.clone();
         let reservation = nodes.reserve(authenticated)?;
@@ -112,6 +118,9 @@ pub async fn upgrade(
     let (hub_id, proof, signer, reservation) = match admitted {
         Ok(Ok(admitted)) => admitted,
         Ok(Err("INVALID_NODE_CREDENTIALS")) => return StatusCode::UNAUTHORIZED.into_response(),
+        Ok(Err(code @ "NODE_PROTOCOL_UNSUPPORTED")) => {
+            return (StatusCode::UPGRADE_REQUIRED, Json(json!({"error":code}))).into_response()
+        }
         Ok(Err("HUB_STOPPING")) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
         Ok(Err(code @ "NODE_NONCE_REQUIRED")) => {
             return (StatusCode::BAD_REQUEST, Json(json!({"error":code}))).into_response()
