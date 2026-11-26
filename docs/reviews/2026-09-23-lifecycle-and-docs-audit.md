@@ -6458,3 +6458,15 @@ CLI 帮助、MCP 工具表或 `docs/concepts.md`；`task_plan.md` 状态未改�
 - macOS 全仓 `cargo test --workspace --all-targets --locked`：**76 个目标，1577 passed / 0 failed / 0 ignored**。其中 `app_cleanup` 验证了首次回调前撤销已落盘、至少 35 秒后用原 GrantId 再次回调。全仓构建、严格 Clippy、格式及 Rust 1.89 的 all-targets 检查均通过。
 
 本轮没有开放网络 grant 写入。执行代分发、App 持久撤销与真实 ccnm 管道分别验证，不是经真实 HTTP/SSH 或跨机、跨代的端到端写入验收。未改动机器上的实际授权，也未部署。
+
+## 158. 2026-11-26：D18-C 的 CCNM 网络写入按项目授权
+
+在 `ed7c691` 上，有项目写权限的 Selected grant 在 `tools/list` 中仍看不到 `remote_coding_begin`。修正后（`e6518e1`），Hub 先按当前成员和稳定项目 ID 过滤，再用同一写入判断生成工具表、成员模式、错误提示并处理写会话调用。没有修改 daemon 或执行代协议。
+
+- 真实 daemon / 回环 HTTP：新增成员对 All 可见；删除后同名重加不会继承 Selected 的范围。只读 grant、只读成员和范围外成员硬发 begin 分别被拒。该用例指定不存在的 bridge，即使没有安装 ccnm 也会区分“未通过授权”和“已授权但程序起不来”。
+- 真实 **ccnm 1.0.0** 本机管道：同一 Selected grant 经动态注册和 PKCE 接入两个 OAuth 客户端。第一位用自己的句柄通过 `remote_apply_patch` 写出文件；第二位和另一个 grant 用该句柄均被拒，磁盘上没有生成被拒的文件。AllProjects token 在写槽占用时得到 busy，但可以为授权后新增的另一个成员开写会话。
+- 不先 end、不重启 daemon，从隔离 CLI 撤销 Selected grant 后，两个 OAuth access token 均得到 401。AllProjects token 用另一个成员的原句柄写出文件，随后还能在原成员上取得不同的新句柄并写入。
+- 单元测试覆盖：token 轮换后旧凭据失效，新凭据复用原句柄；收紧 write 后即使有句柄也不能调用、关闭或重新开写。只读 Hub 和 Actions 身份不取得 CCNM 写权限；带 write 的 URL 身份没有因此取得 Hub 的服务或委派能力。
+- macOS、隔离 `GLD_HOME`，在 `e6518e1` 上运行 `cargo test --workspace --all-targets --locked`：**77 个目标，1581 passed / 0 failed / 0 ignored**。全仓构建、严格 Clippy、格式及 Rust 1.89 的 all-targets 检查均通过。
+
+管道替代了 SSH；没有使用真实连接器、跨机部署或原生节点。运行中的 daemon 没有轮换命令，未把 core 的轮换测试当作 HTTP 热轮换验收。
