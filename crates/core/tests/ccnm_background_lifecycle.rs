@@ -25,11 +25,15 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use base64::Engine;
+use gld_core::auth::{
+    AuthContext, CallerId, CredentialKind, Grant, GrantPermissions, GrantStatus, McpSubject,
+    ProjectScope,
+};
 use gld_core::bridge::member::{CcnmMember, Mode};
-use gld_core::bridge::session::{Connections, Spawn};
+use gld_core::bridge::session::{CodingError, Connections, Spawn};
 use serde_json::{json, Value};
 
-const ANYONE: &str = "test-principal";
+static OWNER: std::sync::LazyLock<CallerId> = std::sync::LazyLock::new(CallerId::local_operator);
 
 /// 哪来的 ccnm。没有就整组跳过。
 fn ccnm_binary() -> Option<PathBuf> {
@@ -191,7 +195,7 @@ fn gone_within(pid: i32, within: Duration) -> bool {
 fn start_background(pool: &Connections, remote: &Remote, handle: &str) -> i32 {
     let started = pool
         .call_coding(
-            ANYONE,
+            &OWNER,
             &remote.member,
             handle,
             "exec_command",
@@ -222,14 +226,14 @@ fn a_foreground_call_past_the_budget_takes_the_background_commands_with_it() {
     let remote = remote(&ccnm);
     let pool = Connections::with_opener(Box::new(Spawn))
         .with_budgets(Duration::from_secs(300), Duration::from_secs(3));
-    let handle = pool.begin_coding(ANYONE, &remote.member).expect("开会话");
+    let handle = pool.begin_coding(&OWNER, &remote.member).expect("开会话");
     let pid = start_background(&pool, &remote, &handle);
     assert!(alive(pid), "后台命令该在跑");
 
     // 一条跑得比 hub 预算长的前台命令。远端会让它跑满 8 秒，hub 3 秒就放弃。
     let failed = pool
         .call_coding(
-            ANYONE,
+            &OWNER,
             &remote.member,
             &handle,
             "exec_command",
@@ -262,12 +266,35 @@ fn a_foreground_call_inside_the_budget_leaves_the_background_alone() {
     let remote = remote(&ccnm);
     let pool = Connections::with_opener(Box::new(Spawn))
         .with_budgets(Duration::from_secs(300), Duration::from_secs(20));
-    let handle = pool.begin_coding(ANYONE, &remote.member).expect("开会话");
+    let handle = pool.begin_coding(&OWNER, &remote.member).expect("开会话");
     let pid = start_background(&pool, &remote, &handle);
+
+    let other = AuthContext::verified_mcp(
+        "hub",
+        Grant {
+            id: "fixture".into(),
+            name: "fixture".into(),
+            scope: ProjectScope::AllProjects,
+            permissions: GrantPermissions {
+                write: true,
+                ..Default::default()
+            },
+            status: GrantStatus::Active,
+        },
+        CredentialKind::Token,
+        McpSubject::Token,
+    )
+    .unwrap();
+    assert!(matches!(
+        pool.begin_coding(other.id(), &remote.member),
+        Err(CodingError::WriterBusy)
+    ));
+    pool.end_coding(other.id(), &remote.member, &handle);
+    assert_eq!(pool.begin_coding(&OWNER, &remote.member).unwrap(), handle);
 
     let done = pool
         .call_coding(
-            ANYONE,
+            &OWNER,
             &remote.member,
             &handle,
             "exec_command",
@@ -278,7 +305,7 @@ fn a_foreground_call_inside_the_budget_leaves_the_background_alone() {
     assert!(alive(pid), "后台命令不该受影响");
 
     // 会话正常结束时才轮到它：ccnm 在连接结束前停掉这条连接起的所有命令。
-    pool.end_coding(ANYONE, &remote.member, &handle);
+    pool.end_coding(&OWNER, &remote.member, &handle);
     assert!(
         gone_within(pid, Duration::from_secs(10)),
         "会话关了，后台命令该跟着停——pid {pid} 还在"
@@ -321,10 +348,10 @@ fn a_projects_mcp_server_answers_through_the_real_pipe_and_goes_with_the_session
     .expect("写 .mcp.json");
 
     let pool = Connections::with_opener(Box::new(Spawn));
-    let handle = pool.begin_coding(ANYONE, &remote.member).expect("开会话");
+    let handle = pool.begin_coding(&OWNER, &remote.member).expect("开会话");
     let answered = pool
         .call_coding(
-            ANYONE,
+            &OWNER,
             &remote.member,
             &handle,
             "call_mcp_tool",
@@ -334,7 +361,7 @@ fn a_projects_mcp_server_answers_through_the_real_pipe_and_goes_with_the_session
     let pid: i32 = text_of(&answered).trim().parse().expect("回的是 pid");
     assert!(alive(pid), "server 该在跑");
 
-    pool.end_coding(ANYONE, &remote.member, &handle);
+    pool.end_coding(&OWNER, &remote.member, &handle);
     assert!(
         gone_within(pid, Duration::from_secs(25)),
         "会话结束，server 该跟着走——pid {pid} 还在，ppid {}",

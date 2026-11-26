@@ -661,6 +661,10 @@ remote_read_notebook   workspace=prod  path=a.ipynb       按 cell 读对面的 
 （跑命令，`cmd` 是 argv、`shell` 是一行 bash）、`remote_read_output`（分页读输出）、
 `remote_stop_command`（停掉后台命令）、`remote_call_mcp_tool`（用那台机器上的 MCP server：项目 `.mcp.json` 里声明的、执行账号装的，对面的 ccnm 有可转的才有）、`remote_coding_end`（关会话、放写锁）。
 
+同一调用方在会话还开着时重复 `remote_coding_begin`，会拿回原句柄，原来的输出和后台命令不变。
+一个成员一次只有一个写者。写槽被别的调用方占用或正在关闭时，Hub 返回 `REMOTE_WRITE_LOCK_BUSY`
+（`details.reason: writer_busy`），等它释放后再开。移除成员或把成员改成只读，Hub 核对成员名单后会收回旧句柄；再开放写入也要重开会话。旧句柄不能调用或关闭新会话。只读连接不占写槽。
+
 **长命令往后台放。**服务对一次远端调用最多等 60 秒，超了这条连接会被丢掉、coding 会话
 跟着结束（对面还会把这个会话起的命令一起停掉）。所以前台命令在这边封顶 50 秒：不给
 `timeout_ms` 就替你填上，要更久会被拒——那不是小气，是**替你躲开一次连坐**：一条跑过
@@ -925,8 +929,7 @@ token 默认 30 天，显式 `none` 表示不限期；URL 默认 8 小时、最�
   Actions 使用自己的工作区和主体，不因没有 MCP grant 变成本机操作员。
 - 所有网络 MCP 都必须走验证后的 McpClient；可信本机应用 / IPC 才能构造 LocalOperator。
   网络字段缺失、旧结构和不匹配身份不会回落到本机权限。
-- CCNM 的项目写入将与 grant 项目范围、write 和上游 max_mode 相交，不另加 RemoteCoding 服务能力；
-  C 必须先修好按 CallerId 归属的唯一写租约，其他主体占用时明确拒绝，不能抢占。当前网络写入仍未开放。
+- CCNM 写会话已按 CallerId 区分归属，网络 grant 的远端写入仍未开放。后续按项目范围、write 和成员 max_mode 取交集，不另加 RemoteCoding 服务能力。
 
 新授权独立保存到 `<数据目录>/access/v1/grants.json`，单写端先保存再发布共享快照；
 列表只返回授权和凭据元数据，不含秘密或摘要。撤销先提交 revoked，再清理该 grant 的命令和 Agent，

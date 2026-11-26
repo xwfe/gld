@@ -407,8 +407,9 @@ impl Hub {
     /// 按现在的成员名单收掉已经离开的成员。平时每次工具调用顺手做；切换后旧代可能再也收不到调用，
     /// 宿主定期叫它做一次，不然被 `gld rm` 的项目在旧代里起的命令就没人收了。
     pub fn reconcile(&self) -> Result<(), String> {
+        let before = self.connections.before_member_snapshot();
         let (members, _) = self.snapshot()?;
-        self.forget_departed(&members)
+        self.forget_departed(&members, before)
             .map_err(|error| error.message())
     }
 
@@ -756,6 +757,7 @@ impl Hub {
             }));
         }
 
+        let before = self.connections.before_member_snapshot();
         let (members, settings) = match self.snapshot() {
             Ok(snapshot) => snapshot,
             Err(error) => {
@@ -769,7 +771,7 @@ impl Hub {
         };
         // 用完整名单：按 grant 过滤之后再判"谁离开了"，就会把别的成员当成走了、
         // 停掉它们的命令。
-        if let Err(error) = self.forget_departed(&members) {
+        if let Err(error) = self.forget_departed(&members, before) {
             return Ok(plain_result(tool_err(error)));
         }
         self.relay.retain(&settings.relayed_mcp_servers);
@@ -1083,7 +1085,7 @@ impl Hub {
         };
         match self
             .connections
-            .call_coding(&auth.tag(), member, handle, tool.remote_name, forwarded)
+            .call_coding(auth.id(), member, handle, tool.remote_name, forwarded)
         {
             Ok(result) => tag_remote(result, member, Mode::Coding),
             Err(error) => plain_result(coding_failure(tool.name, member, error)),
@@ -1119,23 +1121,23 @@ impl Hub {
                 .get(remote_tools::HANDLE_ARG)
                 .and_then(Value::as_str)
                 .unwrap_or_default();
-            self.connections.end_coding(&auth.tag(), member, handle);
+            self.connections.end_coding(auth.id(), member, handle);
             // 幂等：句柄本来就没了也报成功。调用方重试一次关闭不该拿到失败，
             // 而"已经关了"和"刚刚关掉"对它是同一件事。
             return plain_result(tool_ok(json!({
                 "closed": true,
                 "workspace": remote_ref(member),
-                "note": "The write lock on that machine is released. Any output_ref from this session is gone."
+                "note": "Only a matching session is closed and loses its output refs. An old or unrecognized handle does not release another session's write lock."
             })));
         }
-        match self.connections.begin_coding(&auth.tag(), member) {
+        match self.connections.begin_coding(auth.id(), member) {
             Ok(handle) => plain_result(tool_ok(json!({
                 "coding_handle": handle,
                 "workspace": remote_ref(member),
                 "tools": remote_tools::CODING_TOOLS.iter().map(|t| t.name).collect::<Vec<_>>(),
                 "note": "This holds the write lock on that machine. Call remote_coding_end as soon as you are done; it also ends by itself after a few idle minutes, and its output_ref values do not survive that."
             }))),
-            Err(error) => plain_result(remote_failure(remote_tools::CODING_BEGIN, member, error)),
+            Err(error) => plain_result(coding_failure(remote_tools::CODING_BEGIN, member, error)),
         }
     }
 
@@ -1242,7 +1244,7 @@ impl Hub {
     ///
     /// 远端那半是 RFC-0002 5.1「成员删除/权限收紧/配置变化须使对应旧会话
     /// 失效」——操作员把成员摘出去了，正在开着的 bridge 不能还留着。
-    fn forget_departed(&self, members: &[Member]) -> Result<(), WorkspaceError> {
+    fn forget_departed(&self, members: &[Member], before: u64) -> Result<(), WorkspaceError> {
         let departed: Vec<CachedContext> = {
             let mut contexts = self
                 .contexts
@@ -1271,12 +1273,11 @@ impl Hub {
         for cached in departed {
             cached.context.runtime.terminate_sessions_in_scope(scope);
         }
-        let still_here: Vec<String> = members
-            .iter()
-            .filter(|member| matches!(member, Member::Remote(_)))
-            .map(|member| member.id().to_string())
-            .collect();
-        self.connections.retain(&still_here);
+        self.connections.reconcile_members(before, |held| {
+            members
+                .iter()
+                .any(|member| matches!(member, Member::Remote(remote) if remote == held))
+        });
         Ok(())
     }
 
@@ -1662,6 +1663,17 @@ fn guard_message_line(stderr: &str) -> String {
 fn coding_failure(tool_name: &str, member: &CcnmMember, error: CodingError) -> Value {
     let tool = tool_name;
     match error {
+        // 握手失败时还没有发工具调用，不能把它报成写操作结果未知。
+        CodingError::Peer(error) if tool == remote_tools::CODING_BEGIN => {
+            remote_failure(tool, member, error)
+        }
+        CodingError::WriterBusy => tool_err(WorkspaceError::ToolDetails {
+            code: "REMOTE_WRITE_LOCK_BUSY",
+            message: format!("{tool} on {}: {error}", member.name),
+            category: "runtime",
+            retryable: true,
+            details: json!({ "workspace": remote_ref(member), "reason": "writer_busy" }),
+        }),
         CodingError::NoSuchSession => tool_err(WorkspaceError::ToolDetails {
             code: "REMOTE_CODING_HANDLE_UNKNOWN",
             message: format!("{tool} on {}: {error}", member.name),
@@ -3233,6 +3245,42 @@ mod tests {
         out["coding_handle"].as_str().expect("句柄").to_string()
     }
 
+    #[test]
+    fn repeating_begin_returns_the_same_live_writer() {
+        let fixture = coding_fixture(RemoteSpy::new());
+        let first = begin(&fixture);
+        assert_eq!(begin(&fixture), first, "重复 begin 不能发第二把钥匙");
+        assert_eq!(fixture.spy.opens(), 1);
+    }
+
+    #[test]
+    fn lowering_a_members_mode_retires_its_lease_even_if_coding_is_later_restored() {
+        let fixture = coding_fixture(RemoteSpy::new());
+        let first = begin(&fixture);
+        let Members::Fixed(members) = &fixture.hub.members else {
+            unreachable!()
+        };
+        members.lock().unwrap().remotes[0].max_mode = Mode::Read;
+        let refused = operator_call(
+            &fixture.hub,
+            remote_tools::CODING_BEGIN,
+            json!({"workspace": "prod"}),
+        );
+        assert_eq!(refused["error"]["code"], "REMOTE_IS_READ_ONLY");
+        assert!(!fixture.hub.holds_connection(&fixture.remote.id));
+        members.lock().unwrap().remotes[0].max_mode = Mode::Coding;
+        let next = begin(&fixture);
+        assert_ne!(first, next);
+        let stale = operator_call(
+            &fixture.hub,
+            "remote_read_output",
+            json!({"workspace":"prod", "coding_handle":first, "output_ref":"old"}),
+        );
+        assert_eq!(stale["error"]["code"], "REMOTE_CODING_HANDLE_UNKNOWN");
+        assert_eq!(fixture.spy.opens(), 2);
+        assert!(fixture.spy.calls().is_empty());
+    }
+
     /// 远端那台机器上的 ccnm 比这份名单老：**在 gld 这边就拒**，说清楚是
     /// 版本的事，而且调用一个字节都没发出去。
     #[test]
@@ -3803,6 +3851,10 @@ mod tests {
             max_mode: Mode::Coding,
         };
         let busy = coding_failure("remote_apply_patch", &member, CodingError::Busy);
+        let writer = coding_failure(remote_tools::CODING_BEGIN, &member, CodingError::WriterBusy);
+        assert_eq!(writer["error"]["code"], "REMOTE_WRITE_LOCK_BUSY");
+        assert_eq!(writer["error"]["details"]["reason"], "writer_busy");
+        assert_eq!(writer["error"]["retryable"], true);
         assert_eq!(busy["error"]["code"], "REMOTE_CODING_BUSY");
         assert_eq!(busy["error"]["retryable"], json!(true), "{busy}");
         assert!(
