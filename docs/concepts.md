@@ -656,7 +656,10 @@ remote_view_image      workspace=prod  path=shots/a.png   看对面的图（PNG/
 remote_read_notebook   workspace=prod  path=a.ipynb       按 cell 读对面的 Jupyter notebook
 ```
 
-**能写的远端项目**（默认就是，`--mode read` 的除外）还多六个，都要先 `remote_coding_begin` 拿一个句柄：
+先看 `list_workspaces`：远端项目的 `mode` 和 `tools` 是**这次连接**可用的模式和工具，而不是管理员配置的上限。项目必须仍在授权范围内，grant 有写权限、Hub 不是只读、成员也允许 coding，才会显示 `mode: coding`。指定项目按稳定 ID 匹配，删掉再同名添加不会继承授权；全部项目授权则能访问后来登记的成员。这里不需要 `--service-access`，远端 ccnm 仍可拒绝写入。
+写入被拒时，`GRANT_CANNOT_WRITE_REMOTE` 看调用方的项目写权限，`HUB_IS_READ_ONLY` 看 Hub 工具配置，`REMOTE_IS_READ_ONLY` 看成员模式。范围外项目按不存在处理。
+
+**能写的远端项目**多六个工具，先用 `remote_coding_begin` 拿句柄，再调用：
 `remote_apply_patch`（改文件，含整文件覆盖和改 notebook 的 cell）、`remote_exec_command`
 （跑命令，`cmd` 是 argv、`shell` 是一行 bash）、`remote_read_output`（分页读输出）、
 `remote_stop_command`（停掉后台命令）、`remote_call_mcp_tool`（用那台机器上的 MCP server：项目 `.mcp.json` 里声明的、执行账号装的，对面的 ccnm 有可转的才有）、`remote_coding_end`（关会话、放写锁）。
@@ -929,7 +932,7 @@ token 默认 30 天，显式 `none` 表示不限期；URL 默认 8 小时、最�
   Actions 使用自己的工作区和主体，不因没有 MCP grant 变成本机操作员。
 - 所有网络 MCP 都必须走验证后的 McpClient；可信本机应用 / IPC 才能构造 LocalOperator。
   网络字段缺失、旧结构和不匹配身份不会回落到本机权限。
-- CCNM 写会话已按 CallerId 区分归属，网络 grant 的远端写入仍未开放。后续按项目范围、write 和成员 max_mode 取交集，不另加 RemoteCoding 服务能力。
+- CCNM 使用[远端项目的写会话](#成员还可以在别的机器上)。取得句柄不代替项目授权；远端项目工具也不授予 Hub 本机的 MCP 或 Agent 委派权限。
 
 新授权独立保存到 `<数据目录>/access/v1/grants.json`，单写端先保存再发布共享快照；
 列表只返回授权和凭据元数据，不含秘密或摘要。撤销先提交 revoked，再按 GrantId 清理命令、Agent 和 CCNM 写会话；首次清理后等 35 秒，再按原 ID 复查。
@@ -939,7 +942,7 @@ token 默认 30 天，显式 `none` 表示不限期；URL 默认 8 小时、最�
 稳定身份不等于固定权限：token 的 core 验证入口每次取得已提交的当前权限。
 权限收紧后，下一次调用的项目列表、上下文和实际操作同步受限；改名、轮换和重开存储仍使用原 CallerId。
 旧 caller 的运行和 Agent 记录保留原归属，不映射给新授权；同名新 GrantId 也不能继承前一份记录。
-这里描述的是已验证的内核边界，三类 HTTP 入口仍需后续接通。
+三种凭据的 HTTP 入口见[客户端接入](connect-clients.md)；原生节点的授权转发与 CCNM 写会话是两条不同的路径。
 
 旧 `profiles.json` 里的 grants 仅原样保留内容，缺省不会新建字段；不读取它进行认证，也不自动导入。
 新授权文件缺失而旧授权非空时，管理读取、轮换和撤销明确返回 `AUTH_REBUILD_REQUIRED`，要求新建 grant 并让客户端重新授权。

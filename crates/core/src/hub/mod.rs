@@ -697,9 +697,9 @@ impl Hub {
                 })
                 .collect();
             if !remotes.is_empty() {
-                // grant 一律不开远端写会话，见 coding_session。
-                let any_coding =
-                    auth.is_local_operator() && remotes.iter().any(|r| r.max_mode == Mode::Coding);
+                let any_coding = remotes
+                    .iter()
+                    .any(|r| self.ccnm_write_access(auth, r).is_ok());
                 tools.extend(remote_tools::definitions(any_coding));
             }
         }
@@ -781,7 +781,7 @@ impl Hub {
         self.relay.retain(&settings.relayed_mcp_servers);
         let members = visible_for(members, auth);
         if canonical == LIST_WORKSPACES {
-            let mut listed = self.node_catalog(&members);
+            let mut listed = self.node_catalog(&members, auth);
             if self.work_sessions_offered(&settings, auth) {
                 listed["work_sessions"] = json!({
                     "tool": work_sessions::TOOL,
@@ -894,22 +894,23 @@ impl Hub {
                     details: json!({ "workspace": member_ref(member) }),
                 },
             ))),
-            (None, Member::Remote(remote)) => Ok(plain_result(tool_err(
-                WorkspaceError::ToolDetails {
+            (None, Member::Remote(remote)) => {
+                let tools = remote_tool_names(self.ccnm_write_access(auth, remote).is_ok());
+                Ok(plain_result(tool_err(WorkspaceError::ToolDetails {
                     code: "TOOL_IS_LOCAL_ONLY",
                     message: format!(
                         "{canonical} runs on this machine, and {} is a remote ccnm workspace. Remote workspaces have their own tools: {}. They are a different contract, not the same tool over a network.",
                         remote.name,
-                        remote_tool_names().join(", ")
+                        tools.join(", ")
                     ),
                     category: "validation",
                     retryable: false,
                     details: json!({
                         "workspace": member_ref(member),
-                        "remote_tools": remote_tool_names(),
+                        "remote_tools": tools,
                     }),
-                },
-            ))),
+                })))
+            }
             (None, Member::Local(local)) => {
                 self.call_local(auth, canonical, local, &args, &settings, routed)
             }
@@ -1056,7 +1057,27 @@ impl Hub {
         }
     }
 
-    /// 要写的那三个工具：必须带一个还认的 coding 句柄。
+    /// 调用侧先按当前成员名单和稳定项目 ID 解析目标；这里判断该成员可否开写连接。
+    fn ccnm_write_access(
+        &self,
+        auth: &AuthContext,
+        member: &CcnmMember,
+    ) -> Result<(), (&'static str, &'static str)> {
+        if !auth.may_write_project() || (auth.grant().is_none() && !auth.is_local_operator()) {
+            return Err((
+                "GRANT_CANNOT_WRITE_REMOTE",
+                "Remote writing requires a project write grant.",
+            ));
+        }
+        if self.tool_profile == "read-only" {
+            return Err(("HUB_IS_READ_ONLY", "The hub is configured read-only."));
+        }
+        if member.max_mode == Mode::Read {
+            return Err(("REMOTE_IS_READ_ONLY", "The workspace is configured read-only. To allow writing, remove it and run `gld remote add <project>` again without --mode read."));
+        }
+        Ok(())
+    }
+
     fn call_coding(
         &self,
         auth: &AuthContext,
@@ -1065,8 +1086,8 @@ impl Hub {
         args: &Value,
         forwarded: Value,
     ) -> Value {
-        if !auth.is_local_operator() {
-            return remote_authorization_not_ready(member);
+        if let Err(why) = self.ccnm_write_access(auth, member) {
+            return remote_write_denied(member, why);
         }
         let Some(handle) = args
             .get(remote_tools::HANDLE_ARG)
@@ -1104,21 +1125,8 @@ impl Hub {
         member: &CcnmMember,
         args: &Value,
     ) -> Value {
-        // D18-C 建立受限身份转发和写租约前，网络主体不能开启或关闭远端写会话。
-        if !auth.is_local_operator() {
-            return remote_authorization_not_ready(member);
-        }
-        if member.max_mode < Mode::Coding {
-            return plain_result(tool_err(WorkspaceError::ToolDetails {
-                code: "REMOTE_IS_READ_ONLY",
-                message: format!(
-                    "Remote workspace {} is configured read-only, so it has no writing session. The operator raises that by removing it and running `gld remote add <project>` again without --mode read (coding is the default).",
-                    member.name
-                ),
-                category: "permission",
-                retryable: false,
-                details: json!({ "workspace": remote_ref(member) }),
-            }));
+        if let Err(why) = self.ccnm_write_access(auth, member) {
+            return remote_write_denied(member, why);
         }
         if tool == remote_tools::CODING_END {
             let handle = args
@@ -1411,13 +1419,10 @@ fn visible_for(members: Vec<Member>, auth: &AuthContext) -> Vec<Member> {
         .collect()
 }
 
-fn remote_authorization_not_ready(member: &CcnmMember) -> Value {
+fn remote_write_denied(member: &CcnmMember, (code, reason): (&'static str, &'static str)) -> Value {
     plain_result(tool_err(WorkspaceError::ToolDetails {
-        code: "GRANT_CANNOT_WRITE_REMOTE",
-        message: format!(
-            "Remote writing is unavailable to this client until scoped identity forwarding and write ownership are supported. Reading {} still works.",
-            member.name
-        ),
+        code,
+        message: format!("{}: {reason}", member.name),
         category: "permission",
         retryable: false,
         details: json!({ "workspace": remote_ref(member) }),
@@ -1500,7 +1505,7 @@ fn tool_not_in_workspace(tool: &str, member: &WorkspaceProfile, profile: &str) -
     })
 }
 
-fn list_workspaces(members: &[Member]) -> Value {
+fn list_workspaces(members: &[Member], can_code: impl Fn(&CcnmMember) -> bool) -> Value {
     tool_ok(json!({
         "workspaces": members
             .iter()
@@ -1522,13 +1527,16 @@ fn list_workspaces(members: &[Member]) -> Value {
                 }
                 // 远端不报 path：那是对面机器上的目录，gld 这边根本不知道，
                 // 报一个假的比不报更糟。也不报 node —— 模型路由只需要 id。
-                Member::Remote(remote) => json!({
-                    "id": remote.id,
-                    "name": remote.name,
-                    "kind": "remote",
-                    "mode": remote.max_mode.as_str(),
-                    "tools": remote_tool_names(),
-                }),
+                Member::Remote(remote) => {
+                    let coding = can_code(remote);
+                    json!({
+                        "id": remote.id,
+                        "name": remote.name,
+                        "kind": "remote",
+                        "mode": if coding { "coding" } else { "read" },
+                        "tools": remote_tool_names(coding),
+                    })
+                }
             })
             .collect::<Vec<_>>(),
         "count": members.len(),
@@ -1537,8 +1545,13 @@ fn list_workspaces(members: &[Member]) -> Value {
 }
 
 /// hub 暴露的远端工具名，用在报错和 `list_workspaces` 里。
-fn remote_tool_names() -> Vec<&'static str> {
-    remote_tools::READ_TOOLS.iter().map(|t| t.name).collect()
+fn remote_tool_names(with_coding: bool) -> Vec<&'static str> {
+    let mut names: Vec<_> = remote_tools::READ_TOOLS.iter().map(|t| t.name).collect();
+    if with_coding {
+        names.extend([remote_tools::CODING_BEGIN, remote_tools::CODING_END]);
+        names.extend(remote_tools::CODING_TOOLS.iter().map(|t| t.name));
+    }
+    names
 }
 
 fn member_ref(member: &Member) -> Value {
@@ -2971,7 +2984,7 @@ mod tests {
 
         let with_remote = remote_fixture(RemoteSpy::new());
         let listed = names(&with_remote.hub);
-        for expected in remote_tool_names() {
+        for expected in remote_tool_names(false) {
             assert!(listed.contains(&expected.to_string()), "{listed:?}");
         }
         // 本地工具一个没少。
@@ -3639,16 +3652,13 @@ mod tests {
             json!({ "workspace": "prod", "coding_handle": "rc-whatever",
                     "files": [{ "op": "delete", "path": "a.rs", "version": "1" }] }),
         );
-        assert_eq!(
-            forged["error"]["code"], "REMOTE_CODING_HANDLE_UNKNOWN",
-            "{forged}"
-        );
+        assert_eq!(forged["error"]["code"], "REMOTE_IS_READ_ONLY", "{forged}");
         assert_eq!(fixture.spy.opens(), 0, "还是一条都不该开");
     }
 
-    /// D18-C 受限转发与写租约落地前，客户端只能读取远端。
+    /// 只读 grant 可以读已授权成员，但硬发 begin 不会打开写连接。
     #[test]
-    fn a_client_grant_waits_for_remote_write_authorization() {
+    fn a_read_only_grant_cannot_open_a_remote_writer() {
         let fixture = coding_fixture(RemoteSpy::new());
         let reader = granted(McpSubject::Token, &[&fixture.remote.id], true);
         let ask = |tool: &str, args: Value| -> Value {
@@ -3875,10 +3885,10 @@ mod tests {
             json!({ "workspace":"prod" }),
         );
         assert_eq!(
-            refused["error"]["code"], "GRANT_CANNOT_WRITE_REMOTE",
+            refused["error"]["code"], "REMOTE_WRITE_LOCK_BUSY",
             "{refused}"
         );
-        assert_eq!(refused["error"]["retryable"], false, "{refused}");
+        assert_eq!(refused["error"]["retryable"], true, "{refused}");
         assert_eq!(fixture.spy.opens(), 1);
         let result = operator_raw_call(
             &fixture.hub,
@@ -4594,40 +4604,25 @@ mod tests {
         );
     }
 
-    /// 远端成员：grant（能写的也一样）开不了写会话，工具表里也没有 coding 那几个。
-    /// 一个远端成员同一时刻只有一条写连接，grant 开一个就把操作员正开着的顶掉了。
     #[test]
-    fn a_grant_opens_no_remote_writing_session() {
+    fn selected_and_all_grants_get_the_same_scoped_ccnm_writer() {
         let fixture = coding_fixture(RemoteSpy::new());
-        for read_only in [true, false] {
-            let holder = granted(McpSubject::Token, &[&fixture.remote.id], read_only);
-            let names = tool_names(&fixture.hub, &holder);
-            assert!(
-                !names.iter().any(|name| name == "remote_coding_begin"),
-                "{names:?}"
-            );
-            assert!(
-                names.iter().any(|name| name.starts_with("remote_")),
-                "{names:?}"
-            );
-            let refused = call_as(
-                &fixture.hub,
-                &holder,
-                "remote_coding_begin",
-                json!({ "workspace": "prod" }),
-            );
-            assert_eq!(
-                refused["error"]["code"], "GRANT_CANNOT_WRITE_REMOTE",
-                "{refused}"
-            );
-        }
-        assert_eq!(fixture.spy.opens(), 0, "被拒的调用不该连到远端");
-        assert!(
-            tool_names(&fixture.hub, &AuthContext::local_operator())
+        let selected = bearer_grant("selected", &[&fixture.remote.id]);
+        let all = bearer_grant("all", &[]);
+        for holder in [&selected, &all] {
+            assert!(tool_names(&fixture.hub, holder)
                 .iter()
-                .any(|name| name == "remote_coding_begin"),
-            "本机操作员仍可打开写会话"
-        );
+                .any(|name| name == remote_tools::CODING_BEGIN));
+            let call = |name, args| call_as(&fixture.hub, holder, name, args);
+            let opened = call(remote_tools::CODING_BEGIN, json!({"workspace":"prod"}));
+            let handle = opened["coding_handle"].as_str().expect("有效写句柄");
+            let closed = call(
+                remote_tools::CODING_END,
+                json!({"workspace":"prod","coding_handle": handle}),
+            );
+            assert_eq!(closed["closed"], true);
+        }
+        assert_eq!(fixture.spy.opens(), 2);
     }
 
     /// 项目关闭 confine-reads 时拒绝 MCP grant，本机操作员仍可使用。

@@ -40,6 +40,131 @@ fn request_auth(store: &AccessStore, id: &str) -> AuthContext {
         .unwrap()
 }
 
+#[test]
+fn ccnm_rotation_keeps_the_lease_but_a_handle_does_not_keep_write_authority() {
+    use crate::auth::GrantCreation;
+    let f = coding_fixture(RemoteSpy::new());
+    let home = tempfile::tempdir().unwrap();
+    let store = AccessStore::open_in(home.path()).unwrap();
+    let issued = store
+        .create_grant(
+            GrantCreation {
+                name: "rotate".into(),
+                scope: ProjectScope::Selected(vec![f.remote.id.clone()]),
+                permissions: GrantPermissions {
+                    write: true,
+                    ..Default::default()
+                },
+                kind: CredentialKind::Token,
+                ttl: None,
+                allowed_origins: vec![],
+            },
+            100,
+        )
+        .unwrap();
+    let reader = store.reader();
+    let authenticate = |secret: &str| {
+        reader.authenticate_token(HUB_SCOPE, &issued.record.credential.id, secret, 210)
+    };
+    let old = issued.secret.into_string();
+    let open = |auth: &AuthContext| {
+        call_as(
+            &f.hub,
+            auth,
+            remote_tools::CODING_BEGIN,
+            json!({"workspace":"prod"}),
+        )
+    };
+    let handle = open(&authenticate(&old).unwrap())["coding_handle"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let rotated = store.rotate_grant("rotate", None, 200).unwrap();
+    let secret = rotated.secret.into_string();
+    assert!(authenticate(&old).is_err());
+    assert_eq!(
+        open(&authenticate(&secret).unwrap())["coding_handle"],
+        handle
+    );
+    assert_eq!(f.spy.opens(), 1);
+
+    let mut record = rotated.record;
+    record.grant.permissions.write = false;
+    store.update(record).unwrap();
+    let restricted = authenticate(&secret).unwrap();
+    for tool in [
+        remote_tools::CODING_BEGIN,
+        remote_tools::CODING_END,
+        "remote_read_output",
+    ] {
+        let result = call_as(
+            &f.hub,
+            &restricted,
+            tool,
+            json!({"workspace":"prod","coding_handle":handle,"output_ref":"old"}),
+        );
+        assert_eq!(
+            result["error"]["code"], "GRANT_CANNOT_WRITE_REMOTE",
+            "{result}"
+        );
+    }
+    assert!(f.spy.calls().is_empty());
+}
+
+#[test]
+fn ccnm_coding_never_lifts_hub_or_identity_limits() {
+    let mut f = coding_fixture(RemoteSpy::new());
+    let project = bearer_grant("project", &[&f.remote.id]);
+    let url = AuthContext::verified_mcp(
+        HUB_SCOPE,
+        project.grant().unwrap().clone(),
+        CredentialKind::Url,
+        McpSubject::Url,
+    )
+    .unwrap();
+    let actions = AuthContext::actions(
+        "actions",
+        &f.remote.id,
+        gld_policy::ActionsSubject::ApiKey,
+        true,
+    )
+    .unwrap();
+    let begin = |hub: &Hub, auth: &AuthContext| {
+        call_as(
+            hub,
+            auth,
+            remote_tools::CODING_BEGIN,
+            json!({"workspace":"prod"}),
+        )
+    };
+    let names = tool_names(&f.hub, &url);
+    assert!(names.iter().any(|n| n == remote_tools::CODING_BEGIN));
+    assert!(!url.may_delegate() && !url.may_use_machine_mcp());
+    let handle = begin(&f.hub, &url)["coding_handle"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(
+        begin(&f.hub, &actions)["error"]["code"],
+        "GRANT_CANNOT_WRITE_REMOTE"
+    );
+    f.hub.tool_profile = "read-only".into();
+    for auth in [&project, &url, &AuthContext::local_operator()] {
+        assert!(!tool_names(&f.hub, auth)
+            .iter()
+            .any(|n| n == remote_tools::CODING_BEGIN));
+        assert_eq!(begin(&f.hub, auth)["error"]["code"], "HUB_IS_READ_ONLY");
+        let denied = call_as(
+            &f.hub,
+            auth,
+            "remote_apply_patch",
+            json!({"workspace":"prod","coding_handle":handle,"files":[]}),
+        );
+        assert_eq!(denied["error"]["code"], "HUB_IS_READ_ONLY");
+    }
+    assert!(f.spy.calls().is_empty());
+}
+
 fn count(hub: &Hub, auth: &AuthContext) -> u64 {
     call_as(hub, auth, LIST_WORKSPACES, json!({}))["count"]
         .as_u64()

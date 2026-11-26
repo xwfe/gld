@@ -94,8 +94,10 @@ impl Hub {
         }
     }
 
-    pub(super) fn node_catalog(&self, members: &[Member]) -> Value {
-        let mut listed = list_workspaces(members);
+    pub(super) fn node_catalog(&self, members: &[Member], auth: &AuthContext) -> Value {
+        let mut listed = list_workspaces(members, |remote| {
+            self.ccnm_write_access(auth, remote).is_ok()
+        });
         if matches!(self.members, Members::Node(_)) {
             if let Some(items) = listed["workspaces"].as_array_mut() {
                 for (member, item) in members.iter().zip(items) {
