@@ -6470,3 +6470,16 @@ CLI 帮助、MCP 工具表或 `docs/concepts.md`；`task_plan.md` 状态未改�
 - macOS、隔离 `GLD_HOME`，在 `e6518e1` 上运行 `cargo test --workspace --all-targets --locked`：**77 个目标，1581 passed / 0 failed / 0 ignored**。全仓构建、严格 Clippy、格式及 Rust 1.89 的 all-targets 检查均通过。
 
 管道替代了 SSH；没有使用真实连接器、跨机部署或原生节点。运行中的 daemon 没有轮换命令，未把 core 的轮换测试当作 HTTP 热轮换验收。
+
+## 159. 2026-11-26：不经 CCNM 的原生节点授权读文件
+
+`7d816d3` 定义节点授权协议 1，MCP 协议日期和 CCNM 初始化保持不变。`402818d` 将该协议接到配对节点：验过机器凭据后才检查版本；节点在钉住公钥的连接上验证签名，才向 Hub 发布显式共享的项目 ID 和名称。两端只放行 `read_file`。
+
+- 签名权限只包含原 GrantId、MCP 主体及凭据用途、单个节点项目和读文件权限，不传 Hub 全部成员或服务权限。节点端按连接确定的 HubId 隔离主体，并再次核对共享名单和实际请求目标。宿主独立核对机器与项目的稳定句柄，不接受调用参数中的身份。
+- 真实隔离进程：回环 HTTP MCP → Hub / 执行代 → WSS → 节点项目。Selected 只读 token 读到了目标机的 README；越界路径、另一个项目和未共享项目均被拒。即使 grant 有写权限、节点本地也已允许写入和命令，原生接口仍拒绝这两类操作，文件未变动。
+- 同一节点经网关和直连接入均能读取；执行代切换没有再开一条节点连接，停启 Hub 后原 token 和项目句柄仍可用；节点退出后读请求明确报离线。凭据正确但版本头缺失、旧值或重复的握手返回 HTTP 426；已签名但没有声明新授权能力的旧 Hub 初始化也被节点拒绝。
+- `e47db63` 补了句柄碰撞的负测：缺失的完整节点句柄不能按名字选中本机项目，同名本机项目仍可通过自己的 ID 访问。
+- `native_nodes` 的 33 项本机集成用例通过；从 PATH 去掉 CCNM 并取消 `CCNM_BIN` 后，单独重跑 `scoped_native_read_survives_generation_switch_and_hub_restart` 通过。没有改动或删除现有 CCNM 适配。
+- macOS，隔离 `GLD_HOME`：在 `e47db63` 上跑 `cargo test --workspace --all-targets --locked`，**77 个目标，1584 passed / 0 failed / 0 ignored**；全仓构建、严格 Clippy、格式与 Rust 1.89 的 all-targets 检查均通过。
+
+本轮不是完整的无 CCNM 开发流程验收：原生节点写文件、启动命令、读取输出和会话撤销尚未接通。未在不同物理机器、Windows 或 Linux 实机验证，未换装、推送或部署。
