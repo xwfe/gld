@@ -27,24 +27,11 @@ pub fn auth_to_wire(auth: &AuthContext) -> Result<WireAuth, String> {
         CallerIdentity::LocalOperator => Err("Local operator is not a network identity".into()),
         CallerIdentity::McpClient { subject, .. } => {
             let grant = auth.grant().ok_or("MCP grant authority is missing")?;
-            let credential_kind = match auth
-                .credential_kind()
-                .ok_or("Credential purpose is missing")?
-            {
-                CredentialKind::OAuth => WireCredentialKind::OAuth,
-                CredentialKind::Token => WireCredentialKind::Token,
-                CredentialKind::Url => WireCredentialKind::Url,
-            };
-            let subject = match subject {
-                McpSubject::OAuth { client_id } => WireMcpSubject::OAuth {
-                    client_id: client_id.clone(),
-                },
-                McpSubject::Token => WireMcpSubject::Token,
-                McpSubject::Url => WireMcpSubject::Url,
-                McpSubject::Tunnel { binding_id } => WireMcpSubject::Tunnel {
-                    binding_id: binding_id.clone(),
-                },
-            };
+            let credential_kind = kind_to_wire(
+                auth.credential_kind()
+                    .ok_or("Credential purpose is missing")?,
+            );
+            let subject = subject_to_wire(subject);
             Ok(WireAuth::Mcp {
                 entry,
                 subject,
@@ -82,17 +69,8 @@ pub fn auth_from_wire(auth: WireAuth) -> Result<AuthContext, String> {
             credential_kind,
             grant,
         } => {
-            let kind = match credential_kind {
-                WireCredentialKind::OAuth => CredentialKind::OAuth,
-                WireCredentialKind::Token => CredentialKind::Token,
-                WireCredentialKind::Url => CredentialKind::Url,
-            };
-            let subject = match subject {
-                WireMcpSubject::OAuth { client_id } => McpSubject::OAuth { client_id },
-                WireMcpSubject::Token => McpSubject::Token,
-                WireMcpSubject::Url => McpSubject::Url,
-                WireMcpSubject::Tunnel { binding_id } => McpSubject::Tunnel { binding_id },
-            };
+            let kind = kind_from_wire(credential_kind);
+            let subject = subject_from_wire(subject);
             AuthContext::verified_mcp(entry, grant_from_wire(grant), kind, subject)
         }
         WireAuth::Actions {
@@ -110,6 +88,44 @@ pub fn auth_from_wire(auth: WireAuth) -> Result<AuthContext, String> {
         }
     };
     auth.map_err(|error| error.to_string())
+}
+
+pub(crate) fn subject_to_wire(subject: &McpSubject) -> WireMcpSubject {
+    match subject {
+        McpSubject::OAuth { client_id } => WireMcpSubject::OAuth {
+            client_id: client_id.clone(),
+        },
+        McpSubject::Token => WireMcpSubject::Token,
+        McpSubject::Url => WireMcpSubject::Url,
+        McpSubject::Tunnel { binding_id } => WireMcpSubject::Tunnel {
+            binding_id: binding_id.clone(),
+        },
+    }
+}
+
+pub(crate) fn subject_from_wire(subject: WireMcpSubject) -> McpSubject {
+    match subject {
+        WireMcpSubject::OAuth { client_id } => McpSubject::OAuth { client_id },
+        WireMcpSubject::Token => McpSubject::Token,
+        WireMcpSubject::Url => McpSubject::Url,
+        WireMcpSubject::Tunnel { binding_id } => McpSubject::Tunnel { binding_id },
+    }
+}
+
+pub(crate) fn kind_from_wire(credential_kind: WireCredentialKind) -> CredentialKind {
+    match credential_kind {
+        WireCredentialKind::OAuth => CredentialKind::OAuth,
+        WireCredentialKind::Token => CredentialKind::Token,
+        WireCredentialKind::Url => CredentialKind::Url,
+    }
+}
+
+pub(crate) fn kind_to_wire(kind: CredentialKind) -> WireCredentialKind {
+    match kind {
+        CredentialKind::OAuth => WireCredentialKind::OAuth,
+        CredentialKind::Token => WireCredentialKind::Token,
+        CredentialKind::Url => WireCredentialKind::Url,
+    }
 }
 
 fn grant_to_wire(grant: &Grant) -> WireGrant {

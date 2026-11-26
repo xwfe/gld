@@ -205,11 +205,20 @@ impl<T: Transport> Peer<T> {
     /// 并且 stdout 上一个字都不说（它的冻结契约就是这么定的），所以这里
     /// 也不做「降级试试看」。
     pub fn initialize(&mut self, client_name: &str, timeout: Duration) -> Result<Value, PeerError> {
+        self.initialize_with_capabilities(client_name, json!({}), timeout)
+    }
+
+    pub fn initialize_with_capabilities(
+        &mut self,
+        client_name: &str,
+        capabilities: Value,
+        timeout: Duration,
+    ) -> Result<Value, PeerError> {
         let result = self.request(
             "initialize",
             json!({
                 "protocolVersion": PROTOCOL_VERSION,
-                "capabilities": {},
+                "capabilities": capabilities,
                 "clientInfo": { "name": client_name, "version": env!("CARGO_PKG_VERSION") }
             }),
             timeout,
