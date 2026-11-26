@@ -25,6 +25,14 @@ enum State {
 }
 
 impl Lease {
+    pub(super) fn is_closing(&self) -> bool {
+        matches!(self.state, State::Closing)
+    }
+
+    fn drain_target(&self) -> (String, Link) {
+        (self.member.id.clone(), self.connection.clone())
+    }
+
     fn handle(&self) -> Result<Option<String>, CodingError> {
         match &self.state {
             State::Opening => Ok(None),
@@ -107,8 +115,10 @@ impl Connections {
             }
         };
         let mut writers = self.writers();
-        let lease =
-            current(&mut writers, &member.id, &connection).ok_or(CodingError::SessionEnded)?;
+        // 握手时可能已按 GrantId 撤销。即使连接仍是同一条，也不能再发布句柄。
+        let lease = current(&mut writers, &member.id, &connection)
+            .filter(|lease| matches!(lease.state, State::Opening))
+            .ok_or(CodingError::SessionEnded)?;
         let handle = format!("rc-{}", uuid::Uuid::new_v4().simple());
         *live = Some(peer);
         lease.state = State::Open(handle.clone());
@@ -163,8 +173,43 @@ impl Connections {
             lease.state = State::Closing;
             lease.connection.clone()
         };
+        self.drain_writer(&member.id, &connection);
+    }
+
+    /// 返回前使该 grant 的所有写句柄失效；连接实际关闭可晚于返回。
+    pub fn revoke_grant_writers(self: &Arc<Self>, grant_id: &str) {
+        let closing: Vec<_> = self
+            .writers()
+            .values_mut()
+            .filter(|lease| lease.owner.grant_id() == Some(grant_id) && !lease.is_closing())
+            .map(|lease| {
+                lease.state = State::Closing;
+                lease.drain_target()
+            })
+            .collect();
+        // 先让所有匹配的句柄失效。远端收尾可能比宿主的控制请求等得久，
+        // 一个成员的在途调用也不该拖住另一个成员的后台命令。
+        for (id, connection) in closing {
+            let pool = Arc::clone(self);
+            crate::async_rt::handle().spawn_blocking(move || pool.drain_writer(&id, &connection));
+        }
+    }
+
+    pub(super) fn finish_closing_writers(&self) {
+        let closing: Vec<_> = self
+            .writers()
+            .values()
+            .filter(|lease| lease.is_closing())
+            .map(Lease::drain_target)
+            .collect();
+        for (id, connection) in closing {
+            self.drain_writer(&id, &connection);
+        }
+    }
+
+    fn drain_writer(&self, id: &str, connection: &Link) {
         let live = connection.lock().unwrap_or_else(|p| p.into_inner());
-        self.finish_close(&member.id, &connection, live);
+        self.finish_close(id, connection, live);
     }
 
     fn finish_close(&self, id: &str, connection: &Link, mut live: MutexGuard<'_, Option<Live>>) {

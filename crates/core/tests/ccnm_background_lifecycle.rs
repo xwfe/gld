@@ -21,13 +21,18 @@
 
 #![cfg(unix)]
 
+#[path = "common/isolated_home.rs"]
+mod isolated_home;
+
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use base64::Engine;
+use gld_core::app::App;
 use gld_core::auth::{
-    AuthContext, CallerId, CredentialKind, Grant, GrantPermissions, GrantStatus, McpSubject,
-    ProjectScope,
+    AccessStore, AuthContext, CallerId, CredentialKind, Grant, GrantCreation, GrantPermissions,
+    GrantStatus, McpSubject, ProjectScope,
 };
 use gld_core::bridge::member::{CcnmMember, Mode};
 use gld_core::bridge::session::{CodingError, Connections, Spawn};
@@ -192,10 +197,10 @@ fn gone_within(pid: i32, within: Duration) -> bool {
 }
 
 /// 起一个后台命令，返回它的 pid。
-fn start_background(pool: &Connections, remote: &Remote, handle: &str) -> i32 {
+fn start_background(pool: &Connections, owner: &CallerId, remote: &Remote, handle: &str) -> i32 {
     let started = pool
         .call_coding(
-            &OWNER,
+            owner,
             &remote.member,
             handle,
             "exec_command",
@@ -227,7 +232,7 @@ fn a_foreground_call_past_the_budget_takes_the_background_commands_with_it() {
     let pool = Connections::with_opener(Box::new(Spawn))
         .with_budgets(Duration::from_secs(300), Duration::from_secs(3));
     let handle = pool.begin_coding(&OWNER, &remote.member).expect("开会话");
-    let pid = start_background(&pool, &remote, &handle);
+    let pid = start_background(&pool, &OWNER, &remote, &handle);
     assert!(alive(pid), "后台命令该在跑");
 
     // 一条跑得比 hub 预算长的前台命令。远端会让它跑满 8 秒，hub 3 秒就放弃。
@@ -267,7 +272,7 @@ fn a_foreground_call_inside_the_budget_leaves_the_background_alone() {
     let pool = Connections::with_opener(Box::new(Spawn))
         .with_budgets(Duration::from_secs(300), Duration::from_secs(20));
     let handle = pool.begin_coding(&OWNER, &remote.member).expect("开会话");
-    let pid = start_background(&pool, &remote, &handle);
+    let pid = start_background(&pool, &OWNER, &remote, &handle);
 
     let other = AuthContext::verified_mcp(
         "hub",
@@ -309,6 +314,97 @@ fn a_foreground_call_inside_the_budget_leaves_the_background_alone() {
     assert!(
         gone_within(pid, Duration::from_secs(10)),
         "会话关了，后台命令该跟着停——pid {pid} 还在"
+    );
+}
+
+#[test]
+fn revoking_one_grant_stops_only_its_ccnm_background_command() {
+    let Some(ccnm) = ccnm_binary() else {
+        eprintln!("跳过：没找到 ccnm 二进制（设 CCNM_BIN，或先在 ccnm 仓 cargo build）");
+        return;
+    };
+    isolated_home::in_isolated_home(
+        "revoking_one_grant_stops_only_its_ccnm_background_command",
+        || {
+            const NOW: u64 = 1_800_000_000;
+            let (token_a, token_b) = {
+                let store = AccessStore::open_in(&gld_core::home::data_home().unwrap()).unwrap();
+                let issue = |name: &str| {
+                    let issued = store
+                        .create_grant(
+                            GrantCreation {
+                                name: name.into(),
+                                scope: ProjectScope::AllProjects,
+                                permissions: GrantPermissions {
+                                    write: true,
+                                    ..Default::default()
+                                },
+                                kind: CredentialKind::Token,
+                                ttl: None,
+                                allowed_origins: vec![],
+                            },
+                            NOW,
+                        )
+                        .unwrap();
+                    (issued.record.credential.id, issued.secret.into_string())
+                };
+                (issue("retire"), issue("keep"))
+            };
+            let app = App::load().unwrap();
+            let reader = app.access_reader().unwrap();
+            let verify =
+                |(id, secret): &(String, String)| reader.authenticate_token("hub", id, secret, NOW);
+            let a = verify(&token_a).unwrap();
+            let b = verify(&token_b).unwrap();
+            let first = remote(&ccnm);
+            let mut second = remote(&ccnm);
+            second.member.id = "second-member".into();
+            let pool = Arc::new(Connections::new());
+            let first_handle = pool.begin_coding(a.id(), &first.member).unwrap();
+            let keep_handle = pool.begin_coding(b.id(), &second.member).unwrap();
+            let first_pid = start_background(&pool, a.id(), &first, &first_handle);
+            let keep_pid = start_background(&pool, b.id(), &second, &keep_handle);
+
+            let writers = pool.clone();
+            let removed = app
+                .remove_grant_with_cleanup("retire", move |id, _| {
+                    writers.revoke_grant_writers(id);
+                    (0, 0)
+                })
+                .unwrap();
+            assert_eq!(Some(removed.grant.id.as_str()), a.id().grant_id());
+            assert!(verify(&token_a).is_err());
+            assert!(matches!(
+                pool.call_coding(
+                    a.id(),
+                    &first.member,
+                    &first_handle,
+                    "read_file",
+                    json!({"path":"hello.txt"})
+                ),
+                Err(CodingError::NoSuchSession)
+            ));
+            assert!(
+                gone_within(first_pid, Duration::from_secs(25)),
+                "被撤销会话的后台命令未停止"
+            );
+
+            let still_authorized = verify(&token_b).unwrap();
+            assert!(alive(keep_pid), "另一 grant 的后台命令不应被停止");
+            let read = pool
+                .call_coding(
+                    still_authorized.id(),
+                    &second.member,
+                    &keep_handle,
+                    "read_file",
+                    json!({"path":"hello.txt"}),
+                )
+                .unwrap();
+            assert_ne!(read["isError"], true, "{read}");
+            assert!(text_of(&read).contains("one"), "{read}");
+            pool.end_coding(b.id(), &second.member, &keep_handle);
+            assert!(gone_within(keep_pid, Duration::from_secs(10)));
+        },
     );
 }
 

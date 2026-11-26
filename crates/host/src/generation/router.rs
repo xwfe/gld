@@ -379,7 +379,7 @@ impl Router {
         Ok(reply["stopped"].as_u64().unwrap_or(0) as usize)
     }
 
-    /// 撤销 grant：它在哪一代起过命令都要停，全发。
+    /// 排空中的旧代也可能持有该 grant 的命令、Agent 或 CCNM 写会话。
     pub fn revoke_grant(&self, grant_id: &str) -> (usize, usize) {
         let mut totals = (0, 0);
         for link in self.routable() {
@@ -391,7 +391,7 @@ impl Router {
                     totals.0 += reply["stopped_commands"].as_u64().unwrap_or(0) as usize;
                     totals.1 += reply["stopped_agent_tasks"].as_u64().unwrap_or(0) as usize;
                 }
-                Err(error) => eprintln!("g{} 没停掉 grant 的命令：{error}", link.id),
+                Err(error) => eprintln!("g{} 未确认该 grant 的资源回收：{error}", link.id),
             }
         }
         totals

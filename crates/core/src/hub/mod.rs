@@ -260,7 +260,7 @@ pub struct Hub {
     usage: Arc<ServiceUsage>,
     contexts: Mutex<HashMap<String, CachedContext>>,
     /// 远端成员的 bridge 连接。本地成员一条都用不到。
-    connections: Connections,
+    connections: Arc<Connections>,
     /// 宿主注入实际节点表，执行代注入管道桥；节点自身不再转发到其他节点。
     node_bridge: Option<Arc<dyn NodeBridge>>,
     /// 转发本机装好的 MCP server（`gld mcp on` 开了才有东西）。
@@ -309,7 +309,7 @@ impl Hub {
             },
             usage: Arc::new(ServiceUsage::default()),
             contexts: Mutex::new(HashMap::new()),
-            connections,
+            connections: Arc::new(connections),
             node_bridge: None,
             relay: Relay::new(),
             #[cfg(test)]
@@ -402,6 +402,10 @@ impl Hub {
             return self.relay.holds_state();
         }
         self.connections.holds_member(key)
+    }
+
+    pub(crate) fn revoke_ccnm_writers(&self, grant_id: &str) {
+        self.connections.revoke_grant_writers(grant_id);
     }
 
     /// 按现在的成员名单收掉已经离开的成员。平时每次工具调用顺手做；切换后旧代可能再也收不到调用，
@@ -3251,6 +3255,81 @@ mod tests {
         let first = begin(&fixture);
         assert_eq!(begin(&fixture), first, "重复 begin 不能发第二把钥匙");
         assert_eq!(fixture.spy.opens(), 1);
+    }
+
+    #[test]
+    fn generation_revokes_all_ccnm_clients_of_one_grant_and_no_other_owner() {
+        use crate::generation::{child::test_dispatch_with_hub, wire::Op};
+
+        let fixture = coding_fixture(RemoteSpy::new());
+        let hub = Arc::new(fixture.hub);
+        let dispatch = test_dispatch_with_hub(hub.clone());
+        let grant_id = "ccnm-revocation-fixture";
+        let oauth = |client: &str| {
+            AuthContext::verified_mcp(
+                HUB_SCOPE,
+                bearer_grant(grant_id, &[]).grant().unwrap().clone(),
+                CredentialKind::OAuth,
+                McpSubject::OAuth {
+                    client_id: client.into(),
+                },
+            )
+            .unwrap()
+        };
+        let first = oauth("first");
+        let second = oauth("second");
+        let survivor = bearer_grant(&format!("{grant_id}-other"), &[]);
+        let operator = AuthContext::local_operator();
+        let open = |id: &str, auth: &AuthContext| {
+            let member = CcnmMember {
+                id: id.into(),
+                ..fixture.remote.clone()
+            };
+            let handle = hub.connections.begin_coding(auth.id(), &member).unwrap();
+            (member, handle)
+        };
+        let revoked = [(&first, open("a", &first)), (&second, open("b", &second))];
+        let kept = [
+            (&survivor, open("c", &survivor)),
+            (&operator, open("d", &operator)),
+        ];
+
+        let revoke = || {
+            let reply = dispatch(Op::RevokeGrant {
+                grant_id: grant_id.into(),
+            })
+            .unwrap();
+            assert_eq!(
+                reply,
+                json!({"stopped_commands":0, "stopped_agent_tasks":0})
+            );
+        };
+        revoke();
+        for (auth, (member, handle)) in revoked {
+            assert!(matches!(
+                hub.connections
+                    .call_coding(auth.id(), &member, &handle, "read_output", json!({})),
+                Err(CodingError::NoSuchSession)
+            ));
+        }
+        // 延迟复查按原 GrantId，而不是按上一次清理过的成员列表。
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while hub.holds_connection("a") {
+            assert!(std::time::Instant::now() < deadline, "原写槽未释放");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let replacement = (&survivor, open("a", &survivor));
+        revoke();
+        for (auth, (member, handle)) in kept.into_iter().chain([replacement]) {
+            assert_eq!(
+                hub.connections.begin_coding(auth.id(), &member).unwrap(),
+                handle
+            );
+            hub.connections
+                .call_coding(auth.id(), &member, &handle, "read_output", json!({}))
+                .unwrap();
+        }
+        assert_eq!(fixture.spy.opens(), 5);
     }
 
     #[test]

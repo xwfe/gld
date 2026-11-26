@@ -63,7 +63,7 @@ fn host_node_cleanup_stays_between_workspace_connections_and_machine_mcp() {
     let (mut hub, opened, _dir) = relay_hub(&["context7"], "compact");
     let spy = RemoteSpy::new();
     let remote = remote_fixture(spy.clone());
-    hub.connections = Connections::with_opener(Box::new(spy.clone()));
+    hub.connections = Arc::new(Connections::with_opener(Box::new(spy.clone())));
     call(&hub, "list_dir", json!({"workspace": "api", "path": "."}));
     assert_eq!(hub.contexts.lock().unwrap().len(), 1);
     let args = json!({"server": "context7", "tool": "echo", "arguments": {"q": 1}});

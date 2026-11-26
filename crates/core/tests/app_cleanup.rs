@@ -1,6 +1,8 @@
 //! 验证 App 的持久化变更与宿主提供的清理操作之间的顺序。
 
-use std::process::{Command, Stdio};
+#[path = "common/isolated_home.rs"]
+mod isolated_home;
+use isolated_home::in_isolated_home;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -128,31 +130,5 @@ fn grant_cleanup_runs_twice_after_the_revocation_is_saved() {
             assert_eq!((first, second), (1, 2));
             assert!(second_at.duration_since(first_at) >= Duration::from_secs(35));
         },
-    );
-}
-
-fn in_isolated_home(test: &str, run: impl FnOnce()) {
-    const CHILD: &str = "GLD_TEST_APP_CLEANUP_CHILD";
-    if std::env::var(CHILD).as_deref() == Ok(test) {
-        run();
-        return;
-    }
-
-    // 路径按进程缓存：给子进程独立的目录，不改并行测试进程的环境。
-    let home = tempfile::tempdir().expect("isolated GLD_HOME");
-    let home_path = home.path().canonicalize().expect("absolute GLD_HOME");
-    let output = Command::new(std::env::current_exe().expect("test executable"))
-        .args(["--exact", test, "--nocapture"])
-        .env("GLD_HOME", home_path)
-        .env(CHILD, test)
-        .stdin(Stdio::null())
-        .output()
-        .expect("start isolated test");
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        output.status.success() && stdout.contains(test),
-        "isolated test failed: {}\nstdout:\n{stdout}\nstderr:\n{}",
-        output.status,
-        String::from_utf8_lossy(&output.stderr),
     );
 }

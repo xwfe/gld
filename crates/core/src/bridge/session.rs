@@ -412,7 +412,10 @@ impl Connections {
 
     fn retain_slots(&self, keep: impl Fn(u64, &CcnmMember) -> bool) {
         let reads = detach_if(&self.reads, |_, slot| !keep(slot.serial, &slot.member));
-        let writers = detach_if(&self.writers, |_, lease| !keep(lease.serial, &lease.member));
+        // 关闭中的连接仍占远端写锁，不能因新成员名单提前交给下一代。
+        let writers = detach_if(&self.writers, |_, lease| {
+            !lease.is_closing() && !keep(lease.serial, &lease.member)
+        });
         drop((reads, writers));
     }
 
@@ -439,6 +442,8 @@ impl Connections {
 
     pub fn close_all(&self) {
         self.retain(&[]);
+        // 执行代可能在此后立即退出，不能把已开始的远端收尾留在阻塞线程里。
+        self.finish_closing_writers();
     }
 
     pub fn open_count(&self) -> usize {
@@ -1051,6 +1056,66 @@ mod tests {
             (recorder.opens(), recorder.closes(), pool.coding_count()),
             (2, 1, 1)
         );
+    }
+
+    #[test]
+    fn grant_revocation_retires_opening_and_in_flight_writers_before_they_drain() {
+        let recorder = Recording::new();
+        let pool = Arc::new(connections(&recorder));
+        let owner = oauth_owner("revoked");
+        let keep = coding_member("keep");
+        let keep_handle = pool.begin_coding(&OWNER, &keep).unwrap();
+        let busy = coding_member("busy");
+        let call_gate = recorder.hold_first_call();
+        let handle = pool.begin_coding(&owner, &busy).unwrap();
+        let pending = coding_member("pending");
+        let open_gate = hold_next(&recorder.opening);
+        std::thread::scope(|s| {
+            let call =
+                s.spawn(|| pool.call_coding(&owner, &busy, &handle, "read_output", json!({})));
+            call_gate.entered.recv_timeout(HOLD_AT_MOST).unwrap();
+            let opening = s.spawn(|| pool.begin_coding(&owner, &pending));
+            open_gate.entered.recv_timeout(HOLD_AT_MOST).unwrap();
+            pool.revoke_grant_writers(owner.grant_id().unwrap());
+
+            let before = pool.before_member_snapshot();
+            pool.reconcile_members(before, |member| member == &keep);
+            assert!(
+                pool.holds_member(&busy.id) && pool.holds_member(&pending.id),
+                "换代时不能把仍在收尾的连接当成已释放"
+            );
+            assert!(matches!(
+                pool.call_coding(&owner, &busy, &handle, "read_output", json!({})),
+                Err(CodingError::NoSuchSession)
+            ));
+            for member in [&pending, &busy] {
+                assert!(matches!(
+                    pool.begin_coding(&OWNER, member),
+                    Err(CodingError::WriterBusy)
+                ));
+            }
+            pool.call_coding(&OWNER, &keep, &keep_handle, "read_output", json!({}))
+                .unwrap();
+            let shutdown = s.spawn(|| {
+                pool.close_all();
+                recorder.closes()
+            });
+            let deadline = Instant::now() + HOLD_AT_MOST;
+            while recorder.closes() == 0 {
+                assert!(Instant::now() < deadline, "停 Hub 尚未关闭未撤销的会话");
+                std::thread::yield_now();
+            }
+            open_gate.release.send(()).unwrap();
+            assert!(matches!(
+                opening.join().unwrap(),
+                Err(CodingError::SessionEnded)
+            ));
+            drop(call_gate.release);
+            call.join().unwrap().unwrap();
+            assert_eq!(shutdown.join().unwrap(), 3, "停 Hub 返回前应完成远端关闭");
+        });
+        assert_eq!(pool.coding_count(), 0);
+        assert_eq!(recorder.tool_calls(), 2);
     }
 
     #[test]

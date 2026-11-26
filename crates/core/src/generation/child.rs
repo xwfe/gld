@@ -93,17 +93,7 @@ pub fn serve() -> AppResult<()> {
         })
         .map_err(|error| AppError::Message(format!("回复宿主失败：{error}")))?;
 
-    let generation = Arc::new(Generation {
-        writer: Arc::clone(&writer),
-        bridge: Arc::new(HostBridge {
-            writer,
-            pending: Mutex::new(HashMap::new()),
-            next: AtomicU64::new(1),
-        }),
-        hub: RwLock::new(None),
-        contexts: Mutex::new(HashMap::new()),
-        leaving: AtomicBool::new(false),
-    });
+    let generation = Arc::new(Generation::new(writer));
     spawn_signal_watch(Arc::clone(&generation));
     generation.read_loop(reader);
     // 管道读到头：宿主没了（包括被 kill -9）。这条命令没人能读、能停了，不留着。
@@ -197,6 +187,20 @@ struct Generation {
 }
 
 impl Generation {
+    fn new(writer: Writer) -> Self {
+        Self {
+            writer: Arc::clone(&writer),
+            bridge: Arc::new(HostBridge {
+                writer,
+                pending: Mutex::new(HashMap::new()),
+                next: AtomicU64::new(1),
+            }),
+            hub: RwLock::new(None),
+            contexts: Mutex::new(HashMap::new()),
+            leaving: AtomicBool::new(false),
+        }
+    }
+
     fn read_loop(self: &Arc<Self>, mut reader: BufReader<File>) {
         loop {
             let line = match read_frame(&mut reader) {
@@ -326,6 +330,9 @@ impl Generation {
                 Ok(json!({ "stopped": stopped }))
             }
             Op::RevokeGrant { grant_id } => {
+                if let Ok(hub) = self.current_hub() {
+                    hub.revoke_ccnm_writers(&grant_id);
+                }
                 let stopped_commands = workspace_runtime::terminate_grant_sessions(&grant_id);
                 let stopped_agent_tasks = crate::home::data_home()
                     .map_or(0, |home| agents::stop_for_grant(&home, &grant_id));
@@ -533,6 +540,13 @@ impl Generation {
     fn exit_now(&self) {
         std::process::exit(0);
     }
+}
+
+#[cfg(test)]
+pub(crate) fn test_dispatch_with_hub(hub: Arc<Hub>) -> impl Fn(Op) -> Result<Value, String> {
+    let generation = Generation::new(Arc::new(FrameWriter::new(tempfile::tempfile().unwrap())));
+    *generation.hub.write().unwrap() = Some(HubSlot { hub, sweep: None });
+    move |op| generation.run(op)
 }
 
 /// 归属键对应的目录。远端成员、本机 MCP 转发没有目录，它们的状态在连接上。
