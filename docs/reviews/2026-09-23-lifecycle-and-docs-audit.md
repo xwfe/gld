@@ -6446,3 +6446,15 @@ CLI 帮助、MCP 工具表或 `docs/concepts.md`；`task_plan.md` 状态未改�
 
 本节不作为网络 grant 写入或原生节点转发的验收：尚未接按 GrantId 撤销 CCNM 租约，也未用网络客户端验 Selected / All 远端写入。
 未操作真实 grant、替换本机二进制、重启正在使用的守护进程或推送。
+
+## 157. 2026-11-26：D18-C 按 GrantId 撤销 CCNM 写会话
+
+在 `69ba7f9` 的执行代撤销处理上做对照：向持有写会话的 Hub 连续发两次 `Op::RevokeGrant`，被撤销方的旧句柄仍能调用。该处理原来只清理命令和 Agent。
+`b334fbc` 在同一操作中先令对应写句柄失效，再用原连接关闭远端；不修改 daemon 或执行代消息，也不把关闭的连接算作停止的命令。
+
+- 执行代进程内测试走实际 `Generation::run` 分支：同一 GrantId 的两个 OAuth client_id 都失去写句柄，ID 只有前缀相同的另一 grant 和本机操作员保留原会话。另一 grant 接手已释放的成员后，再发一次原 GrantId 的撤销，新写会话也未被关闭。
+- 合成传输把一个握手和另一个已发出的调用分别卡住。撤销先挡住后续调用，未完成的握手不再发句柄，已发出的调用可以返回。成员核对不会在远端收尾前释放写槽，停 Hub 返回前两条连接均已关闭。这条并发用例和执行代用例额外各跑 25 次，均通过。
+- 隔离 `GLD_HOME`，真实 `ccnm 1.0.0` 本机管道：两份 token grant 经同一读取端验证，各用一个成员启动后台命令。App 按名撤销 A，清理回调收到 A 的稳定 ID；A 的 token 和旧句柄均被拒，后台进程退出。B 的 token 仍通过验证，用**原句柄、不重新 begin** 读到文件，后台进程仍存活，直到显式 end 才退出。
+- macOS 全仓 `cargo test --workspace --all-targets --locked`：**76 个目标，1577 passed / 0 failed / 0 ignored**。其中 `app_cleanup` 验证了首次回调前撤销已落盘、至少 35 秒后用原 GrantId 再次回调。全仓构建、严格 Clippy、格式及 Rust 1.89 的 all-targets 检查均通过。
+
+本轮没有开放网络 grant 写入。执行代分发、App 持久撤销与真实 ccnm 管道分别验证，不是经真实 HTTP/SSH 或跨机、跨代的端到端写入验收。未改动机器上的实际授权，也未部署。
