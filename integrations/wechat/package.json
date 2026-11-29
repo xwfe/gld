@@ -1,0 +1,12 @@
+{
+  "name": "gld-wechat",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Weixin iLink transport for an explicitly authorized GLD MCP client",
+  "engines": { "node": ">=22.13.0" },
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "start": "node src/cli.mjs run"
+  }
+}

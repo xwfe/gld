@@ -1,0 +1,185 @@
+# 从微信使用 GLD
+
+微信桥接位于 `integrations/wechat`，通过微信官方 ClawBot 的 iLink 接口接收本人私聊，
+再用独立 API token 调用 GLD 的 HTTP MCP。它适合在手机上查看项目、派发一段明确任务、查看结果和停止指定任务。
+项目授权、Agent 审批和任务记录仍由 GLD 管理；适配器保存收发所需的绑定、游标和回执。
+
+当前接入进度和未验项目只在 [task_plan.md 的 D21](../task_plan.md#d21微信-clawbot--ilink-桥接) 维护。
+技术行为以[微信桥接契约](concepts.md#微信-ilink-桥接)为准。
+
+## 1. 先准备 Node 和专用授权
+
+需要 Node.js **22.13.0 或更高版本**。适配器使用 Node 内置模块，直接运行即可，不需要 `npm install`。
+以下命令均从 GLD 仓库根目录执行：
+
+```bash
+node --version
+npm test --prefix integrations/wechat
+```
+
+测试使用临时状态目录和模拟 HTTP 服务，验证协议、权限分支与恢复行为；
+它不代表已经登录微信，也不代表消息已经出现在手机上。
+
+**连接 GLD 需要已经签发且仍有效的独立 API token。**格式为
+`gld_token_v1.<凭据 ID>.<秘密>`，授权须包含准备访问的项目。
+只查询可使用对应的只读权限；派发或停止 Agent 还需要项目写权限、项目已开启委派，以及该 Agent 在项目允许名单内。
+
+与本次接入基线对应的 `gld grant add` 仍返回 `AUTH_NOT_READY`，统一签发 CLI 属于 D18-D。
+因此没有有效专用 token 时，需要先完成这一前置，再继续第 3 步；实际状态见
+[任务计划](../task_plan.md#d18统一客户端授权与动态项目范围)。
+旧服务总口令、OAuth 凭据和 URL grant 均不是此适配器接受的 token，不要手改授权存储绕过签发入口。
+本指南不要求改变已有连接器的认证配置。
+
+## 2. 绑定本人微信
+
+```bash
+node integrations/wechat/src/cli.mjs login
+```
+
+终端展示微信官方返回的登录链接，即 `qrcode_img_content`。这是二维码承载的登录内容，
+不是可以直接下载的二维码图片；当前命令不会在终端绘制二维码。
+在**本人手机微信**打开该链接并确认。若需要扫描显示器，可以用本机二维码工具把该链接编码成二维码；
+登录链接具有授权作用，勿转发，也不要提交到第三方在线二维码网站。
+
+微信要求验证时，在交互终端输入手机显示的数字验证码。
+适配器处理 `need_verifycode` 和 `confirmed_but_need_verifycode`；二维码过期或验证被阻止时会有限次换码。
+登录完成才保存凭据，失败保留原状态。
+
+默认数据目录是 `~/.config/gld-wechat`，优先级为 `--home`、`GLD_WECHAT_HOME`、默认目录。
+例如把这一份绑定放到单独目录，之后每条命令都使用相同目录：
+
+```bash
+node integrations/wechat/src/cli.mjs login --home ~/.config/gld-wechat-personal
+node integrations/wechat/src/cli.mjs status --home ~/.config/gld-wechat-personal
+```
+
+同一个 Bot 和扫码用户重新登录时，保留原游标、消息回执和任务引用，只更新绑定材料。
+换微信账号或 Bot 时使用另一个 `--home`，避免把两份身份的记录混在一起。
+此版本只做本人绑定，不处理绑定他人 ClawBot 的实名流程。
+
+## 3. 启动收发
+
+为当前终端配置 MCP 地址和专用 token。地址必须以 `/mcp` 结束，使用 HTTPS；
+仅 `localhost`、`127.0.0.1`、`::1` 回环地址允许 HTTP。地址中不携带用户名、密码、查询参数或片段。
+
+下面第二行会等待输入；粘贴专用 token 后按回车，输入不会回显：
+
+```bash
+export GLD_MCP_URL='http://127.0.0.1:28764/mcp'
+read -r -s GLD_MCP_TOKEN
+export GLD_MCP_TOKEN
+node integrations/wechat/src/cli.mjs run
+```
+
+这是默认查询模式。终端显示启动成功后，在微信与已绑定的 ClawBot 私聊中发送 `/help`。
+桥接通过出站 HTTPS 长轮询收消息，不需要为微信配置入站 webhook 或另开公网监听。
+
+准备从微信派发任务时，使用：
+
+```bash
+node integrations/wechat/src/cli.mjs run --allow-run --agent codex
+```
+
+`--agent` 默认是 `codex`，名称来自项目 `/agents` 返回的名单。
+`--allow-run` 开启桥接侧的派发与停止入口；GLD 的当前授权、项目策略和本机批准仍会逐次检查。
+它不会替你创建 grant、开启项目委派或批准 Agent。运行命令会一直占用终端；
+按 **Ctrl+C** 停止微信桥接，已经在 GLD 中运行的任务继续由 GLD 管理。
+
+## 4. 在微信里操作
+
+| 发送内容 | 用途 |
+| --- | --- |
+| `/help` | 查看命令 |
+| `/projects` | 查看当前 token 可访问的项目 |
+| `/use <完整项目名或 ID>` | 选择唯一匹配的项目；同名项目使用完整 ID |
+| `/agents` | 查看所选项目的 Agent 名单与安装探测提示 |
+| `/tasks` | 查看所选项目中此调用方创建的任务 |
+| `/status [任务 ID]` | 查看指定任务；省略 ID 时查看此会话最近选择的任务 |
+| `/run <任务描述>` | 向配置的 Agent 派发任务；需要 `--allow-run` |
+| `/stop <任务 ID>` | 请求停止明确指定的任务；需要 `--allow-run` |
+
+开启 `--allow-run` 后，普通文本也作为任务描述处理；未开启时普通文本返回帮助。
+任务派发仅支持列表中 `kind=local` 的项目。原生节点和 CCNM 远端项目不会被静默转成本机任务。
+`/use` 会重新取得授权范围并读取项目上下文，每个后续项目调用都明确携带项目 ID。
+
+一个典型过程是：发送 `/projects`，用 `/use` 选项目，再发送
+`/run 检查这个项目当前失败的测试，给出原因和改动建议`，最后用返回的任务 ID 查询 `/status`。
+若项目配置为 `agent-delegation=ask`，仍需在本机执行相应的 `gld agent approve`；
+桥接会保留“等待本机批准”状态。
+
+“Agent 已交回结果，等待审核”对应 `awaiting_review`，不表示整个项目已经完成。
+需要核对改动、运行相关测试，再由现有 GLD 审核流程决定是否接受；微信桥接不自动接受结果。
+运行任务的 `/stop` 回包可能暂时仍是“执行中”，停止是异步过程，继续查 `/status` 观察终态。
+
+桥接观察活动任务的状态变化并尝试回传摘要。两轮任务观察至少间隔 10 秒，
+还会受微信最长 35 秒长轮询及网络请求耗时影响，因此不是固定 10 秒送达。
+耗时任务回传使用最近保存的会话上下文；如果微信拒绝该上下文，在微信发送新的 `/status <任务 ID>` 获取结果。
+
+## 5. 查看状态与恢复
+
+本机状态查询可与运行中的桥接并行执行：
+
+```bash
+node integrations/wechat/src/cli.mjs status
+```
+
+输出只包含是否绑定、是否需要重新登录、所选项目、各类消息回执数量和任务 ID/状态，
+不展示 Bot token、会话上下文、消息正文或登录链接。
+回执中的 `sent` 表示发送 API 已接受请求，不代表手机已经收到或用户已读。
+
+| 现象或错误码 | 如何处理 |
+| --- | --- |
+| `LOGIN_REQUIRED`、`REAUTH_REQUIRED` | 停止桥接，在同一个数据目录重新运行 `login`，再启动 `run` |
+| `INVALID_MCP_TOKEN`、`MCP_UNAUTHORIZED` | 核对独立 v1 token；到期或撤销后通过正式签发入口更新环境变量，再重启桥接 |
+| `MCP_FORBIDDEN`、`AGENT_DELEGATION_NOT_ALLOWED` | 检查该 token 的项目权限、写权限与项目委派配置；在本机处理授权 |
+| `PROJECT_NOT_FOUND` | 重新发送 `/projects`，使用仍有权限的完整名称或 ID 选择项目 |
+| `RUN_DISABLED` | 需要派发时，在本机用 `run --allow-run` 启动 |
+| `REMOTE_AGENT_UNSUPPORTED` | 当前派发入口只支持本机项目，选择支持的项目 |
+| `CONTEXT_REQUIRED` 或回传失败 | 在微信发送一条新的文字消息或 `/status`；桥接不会无限重发旧回复 |
+| `outcome_unknown` | 先通过 `/tasks` 和 `/status` 对账；可能已经执行或发送，不要直接重复原任务 |
+| `STORE_LOCKED` | 同一目录已有进程或遗留锁，先检查原进程 |
+
+确认原桥接已经退出后，可清理它留下的锁：
+
+```bash
+node integrations/wechat/src/cli.mjs unlock
+```
+
+`unlock` 仅在原 PID 明确不存在时解除锁；进程仍在、权限不足或锁记录损坏都会拒绝。
+如果 `unlock` 自身被强制终止，可能留下 `.unlock` 并返回 `STORE_UNLOCK_BUSY`。
+此时先确认没有解除锁操作仍在运行，再仅清理这个恢复锁并重试；保留 `state.json` 和消息记录用于核对。
+
+## 6. 使用范围与验收
+
+本适配器只接收绑定者的**文本私聊**，其他发送者和群消息不进入任务派发。
+图片、语音、视频、文件、群聊、他人实名绑定和定时广播不在此版本范围。
+微信官方插件自身有更多媒体能力，不能据此认为 GLD 适配器也已经实现。
+
+官方协议没有在本次核对来源中承诺 `context_token` 固定有效时长或主动消息额度，
+这里不设“24 小时”“10 条”等未经确认的规则，也不通过反复拉取消息声称能续期。
+接口成功与实际到达手机应分开验收。
+
+拿到有效专用授权并完成本人登录后，依次验证：
+
+1. 微信发送 `/help`，核对手机确实收到回复。
+2. 发送 `/projects` 与 `/use`，核对项目范围和所选项目。
+3. 开启执行后派发一项范围明确的任务，核对本机批准、任务 ID、结果摘要和审核状态。
+4. 停止、重新启动桥接，用原任务 ID 查询；确认不会自动重复派发之前的任务。
+5. 对耗时任务验证完成摘要是否实际送达；未送达时用新的 `/status` 消息取回。
+
+每一步记录实际版本与结果；源码测试通过不能替代这组真实账号验收。
+部署、grant 操作和发布仍按项目已有授权流程执行，当前进度只更新 [task_plan.md](../task_plan.md)。
+
+## 官方来源与核对基线
+
+核对日期：**2026-11-29**；腾讯官方 `Tencent/openclaw-weixin` 的 `package.json` 基线版本为
+**3.0.0-beta-1**。桥接使用 `3.0.0-beta-1/gld-0.10.1` 作为 channel version，
+不把 GLD 自身版本当成微信插件版本。以下 `main` 链接会继续变化，升级时应重新核对协议与源码：
+
+- [官方协议说明](https://github.com/Tencent/openclaw-weixin/blob/main/docs/protocol.md)
+- [扫码、验证码与绑定状态实现](https://github.com/Tencent/openclaw-weixin/blob/main/src/auth/login-qr.ts)
+- [HTTP API 与请求头实现](https://github.com/Tencent/openclaw-weixin/blob/main/src/api/api.ts)
+- [消息字段与类型定义](https://github.com/Tencent/openclaw-weixin/blob/main/src/api/types.ts)
+- [官方 README 与能力说明](https://github.com/Tencent/openclaw-weixin/blob/main/README.md)
+- [渠道能力声明](https://github.com/Tencent/openclaw-weixin/blob/main/src/channel.ts)
+- [插件版本元数据](https://github.com/Tencent/openclaw-weixin/blob/main/package.json)

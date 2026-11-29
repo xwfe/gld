@@ -6548,3 +6548,17 @@ macOS 隔离全仓回归：77 个目标，1592 passed / 0 failed / 0 ignored；�
 定向用例 `lost_start_reply_is_unknown_and_reconnect_does_not_replay` 在没有 CCNM 的 PATH 中运行。这验证的是连接恢复不自动重放，不是说客户端自己再发一次启动请求也会去重。
 
 macOS 隔离全仓回归：77 个目标，1593 passed / 0 failed / 0 ignored；严格 Clippy 和格式检查通过。
+
+## 167. 2026-11-29：微信官方 iLink 文本桥接
+
+用户要求按微信官方 ClawBot 的 iLink 接口接入收发消息。以腾讯官方 `Tencent/openclaw-weixin` 的协议、登录、API、消息类型和 channel 源码为依据，核对基线包版本为 `3.0.0-beta-1`，来源见 `docs/connect-wechat.md`。`integrations/wechat` 是独立 Node ESM 程序，没有 npm 依赖；只通过专用 v1 API token 调用 GLD HTTP MCP，不构造本机操作员身份，不创建第二份任务账本。
+
+协议覆盖 POST 自绑定、PIN、官方域路由、长轮询、无损 uint64 消息 ID、按上下文回复和失效处理。只接绑定者本人私聊；明确开启后才允许在本机项目派发或停止 Agent，已有本机审批与结果审核保持。原始消息和游标同次原子保存；执行、发送前落中间态，崩溃或回包丢失转为结果未知，不自动重放。未知记录不参加普通回执淘汰。
+
+独立审查发现并修复三点：补 `confirmed_but_need_verifycode` 状态；保留超过 256 条普通回执之后的未知记录，避免重投再次执行；Agent `installed` 仅是 PATH 探测提示，桥接只核对允许名单，不额外拒绝启动。相关回归均已加入。
+
+Node 24.9.0 下 `npm test --prefix integrations/wechat` 为 **66 passed / 0 failed / 0 skipped**。包括两个真实回环 HTTP 适配端之间的项目选择、一次委派、审核状态回传、同消息重投和撤权拒绝；服务端为合成 fixture，不是微信账号或在用 GLD 服务。测试状态目录与凭据均隔离；CLI 帮助及 `git diff --check` 通过。
+
+本轮工具摩擦：`exec_command` 的 `rg` 被白名单拒绝，改用 `list_files/search_text`；`task_manage action=status` 拒绝了 schema 里通用的 `max_bytes` 参数，后续按工具返回的无任务模式继续。包含 `.github/workflows/ci.yml` 的补丁因 `DANGEROUS_OPERATION_REQUIRES_CONFIRMATION` 整体被拒，确认无部分写入后，仅重做普通代码和文档部分；CI 工作流未修改。
+
+该记录只证明源码和隔离测试。专用 token 正常签发入口仍是接通前置，实际进度统一记入 D18-D / D21；没有绑定真实微信、发送真实消息、操作在用 grant、换装或推送。

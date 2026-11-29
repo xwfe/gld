@@ -11,6 +11,9 @@
 > 签发确认口令的命令还没接通，细节见 [统一授权](concepts.md#统一授权gld-grant)。
 > 新接口契约见 [RFC-0015](rfc/0015-unified-client-access.md)，实际完成状态见 [task_plan](../task_plan.md)。
 
+**微信入口：**使用[微信 ClawBot / iLink 桥接](connect-wechat.md)。它是独立的 Node 适配器，
+需要已签发的专用 v1 API token；先按该文档核对签发前置，再进行本人微信绑定与收发验收。
+
 gld 只有**一个 MCP 服务**，你的项目都挂在它下面。客户端里只配这一条连接，AI 每次调用
 用 `workspace` 参数（项目名或 id）选项目。先把服务起来、再看连接信息，所有客户端都从这里取值：
 

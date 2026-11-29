@@ -49,6 +49,17 @@ cli::backend::Backend                  守护进程在跑？→ 转发；没跑�
 特别是 CLI 直连模式不能让下一次新进程继承命令会话（只留下运行记录：读得到结局和输出，接不上进程），
 不能仅凭共用代码断言端到端行为相同。
 
+## 可选的微信消息适配器
+
+`integrations/wechat` 是独立运行的 Node.js ESM 程序，使用内置 HTTP、文件与测试模块。
+它在微信官方 iLink 与 GLD 已授权 HTTP MCP 之间转换消息：`ilink.mjs` 处理登录和收发，
+`mcp.mjs` 处理网络认证与工具调用，`commands.mjs` 映射聊天命令，`bridge.mjs` 与 `store.mjs`
+保存传输回执、游标和恢复状态。它不进入 Rust crate 依赖图，也不改变 daemon 协议。
+
+适配器只接受绑定者私聊，将专用 API token 作为普通外部调用方凭据，每次调用由宿主复查授权；
+项目任务、Agent 批准和结果审核继续归 GLD。收发状态与任务账本分开，不实现新的自主调度器。
+运行步骤见[微信接入](connect-wechat.md)，恢复与身份契约见[微信 iLink 桥接](concepts.md#微信-ilink-桥接)。
+
 ## policy：身份与授权
 
 `gld-policy` 只接收显式输入，不访问磁盘、随机源或时钟。`Grant` 包含稳定 ID、展示名称、
