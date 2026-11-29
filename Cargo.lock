@@ -582,6 +582,7 @@ dependencies = [
  "base64",
  "clap",
  "clap_complete",
+ "futures-util",
  "gld-core",
  "gld-daemon",
  "image",
@@ -592,6 +593,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-rustls",
+ "tokio-tungstenite",
  "unicode-width",
 ]
 

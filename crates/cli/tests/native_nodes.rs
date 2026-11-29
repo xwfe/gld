@@ -80,6 +80,19 @@ impl Drop for ActiveRelay {
 
 impl TlsRelay {
     fn new(upstream: u16) -> Self {
+        Self::with_forwarder(upstream, |mut node, mut hub| async move {
+            let _ = tokio::io::copy_bidirectional(&mut node, &mut hub).await;
+        })
+    }
+
+    fn with_forwarder<F, Fut>(upstream: u16, forward: F) -> Self
+    where
+        F: Fn(tokio_rustls::server::TlsStream<TcpStream>, TcpStream) -> Fut
+            + Clone
+            + Send
+            + 'static,
+        Fut: std::future::Future<Output = ()> + Send + 'static,
+    {
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
         listener.set_nonblocking(true).unwrap();
@@ -120,6 +133,7 @@ impl TlsRelay {
                             let mut availability = availability.clone();
                             if !*availability.borrow_and_update() { continue; }
                             let tls = tls.clone();
+                            let forward = forward.clone();
                             let active = active_count.clone();
                             let peak = peak_count.clone();
                             tokio::spawn(async move {
@@ -127,12 +141,12 @@ impl TlsRelay {
                                     biased;
                                     _ = availability.changed() => {}
                                     _ = async move {
-                                        let Ok(mut client) = tls.accept(tcp).await else { return };
-                                        let Ok(mut server) = TcpStream::connect(("127.0.0.1", upstream)).await else { return };
+                                        let Ok(client) = tls.accept(tcp).await else { return };
+                                        let Ok(server) = TcpStream::connect(("127.0.0.1", upstream)).await else { return };
                                         let current = active.fetch_add(1, Ordering::SeqCst) + 1;
                                         peak.fetch_max(current, Ordering::SeqCst);
                                         let _connection = ActiveRelay(active);
-                                        let _ = tokio::io::copy_bidirectional(&mut client, &mut server).await;
+                                        forward(client, server).await;
                                     } => {}
                                 }
                             });
