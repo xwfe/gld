@@ -14,7 +14,8 @@ use tokio_tungstenite::WebSocketStream;
 
 use super::hub_key::MessageSigner;
 use crate::async_rt;
-use crate::bridge::peer::Transport;
+use gld_transport::peer::Transport;
+pub use gld_transport::peer::{Peer, PeerError};
 
 #[cfg(test)]
 #[path = "transport_tests.rs"]

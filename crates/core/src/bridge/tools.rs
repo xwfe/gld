@@ -525,7 +525,7 @@ pub fn is_session_tool(name: &str) -> bool {
 fn coding_begin_definition() -> Value {
     json!({
         "name": CODING_BEGIN,
-        "description": "Open a writing session on a remote workspace and get the handle the remote_apply_patch / remote_exec_command / remote_read_output / remote_stop_command tools need. Opening it takes that workspace's write lock on the remote machine for as long as the session lives, so open it only when you are about to change something, and call remote_coding_end as soon as you are done. If somebody else holds the lock this fails and says so; it never waits and never silently downgrades to reading.",
+        "description": "Get your writing session handle for this remote workspace. Repeating this call while your session is open returns the same handle. Opening a session takes the workspace's write lock until remote_coding_end or idle cleanup. If another caller holds the lock this fails without replacing their session or downgrading to reading.",
         "inputSchema": {
             "type": "object",
             "properties": {

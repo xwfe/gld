@@ -295,9 +295,7 @@ fn validate_projects(projects: &[NodeProject]) -> Result<(), String> {
         || unique.len() != projects.len()
         || projects.iter().any(|p| {
             !valid_id(&p.id)
-                || p.name.trim().is_empty()
-                || p.name.len() > 256
-                || p.name.chars().any(char::is_control)
+                || !gld_protocol::node::valid_project_name(&p.name)
                 || !matches!(
                     p.tool_profile.as_str(),
                     "core" | "compact" | "advanced" | "read-only" | "file-write" | "commands"

@@ -83,7 +83,7 @@ fn tunnel(mut client: std::net::TcpStream, upstream: u16, seen: Arc<Mutex<Vec<St
 }
 
 #[test]
-fn a_machine_behind_a_connect_proxy_pairs_then_refuses_legacy_control() {
+fn a_machine_behind_a_connect_proxy_pairs_and_publishes_only_its_shares() {
     let hub = Env::new();
     let service = hub.serve("local", "bearer");
     let relay = TlsRelay::new(service.port);
@@ -125,8 +125,7 @@ fn a_machine_behind_a_connect_proxy_pairs_then_refuses_legacy_control() {
         .arg(&config)
         .spawn()
         .unwrap();
-    assert_node_auth_pending(&NodeProcess(Some(child)).rejected());
-    assert_no_native_projects(&hub);
+    wait_catalog(&hub, &config, &mut NodeProcess(Some(child)));
     assert_eq!(
         std::fs::read_to_string(machine.project.path().join("api/README.md")).unwrap(),
         "proxied/api\n"
@@ -143,7 +142,7 @@ fn a_machine_behind_a_connect_proxy_pairs_then_refuses_legacy_control() {
 }
 
 #[test]
-fn no_proxy_keeps_the_authorization_refusal_on_the_direct_connection() {
+fn no_proxy_publishes_the_catalog_on_the_direct_connection() {
     let hub = Env::new();
     let service = hub.serve("local", "bearer");
     let relay = TlsRelay::new(service.port);
@@ -161,10 +160,9 @@ fn no_proxy_keeps_the_authorization_refusal_on_the_direct_connection() {
         .arg(&path)
         .spawn()
         .unwrap();
-    assert_node_auth_pending(&NodeProcess(Some(child)).rejected());
+    wait_catalog(&hub, &path, &mut NodeProcess(Some(child)));
     assert!(proxy.targets().is_empty());
     assert_eq!(relay.connections(), 1);
-    assert_no_native_projects(&hub);
 }
 
 #[test]

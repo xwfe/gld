@@ -34,6 +34,7 @@ enum Authority {
 pub struct AuthContext {
     caller_id: CallerId,
     authority: Authority,
+    node_file_only: bool,
 }
 
 impl AuthContext {
@@ -41,6 +42,7 @@ impl AuthContext {
     pub fn local_operator() -> Self {
         Self {
             caller_id: CallerId::local_operator(),
+            node_file_only: false,
             authority: Authority::Operator,
         }
     }
@@ -83,12 +85,41 @@ impl AuthContext {
             },
         )?;
         Ok(Self {
+            node_file_only: false,
             caller_id,
             authority: Authority::Mcp {
                 grant,
                 credential_kind,
             },
         })
+    }
+
+    /// Only the paired node verifier may construct a single-project file projection.
+    pub fn verified_node_file(
+        entry: String,
+        grant_id: String,
+        project: String,
+        kind: CredentialKind,
+        subject: McpSubject,
+        write: bool,
+    ) -> Result<Self, PolicyError> {
+        let grant = Grant {
+            name: grant_id.clone(),
+            id: grant_id,
+            scope: crate::ProjectScope::Selected(alloc::vec![project]),
+            status: GrantStatus::Active,
+            permissions: crate::GrantPermissions {
+                write,
+                ..Default::default()
+            },
+        };
+        let mut auth = Self::verified_mcp(entry, grant, kind, subject)?;
+        auth.node_file_only = true;
+        Ok(auth)
+    }
+
+    pub fn is_node_file_call(&self) -> bool {
+        self.node_file_only
     }
 
     /// Actions authorization is explicit and confined to its configured workspace.
@@ -110,6 +141,7 @@ impl AuthContext {
             },
         )?;
         Ok(Self {
+            node_file_only: false,
             caller_id,
             authority: Authority::Actions {
                 workspace_id,
@@ -227,7 +259,11 @@ impl AuthContext {
             Authority::Mcp {
                 grant,
                 credential_kind,
-            } => grant.permissions.write && *credential_kind != CredentialKind::Url,
+            } => {
+                !self.node_file_only
+                    && grant.permissions.write
+                    && *credential_kind != CredentialKind::Url
+            }
             Authority::Actions { .. } => false,
         }
     }
@@ -238,6 +274,32 @@ mod tests {
     use super::*;
     use crate::{GrantPermissions, ProjectScope, ServiceCapabilities};
     use alloc::vec;
+
+    #[test]
+    fn verified_file_projection_keeps_a_single_owner_without_delegation_or_service_access() {
+        let projection = |write| {
+            AuthContext::verified_node_file(
+                "node:issuer:hub".into(),
+                "g".into(),
+                "p".into(),
+                CredentialKind::OAuth,
+                McpSubject::OAuth {
+                    client_id: "c".into(),
+                },
+                write,
+            )
+            .unwrap()
+        };
+        let read = projection(false);
+        let write = projection(true);
+        assert_eq!(read.id(), write.id());
+        assert!(write.is_node_file_call() && write.may_write_project());
+        assert!(!read.may_write_project());
+        assert!(write.allows_project("p") && !write.allows_project("q"));
+        assert!(
+            !write.may_delegate() && !write.may_use_machine_mcp() && !write.may_manage_workspaces()
+        );
+    }
 
     fn grant(write: bool) -> Grant {
         Grant {

@@ -20,7 +20,7 @@
 //! | [`HANDSHAKE_TIMEOUT`] | 30 秒 | bridge 要先 SSH 连过去、在对面把进程起起来。本机 ccnm 通常一秒内，跨机看网络 |
 //! | [`CALL_TIMEOUT`] | 60 秒 | 只读工具在远端本身是毫秒级，这个预算基本全留给网络和一次读的传输量 |
 //! | [`IDLE_AFTER`] | 5 分钟 | 一轮对话里模型连着读文件的间隔远小于它；超过就说明这轮结束了，不该白占一条 SSH |
-//! | [`CLOSE_GRACE`] | 5 秒 | 等对面自己收尾释放写锁的时间，到点才动手杀 |
+//! | [`CLOSE_GRACE`] | 20 秒 | 等对面自己收尾释放写锁的时间，到点才动手杀 |
 //!
 //! coding 另有一个 [`CODING_IDLE_AFTER`]（2 分钟），比只读的短，因为它占着
 //! 远端工作树的写锁；这条连接上还挂着后台命令时改用
@@ -47,15 +47,21 @@
 //! - 传输层一断，会话就结束，**绝不偷偷重开**。重开是新会话，新的
 //!   `output_ref` 空间（ccnm 协议 6.3「没有 resume」）；悄悄重开会让调用方
 //!   手里的 ref 指向不存在的东西，而它看起来一切正常。
-//! - read 和 coding 是**两条独立连接**（键里带模式）。让只读调用去挤 coding
+//! - read 和 coding 是**两条独立连接**。让只读调用去挤 coding
 //!   那条的话，一次 `remote_read_file` 就能把别人的写会话连同 `output_ref`
 //!   一起弄没。
 
+mod coding;
+
 use std::collections::HashMap;
+use std::hash::Hash;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
+
+use self::coding::Lease;
 
 pub use gld_transport::capabilities::{Offered, RemoteGeneration};
 
@@ -85,14 +91,14 @@ pub const CLOSE_GRACE: Duration = Duration::from_secs(20);
 /// patch → test → 看结果 从不会停两分钟；真停了就说明这轮结束了。
 ///
 /// 跑着的**前台** `exec_command` 不受它影响：调用在途时槽位的锁拿不到，
-/// [`Slot::is_idle`] 一律判为"不闲"。后台命令不一样，见
+/// [`is_idle`] 一律判为"不闲"。后台命令不一样，见
 /// [`CODING_IDLE_WITH_BACKGROUND`]。
 pub const CODING_IDLE_AFTER: Duration = Duration::from_secs(2 * 60);
 
 /// 这条连接上还有后台命令没被停掉时，coding 会话闲多久才收。
 ///
 /// **两分钟对后台命令是错的判据。**`run_in_background` 起的命令一返回就不再
-/// 是"在途调用"，[`Slot::is_idle`] 那两道判断都看不见它：槽位没人持有、锁拿
+/// 是"在途调用"，[`is_idle`] 那两道判断都看不见它：槽位没人持有、锁拿
 /// 得到、`last_used` 停在启动那一刻。于是模型起一个构建、转头去想别的事，
 /// 两分钟后下一个请求进来找槽位，就顺手把这条连接收了——远端 ccnm 在连接结束
 /// 时会停掉这个会话起的所有命令，那个构建就这么没了，而且没人说过一句话。
@@ -163,56 +169,26 @@ impl Drop for Live {
     }
 }
 
-/// 连接表的键：哪个成员、哪种模式。
-///
-/// **模式进键**，所以 read 和 coding 是两条独立的连接，互相不挤掉。只读工具
-/// 走 read 那条，coding 工具走 coding 那条。ccnm 的 read 模式不碰写锁，所以
-/// 多一条读连接不会挡住谁；反过来如果让只读调用去挤 coding 那条，一次
-/// `remote_read_file` 就能把别人的写会话连同 `output_ref` 一起弄没。
-type Key = (String, Mode);
-
-/// 一个成员在某个模式下的槽位。
-///
-/// 里面是 `Option`：槽位先占上、连接后开。这样两个请求同时打到一个还没连上的
-/// 成员时，第二个会在槽位的锁上等第一个连完，而不是各起一个 bridge。
-struct Slot {
-    /// 开这条连接时的主体 + 成员配置 + 模式。变了就是新一代，旧连接作废。
-    generation: String,
+/// 只读连接可以在断线后重开，但不能沿用另一个主体或另一份配置开的连接。
+struct ReadSlot {
+    serial: u64,
+    principal: String,
+    member: CcnmMember,
     connection: Arc<Mutex<Option<Live>>>,
 }
 
-impl Slot {
-    /// 闲了这么久没人用。**正在用的算不闲**（RFC 5.4：不能因为 `last_used`
-    /// 是老的就把 writer 判成空闲）。
-    ///
-    /// 两道判断都是「有没有别人在用」：
-    /// - 除了连接表自己还有人持有这个槽位，说明有请求刚拿走它、马上要用；
-    /// - 锁拿不到，说明有调用正在途中。
-    ///
-    /// 第三道是后台命令：它**不在**上面两道里——`run_in_background` 的调用早
-    /// 就返回了，槽位空着、锁拿得到、`last_used` 停在启动那一刻。所以这条连接
-    /// 上还挂着后台命令时换 `with_background` 这个长阈值，见
-    /// [`CODING_IDLE_WITH_BACKGROUND`]。
-    fn is_idle(&self, after: Duration, with_background: Duration) -> bool {
-        if Arc::strong_count(&self.connection) > 1 {
-            return false;
-        }
-        match self.connection.try_lock() {
-            Ok(guard) => match guard.as_ref() {
-                Some(live) => {
-                    let after = if live.background > 0 {
-                        with_background
-                    } else {
-                        after
-                    };
-                    live.last_used.elapsed() >= after
-                }
-                // 槽位占着但连接没开起来，留着没用。
-                None => true,
-            },
-            Err(_) => false,
-        }
-    }
+/// 在途请求也持有槽位引用，不能把它正要使用的连接当成空闲。
+fn is_idle(connection: &Mutex<Option<Live>>, after: Duration, with_background: Duration) -> bool {
+    connection.try_lock().is_ok_and(|guard| {
+        guard.as_ref().is_none_or(|live| {
+            let limit = if live.background > 0 {
+                with_background
+            } else {
+                after
+            };
+            live.last_used.elapsed() >= limit
+        })
+    })
 }
 
 /// 一次调用对「这条连接上挂着几个后台命令」的影响。
@@ -261,20 +237,10 @@ pub struct Connections {
     coding_busy_grace: Duration,
     handshake_timeout: Duration,
     call_timeout: Duration,
-    live: Mutex<HashMap<Key, Slot>>,
-    /// 还开着的 coding 会话：句柄 → 它属于谁。
-    leases: Mutex<HashMap<String, Lease>>,
-}
-
-/// 一个 coding 会话。句柄之外的每一项，每次调用都要重新对一遍
-/// （RFC-0002 5.3「每次调用重新检查授权与归属」）。
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Lease {
-    /// 开它的那个主体。**换一个主体拿着同一个句柄也不认。**
-    principal: String,
-    member_id: String,
-    /// 开它时的连接代次。成员配置一变，旧句柄作废。
-    generation: String,
+    reads: Mutex<HashMap<String, ReadSlot>>,
+    next_serial: AtomicU64,
+    /// 以成员而非句柄为键：即使正在握手，这个成员也只有一个写者。
+    writers: Mutex<HashMap<String, Lease>>,
 }
 
 /// coding 会话出的岔子。
@@ -291,18 +257,15 @@ pub enum CodingError {
     SessionEnded,
     /// 这个会话上还有一个调用没跑完。会话内串行，不并发。
     Busy,
+    /// 另一个主体已经占有这个成员的写槽，不影响它的连接。
+    WriterBusy,
     Peer(PeerError),
 }
 
 impl std::fmt::Display for CodingError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            // 空闲回收是**顺手把句柄也忘掉**的（见 `slot` 里的 `reclaimed`），
-            // 所以一个刚被回收的会话在这里报的是 NoSuchSession，不是
-            // SessionEnded。话里必须提一句后台命令，否则模型只知道"这个句柄
-            // 没用"，会以为它起的那个构建还在远端跑着——那正是评审 X04 说的
-            // "不能静默消失"。两种情况都说，不区分谁是谁：区分等于帮人枚举
-            // 别人的会话。
+            // 不区分已回收、从未存在和属于别人的句柄。
             CodingError::NoSuchSession => write!(
                 f,
                 "that coding handle is not open on this workspace -- either it was never opened \
@@ -319,6 +282,7 @@ impl std::fmt::Display for CodingError {
                 f,
                 "another call is still running on this coding session; remote sessions run one call at a time, so wait for it to finish"
             ),
+            CodingError::WriterBusy => write!(f, "the writing session on this workspace is held by another caller or is closing; try again after it is released"),
             CodingError::Peer(error) => write!(f, "{error}"),
         }
     }
@@ -341,8 +305,9 @@ impl Connections {
             coding_busy_grace: CODING_BUSY_GRACE,
             handshake_timeout: HANDSHAKE_TIMEOUT,
             call_timeout: CALL_TIMEOUT,
-            live: Mutex::new(HashMap::new()),
-            leases: Mutex::new(HashMap::new()),
+            reads: Mutex::new(HashMap::new()),
+            next_serial: AtomicU64::new(0),
+            writers: Mutex::new(HashMap::new()),
         }
     }
 
@@ -388,361 +353,122 @@ impl Connections {
         tool: &str,
         arguments: Value,
     ) -> Result<Value, PeerError> {
-        // 只读调用永远走 read 那条连接，哪怕这个成员同时开着 coding 会话。
-        // 挤掉 coding 那条的代价是别人的写会话和 output_ref 一起没。
-        self.run(principal, member, Mode::Read, tool, arguments)
-            .map(|(value, _)| value)
-    }
-
-    /// 在指定模式的连接上跑一次调用。
-    ///
-    /// 第二个返回值是「这条连接还在不在」：传输层出岔子时是 `false`，调用方
-    /// 据此决定要不要把依赖这条连接的东西（coding 句柄）一起作废。
-    fn run(
-        &self,
-        principal: &str,
-        member: &CcnmMember,
-        mode: Mode,
-        tool: &str,
-        arguments: Value,
-    ) -> Result<(Value, bool), PeerError> {
-        let slot = self.slot(
-            &(member.id.clone(), mode),
-            &generation_of(principal, member, mode),
-        );
-        let guard = slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        self.run_locked(guard, member, mode, tool, arguments)
-    }
-
-    /// 已经拿到槽位锁之后的那一半。
-    fn run_locked(
-        &self,
-        mut guard: std::sync::MutexGuard<'_, Option<Live>>,
-        member: &CcnmMember,
-        mode: Mode,
-        tool: &str,
-        arguments: Value,
-    ) -> Result<(Value, bool), PeerError> {
+        self.reap_idle(Some(&member.id), None);
+        let (slot, old) = {
+            let mut reads = self.reads.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(slot) = reads
+                .get(&member.id)
+                .filter(|slot| slot.member == *member && slot.principal == principal)
+            {
+                (slot.connection.clone(), None)
+            } else {
+                let connection = Arc::new(Mutex::new(None));
+                let old = reads.insert(
+                    member.id.clone(),
+                    ReadSlot {
+                        serial: self.next_serial.fetch_add(1, Ordering::Relaxed),
+                        principal: principal.to_owned(),
+                        member: member.clone(),
+                        connection: connection.clone(),
+                    },
+                );
+                (connection, old)
+            }
+        };
+        drop(old);
+        let mut guard = slot.lock().unwrap_or_else(|p| p.into_inner());
         if guard.is_none() {
-            *guard = Some(self.connect(member, mode)?);
+            *guard = Some(self.connect(member, Mode::Read)?);
         }
-        let live = guard.as_mut().expect("刚刚连上");
-        // 远端这一版有没有这个工具、收不收这些参数。**不发出去**，所以
-        // 连接还是好的，句柄也还有效。
-        live.offered.check(tool, &arguments)?;
-        // 这次调用起不起后台命令、停不停一个，要在 arguments 交出去之前看。
-        let change = background_change(tool, &arguments);
-        let result = live.peer.call_tool(tool, arguments, self.call_timeout);
-        match result {
-            // 远端明确回了 JSON-RPC error 也算这条连接好着，下次还能用。
-            Ok(value) => {
-                live.last_used = Instant::now();
-                // 工具自己失败了（`isError`）不算数：命令根本没起来。
-                if !is_tool_error(&value) {
-                    live.background = change.apply(live.background);
-                }
-                Ok((value, true))
-            }
-            Err(PeerError::Remote {
-                method,
-                code,
-                message,
-            }) => {
-                live.last_used = Instant::now();
-                Err(PeerError::Remote {
-                    method,
-                    code,
-                    message,
-                })
-            }
-            // 超时、写不进去、对面关了、回了看不懂的东西——传输层已经不可信，
-            // 留着它下一次调用会读到上一次的残留回复。丢掉，下次重连。
-            Err(other) => {
-                // 关连接要等对面停掉它起的命令（最长 [`CLOSE_GRACE`]），这件事
-                // **不能占着槽位的锁做**：那会让这个成员的下一个请求跟着堵住，
-                // 而它本来只需要重连。`retain` 和 `end_coding` 早就是这么写的。
-                let dead = guard.take();
-                drop(guard);
-                drop(dead);
-                Err(other)
-            }
+        let result = guard
+            .as_mut()
+            .expect("刚刚连上")
+            .call(tool, arguments, self.call_timeout);
+        if result.as_ref().is_err_and(connection_lost) {
+            let dead = guard.take();
+            drop(guard);
+            drop(dead);
         }
+        result
     }
 
-    /// 开一个 coding 会话，返回句柄。
-    ///
-    /// **这一步就把远端工作树的写锁拿了**——ccnm 的 coding server 在 MCP 握手
-    /// 之前就去抢那把锁（协议 4.4）。所以别人占着的时候这里直接失败，不排队、
-    /// 不静默降级成只读。
-    ///
-    /// 句柄是随机的 UUID：模型猜不出别人的句柄，但**它不是授权**——每次调用
-    /// 还要把主体、成员和代次重新对一遍（RFC 5.3）。
-    pub fn begin_coding(&self, principal: &str, member: &CcnmMember) -> Result<String, PeerError> {
-        let generation = generation_of(principal, member, Mode::Coding);
-        let key = (member.id.clone(), Mode::Coding);
-        // 先把连接建起来：拿不到远端写锁就在这里失败，不会留下一个空句柄。
-        let slot = self.slot(&key, &generation);
-        {
-            let mut guard = slot.lock().unwrap_or_else(|p| p.into_inner());
-            if guard.is_none() {
-                *guard = Some(self.connect(member, Mode::Coding)?);
-            }
-        }
-        let handle = format!("rc-{}", uuid::Uuid::new_v4().simple());
-        self.leases
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .insert(
-                handle.clone(),
-                Lease {
-                    principal: principal.to_string(),
-                    member_id: member.id.clone(),
-                    generation,
-                },
-            );
-        Ok(handle)
-    }
-
-    /// 在一个 coding 会话上跑一次调用。
-    ///
-    /// 句柄对不上就是 [`CodingError::NoSuchSession`]——**不去猜、不去新开一个**。
-    /// 新开是新会话：新的保留输出目录、新的 `output_ref` 空间（ccnm 协议 6.3
-    /// 「没有 resume」）。悄悄重开会让调用方手里的 `output_ref` 指向不存在的
-    /// 东西，而它看起来一切正常。
-    pub fn call_coding(
-        &self,
-        principal: &str,
-        member: &CcnmMember,
-        handle: &str,
-        tool: &str,
-        arguments: Value,
-    ) -> Result<Value, CodingError> {
-        let generation = generation_of(principal, member, Mode::Coding);
-        self.check_lease(principal, member, handle, &generation)?;
-        let slot = self.slot(&(member.id.clone(), Mode::Coding), &generation);
-        // 会话内串行：拿不到锁说明上一个调用还在跑。等一小会儿，之后明确
-        // 回"忙"，不无限排队——见 [`CODING_BUSY_GRACE`]。
-        let Some(guard) = lock_within(&slot, self.coding_busy_grace) else {
-            return Err(CodingError::Busy);
-        };
-        match self.run_locked(guard, member, Mode::Coding, tool, arguments) {
-            Ok((value, _)) => Ok(value),
-            Err(error) => {
-                // 传输层断了：这个会话没了，不能让句柄继续看着有效。
-                //
-                // 两种错不算断：远端明确回了 JSON-RPC error（它好好地拒绝了
-                // 这次调用），以及 gld 自己拦下的「远端没这个工具/参数」——
-                // 那次调用**根本没发出去**，连接一个字节都没动过。把句柄
-                // 作废等于让模型重开一个会话（还要再抢一次远端写锁）来解决
-                // 一个升级 ccnm 才能解决的问题。
-                if !matches!(
-                    error,
-                    PeerError::Remote { .. } | PeerError::Unsupported { .. }
-                ) {
-                    self.forget_lease(handle);
-                }
-                Err(CodingError::Peer(error))
-            }
-        }
-    }
-
-    /// 关掉一个 coding 会话，释放远端写锁。
-    ///
-    /// 幂等：已经没了的句柄不算错——调用方重试一次关闭不该拿到失败。
-    pub fn end_coding(&self, principal: &str, member: &CcnmMember, handle: &str) {
-        let generation = generation_of(principal, member, Mode::Coding);
-        if self
-            .check_lease(principal, member, handle, &generation)
-            .is_err()
-        {
-            return;
-        }
-        self.forget_lease(handle);
-        let dropped = self
-            .live
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .remove(&(member.id.clone(), Mode::Coding));
-        // 关闭（等子进程退出）在放开全局锁之后。
-        drop(dropped);
-    }
-
-    /// 这个句柄现在还认不认。
-    fn check_lease(
-        &self,
-        principal: &str,
-        member: &CcnmMember,
-        handle: &str,
-        generation: &str,
-    ) -> Result<(), CodingError> {
-        let leases = self.leases.lock().unwrap_or_else(|p| p.into_inner());
-        let Some(lease) = leases.get(handle) else {
-            return Err(CodingError::NoSuchSession);
-        };
-        // 三项逐一对。任何一项不符都报同一个错：告诉调用方"这个句柄在这里
-        // 没用"，不告诉它"存在但不属于你"——那是在帮人枚举别人的会话。
-        if lease.principal != principal
-            || lease.member_id != member.id
-            || lease.generation != generation
-        {
-            return Err(CodingError::NoSuchSession);
-        }
-        drop(leases);
-        // 连接被空闲回收或者代次变过：句柄还在表里，但它指的那条连接没了。
-        let live = self.live.lock().unwrap_or_else(|p| p.into_inner());
-        match live.get(&(member.id.clone(), Mode::Coding)) {
-            Some(slot) if slot.generation == generation => Ok(()),
-            _ => {
-                drop(live);
-                self.forget_lease(handle);
-                Err(CodingError::SessionEnded)
-            }
-        }
-    }
-
-    fn forget_lease(&self, handle: &str) {
-        self.leases
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .remove(handle);
-    }
-
-    /// 现在开着几个 coding 会话。给测试和诊断用。
-    pub fn coding_count(&self) -> usize {
-        self.leases.lock().unwrap_or_else(|p| p.into_inner()).len()
-    }
-
-    /// 只留这些成员的连接，其余全收掉。
-    ///
-    /// 成员被移出 hub、被删掉、权限收紧之后要调它——RFC 5.1「成员删除/权限
-    /// 收紧/配置变化须使对应旧会话失效」。
+    /// 成员离开或 Hub 停止，读连接与写租约一起退出。
     pub fn retain(&self, keep: &[String]) {
-        let dropped: Vec<Slot> = {
-            let mut live = self.live.lock().unwrap_or_else(|p| p.into_inner());
-            let gone: Vec<Key> = live
-                .keys()
-                .filter(|(id, _)| !keep.iter().any(|kept| kept == id))
-                .cloned()
-                .collect();
-            gone.iter().filter_map(|key| live.remove(key)).collect()
-        };
-        // 被摘掉的成员，它的 coding 句柄也不能再认——RFC 5.1「成员删除/权限
-        // 收紧须使对应旧会话失效」。
-        self.leases
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .retain(|_, lease| keep.iter().any(|kept| kept == &lease.member_id));
-        // 关闭动作（等子进程退出）在放开全局锁之后才发生。
-        drop(dropped);
+        self.retain_slots(|_, member| keep.contains(&member.id));
     }
 
-    /// 工作区要换代时问：这个成员还有带不走的连接吗。
-    ///
-    /// **写会话的连接一律不收**，闲多久都不收：ccnm 连接一断，上面的命令全停，而用
-    /// `exec_command` 转到后台的命令这边数不到（[`background_change`] 只看 `run_in_background`），
-    /// 看着闲不等于没活。平时的回收只在别的成员来请求时才发生，换代这个循环每 2 秒问一次，
-    /// 用同样的判断等于保证把它们杀掉。只读连接没有状态，闲够了收掉，下次用再开。
-    /// 关连接要等子进程（最长 [`CLOSE_GRACE`]），放到别的线程，这里还卡着排队的请求。
+    /// 读取成员配置之前取分界。慢请求拿着旧名单回来时，不能收掉期间新建的连接。
+    pub(crate) fn before_member_snapshot(&self) -> u64 {
+        self.next_serial.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn reconcile_members(
+        &self,
+        before: u64,
+        still_configured: impl Fn(&CcnmMember) -> bool,
+    ) {
+        self.retain_slots(|serial, member| serial >= before || still_configured(member));
+    }
+
+    fn retain_slots(&self, keep: impl Fn(u64, &CcnmMember) -> bool) {
+        let reads = detach_if(&self.reads, |_, slot| !keep(slot.serial, &slot.member));
+        // 关闭中的连接仍占远端写锁，不能因新成员名单提前交给下一代。
+        let writers = detach_if(&self.writers, |_, lease| {
+            !lease.is_closing() && !keep(lease.serial, &lease.member)
+        });
+        drop((reads, writers));
+    }
+
+    /// 换代检查不清理写租约：后台命令可能还依赖它。只读连接的关闭不阻塞换代轮询。
     pub fn holds_member(&self, member_id: &str) -> bool {
-        let (detached, remaining): (Vec<Slot>, bool) = {
-            let mut live = self.live.lock().unwrap_or_else(|p| p.into_inner());
-            let idle: Vec<Key> = live
-                .iter()
-                .filter(|(key, slot)| {
-                    key.0 == member_id
-                        && key.1 == Mode::Read
-                        && slot.is_idle(self.idle_for(key.1), self.idle_with_background())
-                })
-                .map(|(key, _)| key.clone())
-                .collect();
-            let detached = idle.iter().filter_map(|key| live.remove(key)).collect();
-            (detached, live.keys().any(|(id, _)| id == member_id))
+        let (detached, reading) = {
+            let mut reads = self.reads.lock().unwrap_or_else(|p| p.into_inner());
+            let idle = reads
+                .get(member_id)
+                .is_some_and(|slot| self.read_idle(slot));
+            let detached = if idle { reads.remove(member_id) } else { None };
+            (detached, reads.contains_key(member_id))
         };
-        if !detached.is_empty() {
+        if let Some(detached) = detached {
             std::thread::spawn(move || drop(detached));
         }
-        remaining
+        reading
             || self
-                .leases
+                .writers
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
-                .values()
-                .any(|lease| lease.member_id == member_id)
+                .contains_key(member_id)
     }
 
-    /// hub 停掉时收掉全部连接。
     pub fn close_all(&self) {
         self.retain(&[]);
+        // 执行代可能在此后立即退出，不能把已开始的远端收尾留在阻塞线程里。
+        self.finish_closing_writers();
     }
 
-    /// 现在有几个成员占着槽位。给测试和诊断用。
     pub fn open_count(&self) -> usize {
-        self.live.lock().unwrap_or_else(|p| p.into_inner()).len()
+        let reads = self.reads.lock().unwrap_or_else(|p| p.into_inner()).len();
+        reads + self.coding_count()
     }
 
-    /// 拿到这个成员的槽位，顺手把别人的空闲连接收掉。
-    ///
-    /// 不另起后台线程扫：hub 本来就是有请求才醒，没请求的时候留着一条 SSH
-    /// 也没人会被它挡住；有请求了就是回收的时机。
-    fn slot(&self, want: &Key, generation: &str) -> Arc<Mutex<Option<Live>>> {
-        let mut detached: Vec<Slot> = Vec::new();
-        let mut reclaimed: Vec<String> = Vec::new();
-        let slot = {
-            let mut live = self.live.lock().unwrap_or_else(|p| p.into_inner());
-            let idle: Vec<Key> = live
-                .iter()
-                .filter(|(key, slot)| {
-                    *key != want && slot.is_idle(self.idle_for(key.1), self.idle_with_background())
-                })
-                .map(|(key, _)| key.clone())
-                .collect();
-            for key in idle {
-                if key.1 == Mode::Coding {
-                    reclaimed.push(key.0.clone());
-                }
-                detached.extend(live.remove(&key));
-            }
-            match live.get(want) {
-                Some(slot) if slot.generation == generation => slot.connection.clone(),
-                _ => {
-                    // 配置或主体变了：旧连接是按旧权限开的，不能接着用。
-                    detached.extend(live.remove(want));
-                    let connection = Arc::new(Mutex::new(None));
-                    live.insert(
-                        want.clone(),
-                        Slot {
-                            generation: generation.to_string(),
-                            connection: connection.clone(),
-                        },
-                    );
-                    connection
-                }
-            }
-        };
-        // 回收掉的 coding 连接，它的句柄也跟着作废：没有 resume，句柄留着
-        // 只会让调用方以为自己的 output_ref 还在。
-        if !reclaimed.is_empty() {
-            self.leases
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .retain(|_, lease| !reclaimed.contains(&lease.member_id));
-        }
-        drop(detached);
-        slot
+    fn read_idle(&self, slot: &ReadSlot) -> bool {
+        Arc::strong_count(&slot.connection) == 1
+            && is_idle(&slot.connection, self.idle_after, self.idle_after)
     }
 
-    /// 这种模式的连接闲多久算闲。coding 短一些，它占着远端写锁。
-    fn idle_for(&self, mode: Mode) -> Duration {
-        match mode {
-            Mode::Read => self.idle_after,
-            Mode::Coding => self.coding_idle_after,
-        }
-    }
-
-    /// 挂着后台命令时改用的那个。只有 coding 连接会有后台命令（read 模式没有
-    /// `exec_command`），所以这里不分模式。
-    fn idle_with_background(&self) -> Duration {
-        self.coding_idle_with_background
+    fn reap_idle(&self, keep_read: Option<&str>, keep_writer: Option<&str>) {
+        drop(detach_if(&self.reads, |id, slot| {
+            Some(id.as_str()) != keep_read && self.read_idle(slot)
+        }));
+        drop(detach_if(&self.writers, |id, lease| {
+            Some(id.as_str()) != keep_writer
+                && Arc::strong_count(&lease.connection) == 1
+                && is_idle(
+                    &lease.connection,
+                    self.coding_idle_after,
+                    self.coding_idle_with_background,
+                )
+        }));
     }
 
     /// 开一条连接：握手，再读一次对面的工具表。任何一步不成都把刚起的进程
@@ -776,6 +502,47 @@ impl Connections {
     }
 }
 
+impl Live {
+    fn call(
+        &mut self,
+        tool: &str,
+        arguments: Value,
+        timeout: Duration,
+    ) -> Result<Value, PeerError> {
+        self.offered.check(tool, &arguments)?;
+        let change = background_change(tool, &arguments);
+        let result = self.peer.call_tool(tool, arguments, timeout);
+        if !result.as_ref().is_err_and(connection_lost) {
+            self.last_used = Instant::now();
+        }
+        if result.as_ref().is_ok_and(|value| !is_tool_error(value)) {
+            self.background = change.apply(self.background);
+        }
+        result
+    }
+}
+
+/// 能力不支持时没有发请求；远端明确拒绝也不表示连接断了。
+fn connection_lost(error: &PeerError) -> bool {
+    !matches!(
+        error,
+        PeerError::Unsupported { .. } | PeerError::Remote { .. }
+    )
+}
+
+/// Live 的析构会等子进程退出，交给调用方在表锁外释放。
+fn detach_if<K: Eq + Hash, V>(
+    table: &Mutex<HashMap<K, V>>,
+    remove: impl FnMut(&K, &mut V) -> bool,
+) -> Vec<V> {
+    table
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .extract_if(remove)
+        .map(|(_, value)| value)
+        .collect()
+}
+
 impl Default for Connections {
     fn default() -> Self {
         Self::new()
@@ -787,7 +554,7 @@ impl Default for Connections {
 /// `std::sync::Mutex` 没有带超时的 lock，所以是轮询。间隔 20 毫秒：一次远端
 /// 调用最快也要几十毫秒，比这更密只是白转 CPU。
 fn lock_within(
-    slot: &Arc<Mutex<Option<Live>>>,
+    slot: &Mutex<Option<Live>>,
     grace: Duration,
 ) -> Option<std::sync::MutexGuard<'_, Option<Live>>> {
     let deadline = Instant::now() + grace;
@@ -805,17 +572,6 @@ fn lock_within(
             }
         }
     }
-}
-
-/// 一条连接的「代次」：开它时的主体、成员配置和模式。
-///
-/// 三样里任何一样变了，旧连接就不能再用——它是按旧主体、旧配置、旧权限
-/// 开出来的。
-///
-/// 把整个成员序列化进去而不是只取几个字段：以后给 `CcnmMember` 加字段时，
-/// 忘了同步这里的后果是操作员改了配置、hub 却还用着按旧配置开的连接。
-fn generation_of(principal: &str, member: &CcnmMember, mode: Mode) -> String {
-    serde_json::to_string(&(principal, member, mode.as_str())).unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -849,6 +605,16 @@ mod tests {
     struct Held {
         entered: mpsc::Receiver<()>,
         release: mpsc::Sender<()>,
+    }
+
+    fn hold_next(gate: &Mutex<Option<Hold>>) -> Held {
+        let (entered_tx, entered) = mpsc::channel();
+        let (release, release_rx) = mpsc::channel();
+        *gate.lock().expect("hold") = Some(Hold {
+            entered: entered_tx,
+            release: release_rx,
+        });
+        Held { entered, release }
     }
 
     /// 停住的调用最多等这么久。只有测试本身出问题时才会等满：比如实现退化成
@@ -915,6 +681,7 @@ mod tests {
         black_hole: bool,
         /// 交给下一条开出来的连接，用来制造"上一个还在跑"。
         hold: Mutex<Option<Hold>>,
+        opening: Mutex<Option<Hold>>,
         /// 真正到达远端的工具调用次数。
         tool_calls: Arc<AtomicUsize>,
     }
@@ -927,21 +694,13 @@ mod tests {
                 offers: Mutex::new(crate::bridge::tools::offered_by_current_ccnm()),
                 black_hole: false,
                 hold: Mutex::new(None),
+                opening: Mutex::new(None),
                 tool_calls: Arc::new(AtomicUsize::new(0)),
             })
         }
         /// 让下一条连接上的第一次工具调用停在远端，直到测试放行。
         fn hold_first_call(&self) -> Held {
-            let (entered_tx, entered_rx) = mpsc::channel();
-            let (release_tx, release_rx) = mpsc::channel();
-            *self.hold.lock().expect("hold") = Some(Hold {
-                entered: entered_tx,
-                release: release_rx,
-            });
-            Held {
-                entered: entered_rx,
-                release: release_tx,
-            }
+            hold_next(&self.hold)
         }
         /// 装一个老版本的远端：这个工具它没有。
         fn without_tool(&self, missing: &str) {
@@ -978,6 +737,11 @@ mod tests {
                 .lock()
                 .expect("argv")
                 .push(member.bridge_argv(mode));
+            let opening = self.opening.lock().expect("opening").take();
+            if let Some(hold) = opening {
+                hold.entered.send(()).unwrap();
+                hold.release.recv_timeout(HOLD_AT_MOST).expect("放行握手");
+            }
             Ok(Box::new(Fake {
                 opened_with: Vec::new(),
                 pending: None,
@@ -990,8 +754,36 @@ mod tests {
         }
     }
 
-    /// 测试里统一用这一个主体；只有专门验"按主体分连接"的那条会换。
-    const ANYONE: &str = "bearer:hub";
+    const ANYONE: &str = "reader";
+    static OWNER: std::sync::LazyLock<crate::auth::CallerId> =
+        std::sync::LazyLock::new(crate::auth::CallerId::local_operator);
+
+    fn oauth_owner(client: &str) -> crate::auth::CallerId {
+        use crate::auth::{
+            AuthContext, CredentialKind, Grant, GrantPermissions, GrantStatus, McpSubject,
+            ProjectScope,
+        };
+        AuthContext::verified_mcp(
+            "hub",
+            Grant {
+                id: "shared-grant".into(),
+                name: "shared".into(),
+                scope: ProjectScope::AllProjects,
+                permissions: GrantPermissions {
+                    write: true,
+                    ..Default::default()
+                },
+                status: GrantStatus::Active,
+            },
+            CredentialKind::OAuth,
+            McpSubject::OAuth {
+                client_id: client.into(),
+            },
+        )
+        .unwrap()
+        .id()
+        .clone()
+    }
 
     fn member(id: &str) -> CcnmMember {
         CcnmMember {
@@ -1103,7 +895,7 @@ mod tests {
         let mut writer = member("w");
         writer.max_mode = Mode::Coding;
         let coding = connections(&recorder).with_budgets(Duration::ZERO, Duration::from_secs(5));
-        coding.begin_coding(ANYONE, &writer).expect("开写会话");
+        coding.begin_coding(&OWNER, &writer).expect("开写会话");
         assert!(coding.holds_member("w"), "写会话不能因为换代被收");
         std::thread::sleep(Duration::from_millis(50));
         assert_eq!(recorder.closes(), closes, "写会话被关了");
@@ -1121,13 +913,13 @@ mod tests {
         m.max_mode = Mode::Coding;
 
         pool.call(ANYONE, &m, "read_file", json!({})).expect("读");
-        let handle = pool.begin_coding(ANYONE, &m).expect("开写会话");
+        let handle = pool.begin_coding(&OWNER, &m).expect("开写会话");
         assert_eq!(recorder.opens(), 2, "该是两条连接");
 
         // 再读一次：走的还是那条 read 连接，不重开，也不碰写会话。
         pool.call(ANYONE, &m, "read_file", json!({})).expect("再读");
         assert_eq!(recorder.opens(), 2, "只读调用不该动 coding 那条");
-        pool.call_coding(ANYONE, &m, &handle, "apply_patch", json!({}))
+        pool.call_coding(&OWNER, &m, &handle, "apply_patch", json!({}))
             .expect("写会话还在");
         assert_eq!(recorder.closes(), 0, "谁也不该被挤掉");
     }
@@ -1199,17 +991,223 @@ mod tests {
         m
     }
 
+    #[test]
+    fn concurrent_begins_for_one_owner_publish_one_handle() {
+        let recorder = Recording::new();
+        let pool = connections(&recorder);
+        let member = coding_member("shared");
+        let start = std::sync::Barrier::new(6);
+        std::thread::scope(|s| {
+            let workers: Vec<_> = (0..6)
+                .map(|_| {
+                    s.spawn(|| {
+                        start.wait();
+                        pool.begin_coding(&OWNER, &member).unwrap()
+                    })
+                })
+                .collect();
+            let handles: Vec<_> = workers.into_iter().map(|w| w.join().unwrap()).collect();
+            assert!(handles.iter().all(|h| h == &handles[0]));
+        });
+        assert_eq!((recorder.opens(), pool.coding_count()), (1, 1));
+    }
+
+    #[test]
+    fn an_idle_writer_can_be_reclaimed_without_traffic_on_another_member() {
+        let recorder = Recording::new();
+        let pool = connections(&recorder).with_budgets(Duration::ZERO, CALL_TIMEOUT);
+        let member = coding_member("shared");
+        let first = pool.begin_coding(&OWNER, &member).unwrap();
+        let next = pool.begin_coding(&oauth_owner("next"), &member).unwrap();
+        assert_ne!(first, next);
+        assert_eq!(
+            (recorder.opens(), recorder.closes(), pool.coding_count()),
+            (2, 1, 1)
+        );
+    }
+
+    #[test]
+    fn an_opening_writer_cannot_be_taken_or_published_after_member_removal() {
+        let recorder = Recording::new();
+        let held = hold_next(&recorder.opening);
+        let pool = connections(&recorder);
+        let member = coding_member("shared");
+        let first = oauth_owner("first");
+        let second = oauth_owner("second");
+        std::thread::scope(|s| {
+            let opening = s.spawn(|| pool.begin_coding(&first, &member));
+            held.entered.recv_timeout(HOLD_AT_MOST).expect("开始握手");
+            assert!(matches!(
+                pool.begin_coding(&second, &member),
+                Err(CodingError::WriterBusy)
+            ));
+            assert_eq!(recorder.opens(), 1);
+            pool.retain(&[]);
+            let new = pool.begin_coding(&second, &member).unwrap();
+            held.release.send(()).unwrap();
+            assert!(matches!(
+                opening.join().unwrap(),
+                Err(CodingError::SessionEnded)
+            ));
+            pool.call_coding(&second, &member, &new, "read_output", json!({}))
+                .unwrap();
+        });
+        assert_eq!(
+            (recorder.opens(), recorder.closes(), pool.coding_count()),
+            (2, 1, 1)
+        );
+    }
+
+    #[test]
+    fn grant_revocation_retires_opening_and_in_flight_writers_before_they_drain() {
+        let recorder = Recording::new();
+        let pool = Arc::new(connections(&recorder));
+        let owner = oauth_owner("revoked");
+        let keep = coding_member("keep");
+        let keep_handle = pool.begin_coding(&OWNER, &keep).unwrap();
+        let busy = coding_member("busy");
+        let call_gate = recorder.hold_first_call();
+        let handle = pool.begin_coding(&owner, &busy).unwrap();
+        let pending = coding_member("pending");
+        let open_gate = hold_next(&recorder.opening);
+        std::thread::scope(|s| {
+            let call =
+                s.spawn(|| pool.call_coding(&owner, &busy, &handle, "read_output", json!({})));
+            call_gate.entered.recv_timeout(HOLD_AT_MOST).unwrap();
+            let opening = s.spawn(|| pool.begin_coding(&owner, &pending));
+            open_gate.entered.recv_timeout(HOLD_AT_MOST).unwrap();
+            pool.revoke_grant_writers(owner.grant_id().unwrap());
+
+            let before = pool.before_member_snapshot();
+            pool.reconcile_members(before, |member| member == &keep);
+            assert!(
+                pool.holds_member(&busy.id) && pool.holds_member(&pending.id),
+                "换代时不能把仍在收尾的连接当成已释放"
+            );
+            assert!(matches!(
+                pool.call_coding(&owner, &busy, &handle, "read_output", json!({})),
+                Err(CodingError::NoSuchSession)
+            ));
+            for member in [&pending, &busy] {
+                assert!(matches!(
+                    pool.begin_coding(&OWNER, member),
+                    Err(CodingError::WriterBusy)
+                ));
+            }
+            pool.call_coding(&OWNER, &keep, &keep_handle, "read_output", json!({}))
+                .unwrap();
+            let shutdown = s.spawn(|| {
+                pool.close_all();
+                recorder.closes()
+            });
+            let deadline = Instant::now() + HOLD_AT_MOST;
+            while recorder.closes() == 0 {
+                assert!(Instant::now() < deadline, "停 Hub 尚未关闭未撤销的会话");
+                std::thread::yield_now();
+            }
+            open_gate.release.send(()).unwrap();
+            assert!(matches!(
+                opening.join().unwrap(),
+                Err(CodingError::SessionEnded)
+            ));
+            drop(call_gate.release);
+            call.join().unwrap().unwrap();
+            assert_eq!(shutdown.join().unwrap(), 3, "停 Hub 返回前应完成远端关闭");
+        });
+        assert_eq!(pool.coding_count(), 0);
+        assert_eq!(recorder.tool_calls(), 2);
+    }
+
+    #[test]
+    fn ending_a_busy_writer_drains_only_that_lease() {
+        let recorder = Recording::new();
+        let held = recorder.hold_first_call();
+        let pool = connections(&recorder).with_coding_busy_grace(HOLD_AT_MOST);
+        let member = coding_member("shared");
+        let a = oauth_owner("a");
+        let b = oauth_owner("b");
+        let first = pool.begin_coding(&a, &member).unwrap();
+        std::thread::scope(|s| {
+            let call = s.spawn(|| pool.call_coding(&a, &member, &first, "read_output", json!({})));
+            held.entered.recv_timeout(HOLD_AT_MOST).unwrap();
+            assert!(matches!(
+                pool.begin_coding(&b, &member),
+                Err(CodingError::WriterBusy)
+            ));
+            pool.end_coding(&b, &member, &first);
+            assert_eq!(pool.begin_coding(&a, &member).unwrap(), first);
+            let deadline = Instant::now() + HOLD_AT_MOST;
+            let queued =
+                s.spawn(|| pool.call_coding(&a, &member, &first, "read_output", json!({})));
+            // 表、在途调用和排队调用都拿到了原连接，这时才让 end 进门。
+            while Arc::strong_count(&pool.writers.lock().unwrap()[&member.id].connection) < 3 {
+                assert!(Instant::now() < deadline, "第二个调用未入队");
+                std::thread::yield_now();
+            }
+            let end = s.spawn(|| pool.end_coding(&a, &member, &first));
+            loop {
+                match pool.begin_coding(&a, &member) {
+                    Err(CodingError::WriterBusy) => break,
+                    Ok(h) => assert_eq!(h, first),
+                    other => panic!("unexpected begin: {other:?}"),
+                }
+                assert!(Instant::now() < deadline, "end 未进入关闭阶段");
+                std::thread::yield_now();
+            }
+            assert!(matches!(
+                pool.call_coding(&a, &member, &first, "read_output", json!({})),
+                Err(CodingError::NoSuchSession)
+            ));
+            assert!(matches!(
+                pool.begin_coding(&b, &member),
+                Err(CodingError::WriterBusy)
+            ));
+            // 一个成员的关闭不能堵住其他成员的握手。
+            let other = coding_member("independent");
+            let independent = pool.begin_coding(&b, &other).unwrap();
+            pool.end_coding(&b, &other, &independent);
+            drop(held.release);
+            call.join().unwrap().unwrap();
+            end.join().unwrap();
+            assert!(matches!(
+                queued.join().unwrap(),
+                Err(CodingError::SessionEnded)
+            ));
+        });
+        let next = pool.begin_coding(&b, &member).unwrap();
+        assert_ne!(next, first);
+        pool.end_coding(&a, &member, &first);
+        assert!(matches!(
+            pool.call_coding(&a, &member, &first, "read_output", json!({})),
+            Err(CodingError::NoSuchSession)
+        ));
+        pool.call_coding(&b, &member, &next, "read_output", json!({}))
+            .unwrap();
+        assert_eq!(
+            (recorder.opens(), recorder.closes(), recorder.tool_calls()),
+            (3, 2, 2)
+        );
+    }
+
     /// 句柄是随机的，两次开出来不一样——模型猜不到别人的。
     #[test]
     fn every_session_gets_its_own_unguessable_handle() {
         let recorder = Recording::new();
         let pool = connections(&recorder);
         let m = coding_member("m1");
-        let first = pool.begin_coding(ANYONE, &m).expect("第一次");
-        pool.end_coding(ANYONE, &m, &first);
-        let second = pool.begin_coding(ANYONE, &m).expect("第二次");
+        let first = pool.begin_coding(&OWNER, &m).expect("第一次");
+        pool.end_coding(&OWNER, &m, &first);
+        let second = pool.begin_coding(&OWNER, &m).expect("第二次");
         assert_ne!(first, second);
         assert!(first.starts_with("rc-") && first.len() > 20, "{first}");
+        pool.end_coding(&OWNER, &m, &first);
+        assert!(matches!(
+            pool.call_coding(&OWNER, &m, &first, "read_output", json!({})),
+            Err(CodingError::NoSuchSession)
+        ));
+        pool.call_coding(&OWNER, &m, &second, "read_output", json!({}))
+            .unwrap();
+        assert_eq!((recorder.opens(), recorder.closes()), (2, 1));
     }
 
     /// 句柄不是授权：主体、成员、代次每次都重对一遍（RFC-0002 5.3）。
@@ -1220,11 +1218,13 @@ mod tests {
         let pool = connections(&recorder);
         let m = coding_member("m1");
         let other = coding_member("m2");
-        let handle = pool.begin_coding("bearer:hub", &m).expect("开会话");
+        let owner = oauth_owner("owner");
+        let other_client = oauth_owner("another");
+        let handle = pool.begin_coding(&owner, &m).expect("开会话");
 
         for (label, principal, member) in [
-            ("换个主体", "oauth:hub:someone-else", &m),
-            ("换个成员", "bearer:hub", &other),
+            ("换个主体", &other_client, &m),
+            ("换个成员", &owner, &other),
         ] {
             let err = pool
                 .call_coding(principal, member, &handle, "apply_patch", json!({}))
@@ -1233,12 +1233,12 @@ mod tests {
         }
         // 编一个句柄同样不认。
         let err = pool
-            .call_coding("bearer:hub", &m, "rc-made-up", "apply_patch", json!({}))
+            .call_coding(&owner, &m, "rc-made-up", "apply_patch", json!({}))
             .expect_err("编的句柄");
         assert!(matches!(err, CodingError::NoSuchSession), "{err}");
 
         // 原主原成员照常能用。
-        pool.call_coding("bearer:hub", &m, &handle, "apply_patch", json!({}))
+        pool.call_coding(&owner, &m, &handle, "apply_patch", json!({}))
             .expect("自己的句柄还好着");
     }
 
@@ -1248,13 +1248,35 @@ mod tests {
         let recorder = Recording::new();
         let pool = connections(&recorder);
         let mut m = coding_member("m1");
-        let handle = pool.begin_coding(ANYONE, &m).expect("开会话");
+        let handle = pool.begin_coding(&OWNER, &m).expect("开会话");
 
         m.workspace = "another-project".into();
         let err = pool
-            .call_coding(ANYONE, &m, &handle, "apply_patch", json!({}))
+            .call_coding(&OWNER, &m, &handle, "apply_patch", json!({}))
             .expect_err("该不认了");
         assert!(matches!(err, CodingError::NoSuchSession), "{err}");
+    }
+
+    #[test]
+    fn a_delayed_membership_check_cannot_evict_a_new_generation() {
+        let recorder = Recording::new();
+        let pool = connections(&recorder);
+        let old = coding_member("m1");
+        let first = pool.begin_coding(&OWNER, &old).unwrap();
+        let before = pool.before_member_snapshot();
+        let mut new = old.clone();
+        new.workspace = "another".into();
+        pool.reconcile_members(before, |member| member == &new);
+        let next = pool.begin_coding(&OWNER, &new).unwrap();
+        pool.reconcile_members(before, |member| member == &old);
+        pool.end_coding(&OWNER, &old, &first);
+        assert!(matches!(
+            pool.begin_coding(&OWNER, &old),
+            Err(CodingError::SessionEnded)
+        ));
+        pool.call_coding(&OWNER, &new, &next, "read_output", json!({}))
+            .unwrap();
+        assert_eq!((recorder.opens(), recorder.closes()), (2, 1));
     }
 
     /// 传输层断了：会话就此结束，**不偷偷重开**。
@@ -1268,11 +1290,11 @@ mod tests {
         Arc::get_mut(&mut recorder).expect("独占").black_hole = true;
         let pool = connections(&recorder);
         let m = coding_member("m1");
-        let handle = pool.begin_coding(ANYONE, &m).expect("开会话");
+        let handle = pool.begin_coding(&OWNER, &m).expect("开会话");
         assert_eq!(pool.coding_count(), 1);
 
         let err = pool
-            .call_coding(ANYONE, &m, &handle, "exec_command", json!({}))
+            .call_coding(&OWNER, &m, &handle, "exec_command", json!({}))
             .expect_err("该超时");
         assert!(
             matches!(err, CodingError::Peer(PeerError::Timeout { .. })),
@@ -1282,7 +1304,7 @@ mod tests {
         // 同一个句柄再用：不认了，而且没有偷偷开第二条连接。
         let opens_before = recorder.opens();
         let again = pool
-            .call_coding(ANYONE, &m, &handle, "exec_command", json!({}))
+            .call_coding(&OWNER, &m, &handle, "exec_command", json!({}))
             .expect_err("句柄该没了");
         assert!(matches!(again, CodingError::NoSuchSession), "{again}");
         assert_eq!(recorder.opens(), opens_before, "不该偷偷重开");
@@ -1295,18 +1317,18 @@ mod tests {
         let recorder = Recording::new();
         let pool = connections(&recorder);
         let m = coding_member("m1");
-        let handle = pool.begin_coding(ANYONE, &m).expect("开会话");
+        let handle = pool.begin_coding(&OWNER, &m).expect("开会话");
         assert_eq!(recorder.closes(), 0);
 
-        pool.end_coding(ANYONE, &m, &handle);
+        pool.end_coding(&OWNER, &m, &handle);
         assert_eq!(recorder.closes(), 1, "连接没关，远端写锁还占着");
         assert_eq!(pool.coding_count(), 0);
 
-        pool.end_coding(ANYONE, &m, &handle);
+        pool.end_coding(&OWNER, &m, &handle);
         assert_eq!(recorder.closes(), 1, "重复关不该再动一次");
 
         let err = pool
-            .call_coding(ANYONE, &m, &handle, "apply_patch", json!({}))
+            .call_coding(&OWNER, &m, &handle, "apply_patch", json!({}))
             .expect_err("关了就不能再用");
         assert!(matches!(err, CodingError::NoSuchSession), "{err}");
     }
@@ -1319,7 +1341,7 @@ mod tests {
         let pool = Connections::with_opener(Box::new(recorder.clone()))
             .with_budgets(Duration::from_millis(30), Duration::from_millis(200));
         let m = coding_member("m1");
-        let handle = pool.begin_coding(ANYONE, &m).expect("开会话");
+        let handle = pool.begin_coding(&OWNER, &m).expect("开会话");
 
         std::thread::sleep(Duration::from_millis(60));
         // 另一个成员的请求触发回收扫描。
@@ -1327,7 +1349,7 @@ mod tests {
             .expect("别人的调用");
 
         let err = pool
-            .call_coding(ANYONE, &m, &handle, "apply_patch", json!({}))
+            .call_coding(&OWNER, &m, &handle, "apply_patch", json!({}))
             .expect_err("该被回收了");
         assert!(
             matches!(err, CodingError::NoSuchSession | CodingError::SessionEnded),
@@ -1350,9 +1372,9 @@ mod tests {
             .with_budgets(Duration::from_millis(30), Duration::from_millis(200))
             .with_background_idle(Duration::from_secs(60));
         let m = coding_member("m1");
-        let handle = pool.begin_coding(ANYONE, &m).expect("开会话");
+        let handle = pool.begin_coding(&OWNER, &m).expect("开会话");
         pool.call_coding(
-            ANYONE,
+            &OWNER,
             &m,
             &handle,
             "exec_command",
@@ -1366,7 +1388,7 @@ mod tests {
 
         // 普通阈值（30 毫秒）早过了，长阈值（60 秒）还早：会话该留着。
         pool.call_coding(
-            ANYONE,
+            &OWNER,
             &m,
             &handle,
             "read_output",
@@ -1386,9 +1408,9 @@ mod tests {
             .with_budgets(Duration::from_millis(30), Duration::from_millis(200))
             .with_background_idle(Duration::from_secs(60));
         let m = coding_member("m1");
-        let handle = pool.begin_coding(ANYONE, &m).expect("开会话");
+        let handle = pool.begin_coding(&OWNER, &m).expect("开会话");
         pool.call_coding(
-            ANYONE,
+            &OWNER,
             &m,
             &handle,
             "exec_command",
@@ -1396,7 +1418,7 @@ mod tests {
         )
         .expect("起后台命令");
         pool.call_coding(
-            ANYONE,
+            &OWNER,
             &m,
             &handle,
             "stop_command",
@@ -1409,7 +1431,7 @@ mod tests {
             .expect("别人的调用触发回收扫描");
 
         let err = pool
-            .call_coding(ANYONE, &m, &handle, "apply_patch", json!({}))
+            .call_coding(&OWNER, &m, &handle, "apply_patch", json!({}))
             .expect_err("没有后台命令挂着了，该按短阈值收掉");
         assert!(
             matches!(err, CodingError::NoSuchSession | CodingError::SessionEnded),
@@ -1427,13 +1449,13 @@ mod tests {
         let recorder = Recording::new();
         let pool = connections(&recorder);
         let m = coding_member("m1");
-        let handle = pool.begin_coding(ANYONE, &m).expect("开会话");
+        let handle = pool.begin_coding(&OWNER, &m).expect("开会话");
 
         pool.retain(&[]);
 
         assert_eq!(pool.coding_count(), 0);
         let err = pool
-            .call_coding(ANYONE, &m, &handle, "apply_patch", json!({}))
+            .call_coding(&OWNER, &m, &handle, "apply_patch", json!({}))
             .expect_err("成员都没了");
         assert!(matches!(err, CodingError::NoSuchSession), "{err}");
     }
@@ -1444,7 +1466,7 @@ mod tests {
         let recorder = Recording::new();
         let pool = connections(&recorder);
         let m = coding_member("m1");
-        pool.begin_coding(ANYONE, &m).expect("开会话");
+        pool.begin_coding(&OWNER, &m).expect("开会话");
         let argv = recorder.argv.lock().expect("argv");
         assert!(
             argv[0]
@@ -1462,7 +1484,7 @@ mod tests {
         let recorder = Recording::new();
         let pool = connections(&recorder);
         let m = member("m1"); // max_mode = Read
-        pool.begin_coding(ANYONE, &m).expect("连接本身能建");
+        pool.begin_coding(&OWNER, &m).expect("连接本身能建");
         let argv = recorder.argv.lock().expect("argv");
         assert!(
             argv[0]
@@ -1489,15 +1511,15 @@ mod tests {
         let pool = Connections::with_opener(Box::new(recorder.clone()))
             .with_coding_busy_grace(Duration::from_millis(40));
         let m = coding_member("m1");
-        let handle = pool.begin_coding(ANYONE, &m).expect("开会话");
+        let handle = pool.begin_coding(&OWNER, &m).expect("开会话");
 
         let (first, second) = std::thread::scope(|scope| {
             let a =
-                scope.spawn(|| pool.call_coding(ANYONE, &m, &handle, "exec_command", json!({})));
+                scope.spawn(|| pool.call_coding(&OWNER, &m, &handle, "exec_command", json!({})));
             held.entered
                 .recv_timeout(HOLD_AT_MOST)
                 .expect("第一个调用没到远端");
-            let b = pool.call_coding(ANYONE, &m, &handle, "apply_patch", json!({}));
+            let b = pool.call_coding(&OWNER, &m, &handle, "apply_patch", json!({}));
             drop(held.release);
             (a.join().expect("第一个"), b)
         });
@@ -1508,7 +1530,7 @@ mod tests {
         assert_eq!(recorder.tool_calls(), 1, "被挡住的那个不该也发到远端");
 
         // "忙"是暂时的，不是会话作废了：前一个完事之后照样能用。
-        pool.call_coding(ANYONE, &m, &handle, "apply_patch", json!({}))
+        pool.call_coding(&OWNER, &m, &handle, "apply_patch", json!({}))
             .expect("前一个跑完就该通了");
         assert_eq!(recorder.tool_calls(), 2);
     }
@@ -1532,17 +1554,17 @@ mod tests {
         let pool =
             Connections::with_opener(Box::new(recorder.clone())).with_coding_busy_grace(grace);
         let m = coding_member("m1");
-        let handle = pool.begin_coding(ANYONE, &m).expect("开会话");
+        let handle = pool.begin_coding(&OWNER, &m).expect("开会话");
 
         std::thread::scope(|scope| {
             scope.spawn(|| {
-                let _ = pool.call_coding(ANYONE, &m, &handle, "exec_command", json!({}));
+                let _ = pool.call_coding(&OWNER, &m, &handle, "exec_command", json!({}));
             });
             held.entered
                 .recv_timeout(HOLD_AT_MOST)
                 .expect("第一个调用没到远端");
             let started = Instant::now();
-            let second = pool.call_coding(ANYONE, &m, &handle, "apply_patch", json!({}));
+            let second = pool.call_coding(&OWNER, &m, &handle, "apply_patch", json!({}));
             let waited = started.elapsed();
             drop(held.release);
             let err = second.expect_err("第一个还停在远端，第二个该自己放弃而不是排队");

@@ -547,6 +547,40 @@ pub fn terminate_grant_sessions(grant_id: &str) -> usize {
     terminate_sessions_everywhere(|caller| caller.grant_id() == Some(grant_id), "killed")
 }
 
+/// 配对节点失去机器凭据或退出：只中断该发行方的会话。
+pub fn interrupt_scope_sessions(scope: &str) -> usize {
+    terminate_sessions_everywhere(|caller| caller.scope() == scope, "interrupted")
+}
+
+/// 只列该发行方仍在运行的 grant，不传命令、项目路径或其他发行方的身份。
+pub fn running_grants_in_scope(scope: &str) -> std::collections::BTreeSet<String> {
+    let mut grants = std::collections::BTreeSet::new();
+    for runtime in all_runtimes() {
+        let stores: Vec<_> = runtime
+            .sessions
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .filter(|(caller, _)| caller.scope() == scope)
+            .filter_map(|(caller, store)| Some((caller.grant_id()?.to_owned(), Arc::clone(store))))
+            .collect();
+        for (id, store) in stores {
+            if !grants.contains(&id) && !store.running().is_empty() {
+                grants.insert(id);
+            }
+        }
+    }
+    grants
+}
+
+/// 已验证的节点控制请求：同名 grant 可来自不同 Hub。
+pub fn terminate_scoped_grant_sessions(scope: &str, grant_id: &str) -> usize {
+    terminate_sessions_everywhere(
+        |caller| caller.scope() == scope && caller.grant_id() == Some(grant_id),
+        "killed",
+    )
+}
+
 /// 停掉这个进程里所有目录上还在跑的命令，返回停掉的条数。守护进程退出、直连模式下命令行
 /// 退出时用。
 ///
@@ -563,16 +597,19 @@ fn terminate_sessions_everywhere(
     matches: impl Fn(&CallerId) -> bool + Copy,
     reason: &str,
 ) -> usize {
-    let runtimes: Vec<Arc<WorkspaceRuntime>> = RUNTIMES
+    all_runtimes()
+        .iter()
+        .map(|runtime| runtime.terminate_sessions(matches, reason))
+        .sum()
+}
+
+fn all_runtimes() -> Vec<Arc<WorkspaceRuntime>> {
+    RUNTIMES
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .values()
         .cloned()
-        .collect();
-    runtimes
-        .iter()
-        .map(|runtime| runtime.terminate_sessions(matches, reason))
-        .sum()
+        .collect()
 }
 
 /// 每个目录上在跑几条命令，没有命令的不列。升级状态报告用：只有数量，不带命令内容。

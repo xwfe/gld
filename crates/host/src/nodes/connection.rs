@@ -12,9 +12,8 @@ use futures_util::{Sink, Stream};
 use tokio::sync::Notify;
 use tokio_tungstenite::tungstenite::protocol::{CloseFrame, Message};
 
-use gld_core::bridge::peer::{Peer, PeerError};
 use gld_core::nodes::hub_key::MessageSigner;
-use gld_core::nodes::transport::SocketTransport;
+use gld_core::nodes::transport::{Peer, PeerError, SocketTransport};
 
 /// 关连接时给在途调用多久自己收完。一次调用最多要等 60 秒，不能全等：`gld daemon stop` 只等 20 秒，
 /// 多台机器一起忙时更久。切断后调用方拿到“结果不明”，和断线一样，不会重放。

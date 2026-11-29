@@ -62,8 +62,7 @@ fn a_fresh_machine_joins_by_directory_and_later_commands_find_the_config_themsel
     assert_no_daemon(&machine);
 
     let child = command(&machine).args(["node", "run"]).spawn().unwrap();
-    assert_node_auth_pending(&NodeProcess(Some(child)).rejected());
-    assert_no_native_projects(&hub);
+    wait_catalog(&hub, &config, &mut NodeProcess(Some(child)));
     assert_eq!(
         std::fs::read_to_string(dir.join("README.md")).unwrap(),
         "fresh/api\n"
@@ -154,9 +153,8 @@ fn doctor_checks_transport_without_claiming_native_forwarding_authority() {
     assert_eq!(check(&checks, "节点进程")["level"], "warn", "{text}");
     assert_eq!(check(&checks, "代理")["detail"], "直连", "{text}");
     assert!(!text.contains(TOKEN_A), "doctor output must be shareable");
-    // 握手只验证传输端点；正式节点仍因未接通的授权协议拒绝，不得发布项目。
-    assert_node_auth_pending(&NodeProcess::start(&machine, &path).rejected());
-    assert_no_native_projects(&hub);
+    // doctor 不发布目录；正式节点完成签名协商后才发布。
+    wait_catalog(&hub, &path, &mut NodeProcess::start(&machine, &path));
     let (healthy, checks, text) = doctor(&machine, &path);
     assert!(healthy, "{text}");
     assert_eq!(check(&checks, "节点进程")["level"], "warn", "{text}");

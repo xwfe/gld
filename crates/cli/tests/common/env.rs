@@ -91,6 +91,7 @@ impl Env {
 
     /// 执行并要求成功，返回 stdout。失败时把两个流都打出来——
     /// 只报一句 assert failed 的话，排查得重新手工跑一遍。
+    #[track_caller]
     pub fn ok(&self, args: &[&str]) -> String {
         let output = self.gld(args);
         assert!(
@@ -105,6 +106,7 @@ impl Env {
     }
 
     /// 执行并把 stdout 当 JSON 解析（记得带 `--json`）。
+    #[track_caller]
     pub fn json(&self, args: &[&str]) -> serde_json::Value {
         let text = self.ok(args);
         serde_json::from_str(&text).unwrap_or_else(|error| panic!("not json ({error}): {text}"))

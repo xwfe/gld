@@ -12,8 +12,20 @@ mod file_tests;
 #[path = "native_command_tests.rs"]
 mod command_tests;
 
+pub(super) fn profile_file_access(profile: &str) -> gld_protocol::node::FileAccess {
+    use gld_protocol::node::{FileAccess, APPLY_PATCH, PATCH_CHECK};
+    let tools = exposed_tool_names(profile);
+    if !tools.contains(&APPLY_PATCH) {
+        FileAccess::ReadOnly
+    } else if tools.contains(&PATCH_CHECK) {
+        FileAccess::FileWrite
+    } else {
+        FileAccess::ApplyOnly
+    }
+}
+
 impl Hub {
-    pub fn for_node(access: NodeAccess) -> Result<Self, String> {
+    pub fn for_node(hub_id: &str, access: NodeAccess) -> Result<Self, String> {
         access.validate()?;
         let shared_count = access.shared.len();
         let hub = Self::with_members(
@@ -22,7 +34,10 @@ impl Hub {
                 tool_profile: "advanced".into(),
                 ..HubConfig::default()
             },
-            Members::Node(access),
+            Members::Node {
+                access,
+                issuer_scope: crate::nodes::identity::issuer_scope(hub_id)?,
+            },
             Connections::new(),
         );
         let (members, _) = hub.snapshot()?;
@@ -37,18 +52,58 @@ impl Hub {
         Ok(hub)
     }
 
+    pub(crate) fn node_file_catalog(&self) -> Result<gld_protocol::node::Catalog, String> {
+        if !matches!(self.members, Members::Node { .. }) {
+            return Err("Not a native node".into());
+        }
+        let (members, _) = self.snapshot()?;
+        let projects = members
+            .into_iter()
+            .filter_map(|m| match m {
+                Member::Local(p)
+                    if p.runtime.confine_reads
+                        && exposed_tool_names(&p.runtime.tool_profile).contains(&"read_file") =>
+                {
+                    let access = if self.node_project_read_only(&p) {
+                        gld_protocol::node::FileAccess::ReadOnly
+                    } else {
+                        profile_file_access(&p.runtime.tool_profile)
+                    };
+                    let name = if gld_protocol::node::valid_project_name(&p.name) {
+                        p.name
+                    } else {
+                        p.id.clone()
+                    };
+                    Some(gld_protocol::node::Project {
+                        access,
+                        id: p.id,
+                        name,
+                    })
+                }
+                _ => None,
+            })
+            .collect();
+        Ok(gld_protocol::node::Catalog {
+            version: gld_protocol::node::VERSION,
+            projects,
+        })
+    }
+
     /// 只给节点接收层的测试用：跳过本机项目登记检查，不读数据目录。
     #[cfg(test)]
-    pub(crate) fn for_node_tests(shared_ids: Vec<String>) -> Self {
+    pub(crate) fn for_node_tests(hub_id: &str, shared_ids: Vec<String>) -> Self {
         Self::with_members(
             &HubConfig {
                 tool_profile: "advanced".into(),
                 ..HubConfig::default()
             },
-            Members::Node(NodeAccess {
-                shared: shared_ids,
-                ..NodeAccess::default()
-            }),
+            Members::Node {
+                issuer_scope: crate::nodes::identity::issuer_scope(hub_id).unwrap(),
+                access: NodeAccess {
+                    shared: shared_ids,
+                    ..NodeAccess::default()
+                },
+            },
             Connections::new(),
         )
     }
@@ -56,7 +111,7 @@ impl Hub {
     /// 节点复用真实的只读工具表，再单独允许文件补丁和跑命令；策略分类表还含会执行命令的检查。
     /// 这里只按工具名判断整台节点开不开，具体项目在 `call_local` 里再判一次。
     pub(super) fn node_tool_allowed(&self, name: &str) -> bool {
-        let Members::Node(access) = &self.members else {
+        let Members::Node { access, .. } = &self.members else {
             return true;
         };
         matches!(name, LIST_WORKSPACES | WORKSPACE_CONTEXT)
@@ -65,8 +120,8 @@ impl Hub {
             || (!access.runnable.is_empty() && runs_commands(name))
     }
 
-    fn node_project_read_only(&self, member: &WorkspaceProfile) -> bool {
-        let Members::Node(access) = &self.members else {
+    pub(super) fn node_project_read_only(&self, member: &WorkspaceProfile) -> bool {
+        let Members::Node { access, .. } = &self.members else {
             return true;
         };
         !access.writable.contains(&member.id)
@@ -76,7 +131,7 @@ impl Hub {
 
     /// 不是节点时恒为真：本机服务的命令权限走项目工具档和 grant，不走这里。
     pub(super) fn node_project_runs_commands(&self, member: &WorkspaceProfile) -> bool {
-        let Members::Node(access) = &self.members else {
+        let Members::Node { access, .. } = &self.members else {
             return true;
         };
         access.runnable.contains(&member.id)
@@ -94,9 +149,11 @@ impl Hub {
         }
     }
 
-    pub(super) fn node_catalog(&self, members: &[Member]) -> Value {
-        let mut listed = list_workspaces(members);
-        if matches!(self.members, Members::Node(_)) {
+    pub(super) fn node_catalog(&self, members: &[Member], auth: &AuthContext) -> Value {
+        let mut listed = list_workspaces(members, |remote| {
+            self.ccnm_write_access(auth, remote).is_ok()
+        });
+        if matches!(self.members, Members::Node { .. }) {
             if let Some(items) = listed["workspaces"].as_array_mut() {
                 for (member, item) in members.iter().zip(items) {
                     if let Member::Local(member) = member {
@@ -118,7 +175,7 @@ impl Hub {
         member: &WorkspaceProfile,
         auth: &AuthContext,
     ) {
-        if !matches!(self.members, Members::Node(_)) {
+        if !matches!(self.members, Members::Node { .. }) {
             return;
         }
         let Some(tools) = info.get_mut("tools").and_then(Value::as_array_mut) else {
@@ -211,14 +268,27 @@ pub(super) fn project_instructions(context: &SharedToolContext) -> String {
         .join("\n\n")
 }
 
+#[cfg(test)]
+const TEST_HUB: &str = "11111111111111111111111111111111";
+
 /// 本地权限交集测试直接注入验证后的上下文；不经过或模拟尚未实现的节点转发协议。
 #[cfg(test)]
 fn verified_project_caller(who: &str, projects: Vec<String>, write: bool) -> AuthContext {
+    verified_project_caller_from(TEST_HUB, who, projects, write)
+}
+
+#[cfg(test)]
+fn verified_project_caller_from(
+    hub_id: &str,
+    who: &str,
+    projects: Vec<String>,
+    write: bool,
+) -> AuthContext {
     use gld_policy::{
         CredentialKind, Grant, GrantPermissions, GrantStatus, McpSubject, ProjectScope,
     };
     AuthContext::verified_mcp(
-        crate::nodes::identity::NODE_SCOPE,
+        crate::nodes::identity::issuer_scope(hub_id).unwrap(),
         Grant {
             id: "node-policy-test".into(),
             name: "Node policy test".into(),
@@ -254,11 +324,58 @@ mod tests {
     }
 
     #[test]
-    fn native_members_wait_for_scoped_forwarding_even_when_the_grant_names_them() {
+    fn a_node_scoped_identity_cannot_forward_to_another_native_node() {
         let local = AuthContext::local_operator();
-        assert_eq!(visible_for(vec![native()], &local).len(), 1);
+        assert_eq!(visible_for(vec![native()], &local, "advanced").len(), 1);
         let client = verified_project_caller("client", vec!["n_example".into()], true);
-        assert!(visible_for(vec![native()], &client).is_empty());
+        assert!(visible_for(vec![native()], &client, "advanced").is_empty());
+    }
+
+    #[test]
+    fn file_catalog_preserves_profile_and_grant_ceilings() {
+        let grant = crate::auth::AuthContext::verified_mcp(
+            HUB_SCOPE,
+            crate::auth::Grant {
+                id: "g".into(),
+                name: "g".into(),
+                permissions: crate::auth::GrantPermissions {
+                    write: true,
+                    ..Default::default()
+                },
+                status: crate::auth::GrantStatus::Active,
+                scope: crate::auth::ProjectScope::AllProjects,
+            },
+            crate::auth::CredentialKind::Token,
+            crate::auth::McpSubject::Token,
+        )
+        .unwrap();
+        for (target, hub, expected) in [
+            ("file-write", "read-only", "read-only"),
+            ("file-write", "core", "apply-only"),
+            ("apply-only", "advanced", "apply-only"),
+            ("read-only", "advanced", "read-only"),
+            ("file-write", "compact", "file-write"),
+        ] {
+            let Member::Native(mut n) = native() else {
+                unreachable!()
+            };
+            n.tool_profile = target.into();
+            let visible = visible_for(vec![Member::Native(n)], &grant, hub);
+            let Member::Native(n) = &visible[0] else {
+                unreachable!()
+            };
+            assert_eq!(n.tool_profile, expected);
+            let tools = n.listed()["tools"].as_array().unwrap().clone();
+            assert_eq!(
+                tools.contains(&json!("patch_check")),
+                expected == "file-write"
+            );
+            assert_eq!(
+                tools.contains(&json!("apply_patch")),
+                expected != "read-only"
+            );
+            assert!(!tools.contains(&json!("exec_command")));
+        }
     }
 
     #[test]

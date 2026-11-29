@@ -45,7 +45,7 @@ fn legacy_forwarded_authority_cannot_start_commands_or_create_agent_tasks() {
         json_records(&machine.home.path().join("runs")),
         json_records(&machine.home.path().join("agents")),
     ];
-    assert_node_auth_pending(&NodeProcess::start(&machine, &path).rejected());
+    wait_catalog(&hub, &path, &mut NodeProcess::start(&machine, &path));
 
     for (name, arguments) in [
         (
@@ -93,6 +93,5 @@ fn legacy_forwarded_authority_cannot_start_commands_or_create_agent_tasks() {
         ],
         "refused network calls must create neither run records nor delegated tasks"
     );
-    assert_no_native_projects(&hub);
     assert_no_daemon(&machine);
 }

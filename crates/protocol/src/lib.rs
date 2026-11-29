@@ -8,6 +8,7 @@ pub mod capabilities;
 pub mod config;
 pub mod daemon;
 pub mod generation;
+pub mod node;
 pub mod planning;
 pub mod service;
 pub mod tool_args;

@@ -21,122 +21,25 @@
 
 #![cfg(unix)]
 
-use std::path::{Path, PathBuf};
+#[path = "common/isolated_home.rs"]
+mod isolated_home;
+
+#[path = "../../../tests/support/ccnm.rs"]
+mod ccnm;
+use ccnm::{ccnm_binary, remote, Remote};
+use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use base64::Engine;
-use gld_core::bridge::member::{CcnmMember, Mode};
-use gld_core::bridge::session::{Connections, Spawn};
+use gld_core::app::App;
+use gld_core::auth::{
+    AccessStore, AuthContext, CallerId, CredentialKind, Grant, GrantCreation, GrantPermissions,
+    GrantStatus, McpSubject, ProjectScope,
+};
+use gld_core::bridge::session::{CodingError, Connections, Spawn};
 use serde_json::{json, Value};
 
-const ANYONE: &str = "test-principal";
-
-/// 哪来的 ccnm。没有就整组跳过。
-fn ccnm_binary() -> Option<PathBuf> {
-    if let Some(from_env) = std::env::var_os("CCNM_BIN") {
-        let path = PathBuf::from(from_env);
-        return path.is_file().then_some(path);
-    }
-    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../ccnm");
-    ["debug", "release"]
-        .iter()
-        .map(|profile| repo.join("target").join(profile).join("ccnm"))
-        .find(|candidate| candidate.is_file())
-}
-
-/// 一台"远端"：ccnm 的配置、一棵项目树，和那个替代 SSH 的包装脚本。
-struct Remote {
-    _dir: tempfile::TempDir,
-    root: PathBuf,
-    member: CcnmMember,
-}
-
-fn remote(ccnm: &Path) -> Remote {
-    let dir = tempfile::tempdir().expect("临时目录");
-    // 解析成真实路径：macOS 的 /var 是指向 /private/var 的符号链接，而 ccnm 的
-    // 凭据检查对"路径可达性未知"是 fail-closed 的。
-    let base = dir.path().canonicalize().expect("真实路径");
-    let root = base.join("project");
-    for sub in ["project", "home", "state"] {
-        std::fs::create_dir_all(base.join(sub)).expect("建目录");
-    }
-    std::fs::write(root.join("hello.txt"), "one\n").expect("写文件");
-
-    let config = base.join("config.toml");
-    std::fs::write(
-        &config,
-        format!(
-            r#"
-this = "runtime"
-
-[nodes.runtime]
-
-[workspaces.demo]
-root = "{root}"
-agent_node = "runtime"
-external_mcp = "coding"
-allow_unconfined_exec = true
-"#,
-            root = root.display()
-        ),
-    )
-    .expect("写配置");
-
-    let script = base.join("fake-bridge.sh");
-    std::fs::write(
-        &script,
-        format!(
-            r#"#!/bin/sh
-# gld 发过来的是 `mcp bridge demo --node runtime --mode <read|coding>`。
-# 真 bridge 会 exec 成一条 ssh；本机没有那一跳，所以直接起 SSH 那头的东西。
-set -e
-case "$*" in
-  *coding*) payload="{coding}" ;;
-  *)        payload="{read}" ;;
-esac
-# env -i 把环境清干净：ccnm 的凭据边界检查看的是"执行身份能碰到什么"，
-# 从开发机继承一整份环境过去，它会（正确地）拒绝开会话。真部署里 SSH
-# 那头本来就是干净环境，这里只是把同一件事补上。
-exec env -i PATH="$PATH" HOME="{home}" XDG_STATE_HOME="{state}" \
-     CCNM_CONFIG="{config}" "{ccnm}" internal mcp-serve --payload "$payload"
-"#,
-            config = config.display(),
-            home = base.join("home").display(),
-            state = base.join("state").display(),
-            coding = payload("coding"),
-            read = payload("read"),
-            ccnm = ccnm.display(),
-        ),
-    )
-    .expect("写脚本");
-    std::fs::set_permissions(
-        &script,
-        <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o755),
-    )
-    .expect("给脚本执行位");
-
-    Remote {
-        _dir: dir,
-        root,
-        member: CcnmMember {
-            id: "remote".into(),
-            name: "remote".into(),
-            ccnm_bin: script.display().to_string(),
-            node: "runtime".into(),
-            workspace: "demo".into(),
-            max_mode: Mode::Coding,
-        },
-    }
-}
-
-/// ccnm internal 协议 5 的 payload，和它自己的中立客户端测试拼法一样。
-fn payload(mode: &str) -> String {
-    let body = json!({
-        "protocol": 5, "workspace": "demo",
-        "session": format!("gld-x04-{mode}"), "mode": mode,
-    });
-    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(body.to_string())
-}
+static OWNER: std::sync::LazyLock<CallerId> = std::sync::LazyLock::new(CallerId::local_operator);
 
 fn text_of(result: &Value) -> String {
     result["content"][0]["text"].as_str().unwrap_or("").into()
@@ -188,10 +91,10 @@ fn gone_within(pid: i32, within: Duration) -> bool {
 }
 
 /// 起一个后台命令，返回它的 pid。
-fn start_background(pool: &Connections, remote: &Remote, handle: &str) -> i32 {
+fn start_background(pool: &Connections, owner: &CallerId, remote: &Remote, handle: &str) -> i32 {
     let started = pool
         .call_coding(
-            ANYONE,
+            owner,
             &remote.member,
             handle,
             "exec_command",
@@ -222,14 +125,14 @@ fn a_foreground_call_past_the_budget_takes_the_background_commands_with_it() {
     let remote = remote(&ccnm);
     let pool = Connections::with_opener(Box::new(Spawn))
         .with_budgets(Duration::from_secs(300), Duration::from_secs(3));
-    let handle = pool.begin_coding(ANYONE, &remote.member).expect("开会话");
-    let pid = start_background(&pool, &remote, &handle);
+    let handle = pool.begin_coding(&OWNER, &remote.member).expect("开会话");
+    let pid = start_background(&pool, &OWNER, &remote, &handle);
     assert!(alive(pid), "后台命令该在跑");
 
     // 一条跑得比 hub 预算长的前台命令。远端会让它跑满 8 秒，hub 3 秒就放弃。
     let failed = pool
         .call_coding(
-            ANYONE,
+            &OWNER,
             &remote.member,
             &handle,
             "exec_command",
@@ -262,12 +165,35 @@ fn a_foreground_call_inside_the_budget_leaves_the_background_alone() {
     let remote = remote(&ccnm);
     let pool = Connections::with_opener(Box::new(Spawn))
         .with_budgets(Duration::from_secs(300), Duration::from_secs(20));
-    let handle = pool.begin_coding(ANYONE, &remote.member).expect("开会话");
-    let pid = start_background(&pool, &remote, &handle);
+    let handle = pool.begin_coding(&OWNER, &remote.member).expect("开会话");
+    let pid = start_background(&pool, &OWNER, &remote, &handle);
+
+    let other = AuthContext::verified_mcp(
+        "hub",
+        Grant {
+            id: "fixture".into(),
+            name: "fixture".into(),
+            scope: ProjectScope::AllProjects,
+            permissions: GrantPermissions {
+                write: true,
+                ..Default::default()
+            },
+            status: GrantStatus::Active,
+        },
+        CredentialKind::Token,
+        McpSubject::Token,
+    )
+    .unwrap();
+    assert!(matches!(
+        pool.begin_coding(other.id(), &remote.member),
+        Err(CodingError::WriterBusy)
+    ));
+    pool.end_coding(other.id(), &remote.member, &handle);
+    assert_eq!(pool.begin_coding(&OWNER, &remote.member).unwrap(), handle);
 
     let done = pool
         .call_coding(
-            ANYONE,
+            &OWNER,
             &remote.member,
             &handle,
             "exec_command",
@@ -278,10 +204,101 @@ fn a_foreground_call_inside_the_budget_leaves_the_background_alone() {
     assert!(alive(pid), "后台命令不该受影响");
 
     // 会话正常结束时才轮到它：ccnm 在连接结束前停掉这条连接起的所有命令。
-    pool.end_coding(ANYONE, &remote.member, &handle);
+    pool.end_coding(&OWNER, &remote.member, &handle);
     assert!(
         gone_within(pid, Duration::from_secs(10)),
         "会话关了，后台命令该跟着停——pid {pid} 还在"
+    );
+}
+
+#[test]
+fn revoking_one_grant_stops_only_its_ccnm_background_command() {
+    let Some(ccnm) = ccnm_binary() else {
+        eprintln!("跳过：没找到 ccnm 二进制（设 CCNM_BIN，或先在 ccnm 仓 cargo build）");
+        return;
+    };
+    isolated_home::in_isolated_home(
+        "revoking_one_grant_stops_only_its_ccnm_background_command",
+        || {
+            const NOW: u64 = 1_800_000_000;
+            let (token_a, token_b) = {
+                let store = AccessStore::open_in(&gld_core::home::data_home().unwrap()).unwrap();
+                let issue = |name: &str| {
+                    let issued = store
+                        .create_grant(
+                            GrantCreation {
+                                name: name.into(),
+                                scope: ProjectScope::AllProjects,
+                                permissions: GrantPermissions {
+                                    write: true,
+                                    ..Default::default()
+                                },
+                                kind: CredentialKind::Token,
+                                ttl: None,
+                                allowed_origins: vec![],
+                            },
+                            NOW,
+                        )
+                        .unwrap();
+                    (issued.record.credential.id, issued.secret.into_string())
+                };
+                (issue("retire"), issue("keep"))
+            };
+            let app = App::load().unwrap();
+            let reader = app.access_reader().unwrap();
+            let verify =
+                |(id, secret): &(String, String)| reader.authenticate_token("hub", id, secret, NOW);
+            let a = verify(&token_a).unwrap();
+            let b = verify(&token_b).unwrap();
+            let first = remote(&ccnm);
+            let mut second = remote(&ccnm);
+            second.member.id = "second-member".into();
+            let pool = Arc::new(Connections::new());
+            let first_handle = pool.begin_coding(a.id(), &first.member).unwrap();
+            let keep_handle = pool.begin_coding(b.id(), &second.member).unwrap();
+            let first_pid = start_background(&pool, a.id(), &first, &first_handle);
+            let keep_pid = start_background(&pool, b.id(), &second, &keep_handle);
+
+            let writers = pool.clone();
+            let removed = app
+                .remove_grant_with_cleanup("retire", move |id, _| {
+                    writers.revoke_grant_writers(id);
+                    (0, 0)
+                })
+                .unwrap();
+            assert_eq!(Some(removed.grant.id.as_str()), a.id().grant_id());
+            assert!(verify(&token_a).is_err());
+            assert!(matches!(
+                pool.call_coding(
+                    a.id(),
+                    &first.member,
+                    &first_handle,
+                    "read_file",
+                    json!({"path":"hello.txt"})
+                ),
+                Err(CodingError::NoSuchSession)
+            ));
+            assert!(
+                gone_within(first_pid, Duration::from_secs(25)),
+                "被撤销会话的后台命令未停止"
+            );
+
+            let still_authorized = verify(&token_b).unwrap();
+            assert!(alive(keep_pid), "另一 grant 的后台命令不应被停止");
+            let read = pool
+                .call_coding(
+                    still_authorized.id(),
+                    &second.member,
+                    &keep_handle,
+                    "read_file",
+                    json!({"path":"hello.txt"}),
+                )
+                .unwrap();
+            assert_ne!(read["isError"], true, "{read}");
+            assert!(text_of(&read).contains("one"), "{read}");
+            pool.end_coding(b.id(), &second.member, &keep_handle);
+            assert!(gone_within(keep_pid, Duration::from_secs(10)));
+        },
     );
 }
 
@@ -321,10 +338,10 @@ fn a_projects_mcp_server_answers_through_the_real_pipe_and_goes_with_the_session
     .expect("写 .mcp.json");
 
     let pool = Connections::with_opener(Box::new(Spawn));
-    let handle = pool.begin_coding(ANYONE, &remote.member).expect("开会话");
+    let handle = pool.begin_coding(&OWNER, &remote.member).expect("开会话");
     let answered = pool
         .call_coding(
-            ANYONE,
+            &OWNER,
             &remote.member,
             &handle,
             "call_mcp_tool",
@@ -334,7 +351,7 @@ fn a_projects_mcp_server_answers_through_the_real_pipe_and_goes_with_the_session
     let pid: i32 = text_of(&answered).trim().parse().expect("回的是 pid");
     assert!(alive(pid), "server 该在跑");
 
-    pool.end_coding(ANYONE, &remote.member, &handle);
+    pool.end_coding(&OWNER, &remote.member, &handle);
     assert!(
         gone_within(pid, Duration::from_secs(25)),
         "会话结束，server 该跟着走——pid {pid} 还在，ppid {}",

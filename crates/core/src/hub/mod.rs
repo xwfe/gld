@@ -171,7 +171,10 @@ enum Members {
     /// 每次请求从数据文件读：增删成员、成员改配置立刻生效，不用重启 hub。
     DataFile,
     /// 节点只共享明确选中的本机项目；不启动监听器或继承 Hub 成员。
-    Node(NodeAccess),
+    Node {
+        access: NodeAccess,
+        issuer_scope: String,
+    },
     /// 固定的一份，给单元测试用；套 Mutex 是为了测"改完配置下一次调用就生效"。
     #[cfg(test)]
     Fixed(Box<Mutex<Fixed>>),
@@ -260,7 +263,7 @@ pub struct Hub {
     usage: Arc<ServiceUsage>,
     contexts: Mutex<HashMap<String, CachedContext>>,
     /// 远端成员的 bridge 连接。本地成员一条都用不到。
-    connections: Connections,
+    connections: Arc<Connections>,
     /// 宿主注入实际节点表，执行代注入管道桥；节点自身不再转发到其他节点。
     node_bridge: Option<Arc<dyn NodeBridge>>,
     /// 转发本机装好的 MCP server（`gld mcp on` 开了才有东西）。
@@ -309,7 +312,7 @@ impl Hub {
             },
             usage: Arc::new(ServiceUsage::default()),
             contexts: Mutex::new(HashMap::new()),
-            connections,
+            connections: Arc::new(connections),
             node_bridge: None,
             relay: Relay::new(),
             #[cfg(test)]
@@ -388,7 +391,7 @@ impl Hub {
         let Ok((members, _)) = self.snapshot() else {
             return ExecutionRoute::Unbound;
         };
-        let members = visible_for(members, auth);
+        let members = visible_for(members, auth, &self.tool_profile);
         match resolve_member(&members, selector) {
             Ok(member) => member_route(member),
             Err(_) => ExecutionRoute::Unbound,
@@ -404,11 +407,16 @@ impl Hub {
         self.connections.holds_member(key)
     }
 
+    pub(crate) fn revoke_ccnm_writers(&self, grant_id: &str) {
+        self.connections.revoke_grant_writers(grant_id);
+    }
+
     /// 按现在的成员名单收掉已经离开的成员。平时每次工具调用顺手做；切换后旧代可能再也收不到调用，
     /// 宿主定期叫它做一次，不然被 `gld rm` 的项目在旧代里起的命令就没人收了。
     pub fn reconcile(&self) -> Result<(), String> {
+        let before = self.connections.before_member_snapshot();
         let (members, _) = self.snapshot()?;
-        self.forget_departed(&members)
+        self.forget_departed(&members, before)
             .map_err(|error| error.message())
     }
 
@@ -511,6 +519,13 @@ impl Hub {
         self.shutdown_with(|| {});
     }
 
+    pub(crate) fn session_scope(&self) -> &str {
+        match &self.members {
+            Members::Node { issuer_scope, .. } => issuer_scope,
+            _ => HUB_SCOPE,
+        }
+    }
+
     /// 宿主在 CCNM 与本机 MCP 之间关闭自己的节点连接，保持原先的关闭顺序。
     /// 调用方须在阻塞线程里调用，且只关此 Hub 对应的节点表。
     pub fn shutdown_with(&self, close_nodes: impl FnOnce()) {
@@ -525,7 +540,7 @@ impl Hub {
             cached
                 .context
                 .runtime
-                .terminate_sessions_in_scope(HUB_SCOPE);
+                .terminate_sessions_in_scope(self.session_scope());
         }
         // 远端 bridge 必须走正常关闭：直接留着进程不管，远端 Runtime 的写锁
         // 会留下 held 标记要人工恢复。
@@ -577,7 +592,7 @@ impl Hub {
     fn initialize_result(&self, auth: &AuthContext) -> Value {
         let catalog = match self
             .snapshot()
-            .map(|(members, settings)| (visible_for(members, auth), settings))
+            .map(|(members, settings)| (visible_for(members, auth, &self.tool_profile), settings))
         {
             Ok((members, settings)) if members.is_empty() => {
                 if self.work_sessions_offered(&settings, auth) {
@@ -683,7 +698,7 @@ impl Hub {
                         }),
                 );
             }
-            let members = visible_for(members, auth);
+            let members = visible_for(members, auth, &self.tool_profile);
             let remotes: Vec<&CcnmMember> = members
                 .iter()
                 .filter_map(|m| match m {
@@ -692,9 +707,9 @@ impl Hub {
                 })
                 .collect();
             if !remotes.is_empty() {
-                // grant 一律不开远端写会话，见 coding_session。
-                let any_coding =
-                    auth.is_local_operator() && remotes.iter().any(|r| r.max_mode == Mode::Coding);
+                let any_coding = remotes
+                    .iter()
+                    .any(|r| self.ccnm_write_access(auth, r).is_ok());
                 tools.extend(remote_tools::definitions(any_coding));
             }
         }
@@ -756,6 +771,7 @@ impl Hub {
             }));
         }
 
+        let before = self.connections.before_member_snapshot();
         let (members, settings) = match self.snapshot() {
             Ok(snapshot) => snapshot,
             Err(error) => {
@@ -769,13 +785,13 @@ impl Hub {
         };
         // 用完整名单：按 grant 过滤之后再判"谁离开了"，就会把别的成员当成走了、
         // 停掉它们的命令。
-        if let Err(error) = self.forget_departed(&members) {
+        if let Err(error) = self.forget_departed(&members, before) {
             return Ok(plain_result(tool_err(error)));
         }
         self.relay.retain(&settings.relayed_mcp_servers);
-        let members = visible_for(members, auth);
+        let members = visible_for(members, auth, &self.tool_profile);
         if canonical == LIST_WORKSPACES {
-            let mut listed = self.node_catalog(&members);
+            let mut listed = self.node_catalog(&members, auth);
             if self.work_sessions_offered(&settings, auth) {
                 listed["work_sessions"] = json!({
                     "tool": work_sessions::TOOL,
@@ -859,14 +875,13 @@ impl Hub {
                         category: "validation", retryable: false,
                     })));
                 }
-                let result = self.node_call(auth, native, canonical, args.clone());
-                if canonical == "server_info" && result["structuredContent"]["ok"] == true {
-                    // 工具在节点执行，但 connection 描述的是客户端当前连接的 Hub。
-                    let structured = self.with_connection_surface(result["structuredContent"].clone(), auth);
-                    let mut wrapped = wrap_mcp_tool_result(canonical, &args, structured);
-                    wrapped["_meta"] = result["_meta"].clone();
-                    return Ok(wrapped);
+                if !native.file_access().tools().contains(&canonical) {
+                    return Ok(plain_result(tool_err(WorkspaceError::Tool {
+                        code:"NODE_TOOL_NOT_ALLOWED",message:"This tool is not permitted for this caller on the selected native project.".into(),
+                        category:"permission",retryable:false,
+                    })));
                 }
+                let result = self.node_call(auth, native, canonical, args.clone());
                 Ok(result)
             }
             (Some(tool), Member::Remote(remote)) => {
@@ -888,22 +903,23 @@ impl Hub {
                     details: json!({ "workspace": member_ref(member) }),
                 },
             ))),
-            (None, Member::Remote(remote)) => Ok(plain_result(tool_err(
-                WorkspaceError::ToolDetails {
+            (None, Member::Remote(remote)) => {
+                let tools = remote_tool_names(self.ccnm_write_access(auth, remote).is_ok());
+                Ok(plain_result(tool_err(WorkspaceError::ToolDetails {
                     code: "TOOL_IS_LOCAL_ONLY",
                     message: format!(
                         "{canonical} runs on this machine, and {} is a remote ccnm workspace. Remote workspaces have their own tools: {}. They are a different contract, not the same tool over a network.",
                         remote.name,
-                        remote_tool_names().join(", ")
+                        tools.join(", ")
                     ),
                     category: "validation",
                     retryable: false,
                     details: json!({
                         "workspace": member_ref(member),
-                        "remote_tools": remote_tool_names(),
+                        "remote_tools": tools,
                     }),
-                },
-            ))),
+                })))
+            }
             (None, Member::Local(local)) => {
                 self.call_local(auth, canonical, local, &args, &settings, routed)
             }
@@ -953,7 +969,17 @@ impl Hub {
             return Ok(result);
         }
 
-        let structured = if canonical == WORKSPACE_CONTEXT {
+        let structured = if matches!(self.members, Members::Node { .. })
+            && matches!(canonical, "patch_check" | "apply_patch")
+            && (self.node_project_read_only(member) || !auth.may_write_project())
+        {
+            tool_err(WorkspaceError::Tool {
+                code: "NODE_PROJECT_READ_ONLY",
+                message: "File patching is not allowed on this node project.".into(),
+                category: "permission",
+                retryable: false,
+            })
+        } else if canonical == WORKSPACE_CONTEXT {
             self.workspace_context(member, &context, auth)
         } else if native::runs_commands(canonical) && !self.node_project_runs_commands(member) {
             native::commands_not_allowed(canonical, member)
@@ -1050,7 +1076,27 @@ impl Hub {
         }
     }
 
-    /// 要写的那三个工具：必须带一个还认的 coding 句柄。
+    /// 调用侧先按当前成员名单和稳定项目 ID 解析目标；这里判断该成员可否开写连接。
+    fn ccnm_write_access(
+        &self,
+        auth: &AuthContext,
+        member: &CcnmMember,
+    ) -> Result<(), (&'static str, &'static str)> {
+        if !auth.may_write_project() || (auth.grant().is_none() && !auth.is_local_operator()) {
+            return Err((
+                "GRANT_CANNOT_WRITE_REMOTE",
+                "Remote writing requires a project write grant.",
+            ));
+        }
+        if self.tool_profile == "read-only" {
+            return Err(("HUB_IS_READ_ONLY", "The hub is configured read-only."));
+        }
+        if member.max_mode == Mode::Read {
+            return Err(("REMOTE_IS_READ_ONLY", "The workspace is configured read-only. To allow writing, remove it and run `gld remote add <project>` again without --mode read."));
+        }
+        Ok(())
+    }
+
     fn call_coding(
         &self,
         auth: &AuthContext,
@@ -1059,8 +1105,8 @@ impl Hub {
         args: &Value,
         forwarded: Value,
     ) -> Value {
-        if !auth.is_local_operator() {
-            return remote_authorization_not_ready(member);
+        if let Err(why) = self.ccnm_write_access(auth, member) {
+            return remote_write_denied(member, why);
         }
         let Some(handle) = args
             .get(remote_tools::HANDLE_ARG)
@@ -1083,7 +1129,7 @@ impl Hub {
         };
         match self
             .connections
-            .call_coding(&auth.tag(), member, handle, tool.remote_name, forwarded)
+            .call_coding(auth.id(), member, handle, tool.remote_name, forwarded)
         {
             Ok(result) => tag_remote(result, member, Mode::Coding),
             Err(error) => plain_result(coding_failure(tool.name, member, error)),
@@ -1098,44 +1144,31 @@ impl Hub {
         member: &CcnmMember,
         args: &Value,
     ) -> Value {
-        // D18-C 建立受限身份转发和写租约前，网络主体不能开启或关闭远端写会话。
-        if !auth.is_local_operator() {
-            return remote_authorization_not_ready(member);
-        }
-        if member.max_mode < Mode::Coding {
-            return plain_result(tool_err(WorkspaceError::ToolDetails {
-                code: "REMOTE_IS_READ_ONLY",
-                message: format!(
-                    "Remote workspace {} is configured read-only, so it has no writing session. The operator raises that by removing it and running `gld remote add <project>` again without --mode read (coding is the default).",
-                    member.name
-                ),
-                category: "permission",
-                retryable: false,
-                details: json!({ "workspace": remote_ref(member) }),
-            }));
+        if let Err(why) = self.ccnm_write_access(auth, member) {
+            return remote_write_denied(member, why);
         }
         if tool == remote_tools::CODING_END {
             let handle = args
                 .get(remote_tools::HANDLE_ARG)
                 .and_then(Value::as_str)
                 .unwrap_or_default();
-            self.connections.end_coding(&auth.tag(), member, handle);
+            self.connections.end_coding(auth.id(), member, handle);
             // 幂等：句柄本来就没了也报成功。调用方重试一次关闭不该拿到失败，
             // 而"已经关了"和"刚刚关掉"对它是同一件事。
             return plain_result(tool_ok(json!({
                 "closed": true,
                 "workspace": remote_ref(member),
-                "note": "The write lock on that machine is released. Any output_ref from this session is gone."
+                "note": "Only a matching session is closed and loses its output refs. An old or unrecognized handle does not release another session's write lock."
             })));
         }
-        match self.connections.begin_coding(&auth.tag(), member) {
+        match self.connections.begin_coding(auth.id(), member) {
             Ok(handle) => plain_result(tool_ok(json!({
                 "coding_handle": handle,
                 "workspace": remote_ref(member),
                 "tools": remote_tools::CODING_TOOLS.iter().map(|t| t.name).collect::<Vec<_>>(),
                 "note": "This holds the write lock on that machine. Call remote_coding_end as soon as you are done; it also ends by itself after a few idle minutes, and its output_ref values do not survive that."
             }))),
-            Err(error) => plain_result(remote_failure(remote_tools::CODING_BEGIN, member, error)),
+            Err(error) => plain_result(coding_failure(remote_tools::CODING_BEGIN, member, error)),
         }
     }
 
@@ -1154,7 +1187,7 @@ impl Hub {
                 ))
             })
             .map_err(|error| error.to_string())?,
-            Members::Node(access) => self.node_snapshot(&access.shared)?,
+            Members::Node { access, .. } => self.node_snapshot(&access.shared)?,
             #[cfg(test)]
             Members::Fixed(fixed) => {
                 let fixed = fixed.lock().expect("fixed members").clone();
@@ -1213,7 +1246,7 @@ impl Hub {
             settings,
             self.usage.clone(),
         )?;
-        if matches!(self.members, Members::Node(_)) {
+        if matches!(self.members, Members::Node { .. }) {
             // 节点不自动带出整机 Skill / 用户说明；项目根说明走受限文件读取。
             context.agent_context = None;
             context.ai_instructions = member.runtime.ai_instructions.clone();
@@ -1242,7 +1275,7 @@ impl Hub {
     ///
     /// 远端那半是 RFC-0002 5.1「成员删除/权限收紧/配置变化须使对应旧会话
     /// 失效」——操作员把成员摘出去了，正在开着的 bridge 不能还留着。
-    fn forget_departed(&self, members: &[Member]) -> Result<(), WorkspaceError> {
+    fn forget_departed(&self, members: &[Member], before: u64) -> Result<(), WorkspaceError> {
         let departed: Vec<CachedContext> = {
             let mut contexts = self
                 .contexts
@@ -1262,21 +1295,17 @@ impl Hub {
             gone.iter().filter_map(|id| contexts.remove(id)).collect()
         };
         // 只收经 hub 起的：操作员收回的是"经这个入口访问它"的权限，那个工作区
-        // 自己的监听器和命令行起的命令不在这次收回的范围里。节点上的入口叫 node：
+        // 自己的监听器和命令行起的命令不在这次收回的范围里。节点入口按配对 Hub 区分：
         // 项目移除后调用方连 kill_session 都调不到它了，这里不收就没人收。
-        let scope = match self.members {
-            Members::Node(_) => crate::nodes::identity::NODE_SCOPE,
-            _ => HUB_SCOPE,
-        };
+        let scope = self.session_scope();
         for cached in departed {
             cached.context.runtime.terminate_sessions_in_scope(scope);
         }
-        let still_here: Vec<String> = members
-            .iter()
-            .filter(|member| matches!(member, Member::Remote(_)))
-            .map(|member| member.id().to_string())
-            .collect();
-        self.connections.retain(&still_here);
+        self.connections.reconcile_members(before, |held| {
+            members
+                .iter()
+                .any(|member| matches!(member, Member::Remote(remote) if remote == held))
+        });
         Ok(())
     }
 
@@ -1310,7 +1339,7 @@ impl Hub {
                 .state()
                 .ok()
                 .map(|state| state.mode),
-            "instructions": if matches!(self.members, Members::Node(_)) {
+            "instructions": if matches!(self.members, Members::Node { .. }) {
                 native::project_instructions(context)
             } else { context.current_ai_instructions() },
             "skills": skills,
@@ -1396,23 +1425,35 @@ fn route_changed(selector: &str) -> Value {
 
 /// 这把凭据看得到的成员（RFC-0007）。范围外的当成不存在：不列、不进任何报错的候选，
 /// 按名字或 id 去调报的也是 `WORKSPACE_NOT_IN_HUB`。
-fn visible_for(members: Vec<Member>, auth: &AuthContext) -> Vec<Member> {
+fn visible_for(members: Vec<Member>, auth: &AuthContext, hub_profile: &str) -> Vec<Member> {
+    let mut native_ceiling = None;
     members
         .into_iter()
         .filter(|member| {
             auth.allows_project(member.id())
-                && (auth.is_local_operator() || !matches!(member, Member::Native(_)))
+                && (!matches!(member, Member::Native(_))
+                    || auth.is_local_operator()
+                    || (auth.scope() == HUB_SCOPE && auth.grant().is_some()))
+        })
+        .map(|mut member| {
+            if let Member::Native(node) = &mut member {
+                node.limit_files(*native_ceiling.get_or_insert_with(|| {
+                    if auth.grant().is_some() && auth.may_write_project() {
+                        native::profile_file_access(hub_profile)
+                    } else {
+                        gld_protocol::node::FileAccess::ReadOnly
+                    }
+                }));
+            }
+            member
         })
         .collect()
 }
 
-fn remote_authorization_not_ready(member: &CcnmMember) -> Value {
+fn remote_write_denied(member: &CcnmMember, (code, reason): (&'static str, &'static str)) -> Value {
     plain_result(tool_err(WorkspaceError::ToolDetails {
-        code: "GRANT_CANNOT_WRITE_REMOTE",
-        message: format!(
-            "Remote writing is unavailable to this client until scoped identity forwarding and write ownership are supported. Reading {} still works.",
-            member.name
-        ),
+        code,
+        message: format!("{}: {reason}", member.name),
         category: "permission",
         retryable: false,
         details: json!({ "workspace": remote_ref(member) }),
@@ -1430,6 +1471,16 @@ fn read_only_allows(name: &str) -> bool {
 /// 不复用命令行的 `-w` 解析：那边还认路径、报错教人跑 `gld workspace list`，
 /// 而这里的读者是模型，候选列表只能来自 hub 成员——漏出其他工作区的名字就是泄露。
 fn resolve_member<'a>(members: &'a [Member], selector: &str) -> Result<&'a Member, Value> {
+    // 已发出的原生句柄只能按 ID 解析。摘掉节点或过滤授权后，不能落到碰巧同名的本机目录。
+    if selector
+        .strip_prefix("n_")
+        .is_some_and(crate::nodes::config::valid_id)
+    {
+        return members
+            .iter()
+            .find(|m| matches!(m, Member::Native(_)) && m.id() == selector)
+            .ok_or_else(|| workspace_not_in_hub(selector, members));
+    }
     if let Some(found) = members.iter().find(|member| member.id() == selector) {
         return Ok(found);
     }
@@ -1457,7 +1508,11 @@ fn resolve_member<'a>(members: &'a [Member], selector: &str) -> Result<&'a Membe
             }
         }
     }
-    Err(tool_err(WorkspaceError::ToolDetails {
+    Err(workspace_not_in_hub(selector, members))
+}
+
+fn workspace_not_in_hub(selector: &str, members: &[Member]) -> Value {
+    tool_err(WorkspaceError::ToolDetails {
         code: "WORKSPACE_NOT_IN_HUB",
         message: format!(
             "No workspace \"{selector}\" in this hub. Available: {}",
@@ -1466,7 +1521,7 @@ fn resolve_member<'a>(members: &'a [Member], selector: &str) -> Result<&'a Membe
         category: "validation",
         retryable: false,
         details: json!({ "available": members.iter().map(member_ref).collect::<Vec<_>>() }),
-    }))
+    })
 }
 
 fn workspace_required(tool: &str, members: &[Member]) -> Value {
@@ -1495,7 +1550,7 @@ fn tool_not_in_workspace(tool: &str, member: &WorkspaceProfile, profile: &str) -
     })
 }
 
-fn list_workspaces(members: &[Member]) -> Value {
+fn list_workspaces(members: &[Member], can_code: impl Fn(&CcnmMember) -> bool) -> Value {
     tool_ok(json!({
         "workspaces": members
             .iter()
@@ -1517,13 +1572,16 @@ fn list_workspaces(members: &[Member]) -> Value {
                 }
                 // 远端不报 path：那是对面机器上的目录，gld 这边根本不知道，
                 // 报一个假的比不报更糟。也不报 node —— 模型路由只需要 id。
-                Member::Remote(remote) => json!({
-                    "id": remote.id,
-                    "name": remote.name,
-                    "kind": "remote",
-                    "mode": remote.max_mode.as_str(),
-                    "tools": remote_tool_names(),
-                }),
+                Member::Remote(remote) => {
+                    let coding = can_code(remote);
+                    json!({
+                        "id": remote.id,
+                        "name": remote.name,
+                        "kind": "remote",
+                        "mode": if coding { "coding" } else { "read" },
+                        "tools": remote_tool_names(coding),
+                    })
+                }
             })
             .collect::<Vec<_>>(),
         "count": members.len(),
@@ -1532,8 +1590,13 @@ fn list_workspaces(members: &[Member]) -> Value {
 }
 
 /// hub 暴露的远端工具名，用在报错和 `list_workspaces` 里。
-fn remote_tool_names() -> Vec<&'static str> {
-    remote_tools::READ_TOOLS.iter().map(|t| t.name).collect()
+fn remote_tool_names(with_coding: bool) -> Vec<&'static str> {
+    let mut names: Vec<_> = remote_tools::READ_TOOLS.iter().map(|t| t.name).collect();
+    if with_coding {
+        names.extend([remote_tools::CODING_BEGIN, remote_tools::CODING_END]);
+        names.extend(remote_tools::CODING_TOOLS.iter().map(|t| t.name));
+    }
+    names
 }
 
 fn member_ref(member: &Member) -> Value {
@@ -1662,6 +1725,17 @@ fn guard_message_line(stderr: &str) -> String {
 fn coding_failure(tool_name: &str, member: &CcnmMember, error: CodingError) -> Value {
     let tool = tool_name;
     match error {
+        // 握手失败时还没有发工具调用，不能把它报成写操作结果未知。
+        CodingError::Peer(error) if tool == remote_tools::CODING_BEGIN => {
+            remote_failure(tool, member, error)
+        }
+        CodingError::WriterBusy => tool_err(WorkspaceError::ToolDetails {
+            code: "REMOTE_WRITE_LOCK_BUSY",
+            message: format!("{tool} on {}: {error}", member.name),
+            category: "runtime",
+            retryable: true,
+            details: json!({ "workspace": remote_ref(member), "reason": "writer_busy" }),
+        }),
         CodingError::NoSuchSession => tool_err(WorkspaceError::ToolDetails {
             code: "REMOTE_CODING_HANDLE_UNKNOWN",
             message: format!("{tool} on {}: {error}", member.name),
@@ -2955,7 +3029,7 @@ mod tests {
 
         let with_remote = remote_fixture(RemoteSpy::new());
         let listed = names(&with_remote.hub);
-        for expected in remote_tool_names() {
+        for expected in remote_tool_names(false) {
             assert!(listed.contains(&expected.to_string()), "{listed:?}");
         }
         // 本地工具一个没少。
@@ -3231,6 +3305,117 @@ mod tests {
         );
         assert_eq!(out["ok"], true, "{out}");
         out["coding_handle"].as_str().expect("句柄").to_string()
+    }
+
+    #[test]
+    fn repeating_begin_returns_the_same_live_writer() {
+        let fixture = coding_fixture(RemoteSpy::new());
+        let first = begin(&fixture);
+        assert_eq!(begin(&fixture), first, "重复 begin 不能发第二把钥匙");
+        assert_eq!(fixture.spy.opens(), 1);
+    }
+
+    #[test]
+    fn generation_revokes_all_ccnm_clients_of_one_grant_and_no_other_owner() {
+        use crate::generation::{child::test_dispatch_with_hub, wire::Op};
+
+        let fixture = coding_fixture(RemoteSpy::new());
+        let hub = Arc::new(fixture.hub);
+        let dispatch = test_dispatch_with_hub(hub.clone());
+        let grant_id = "ccnm-revocation-fixture";
+        let oauth = |client: &str| {
+            AuthContext::verified_mcp(
+                HUB_SCOPE,
+                bearer_grant(grant_id, &[]).grant().unwrap().clone(),
+                CredentialKind::OAuth,
+                McpSubject::OAuth {
+                    client_id: client.into(),
+                },
+            )
+            .unwrap()
+        };
+        let first = oauth("first");
+        let second = oauth("second");
+        let survivor = bearer_grant(&format!("{grant_id}-other"), &[]);
+        let operator = AuthContext::local_operator();
+        let open = |id: &str, auth: &AuthContext| {
+            let member = CcnmMember {
+                id: id.into(),
+                ..fixture.remote.clone()
+            };
+            let handle = hub.connections.begin_coding(auth.id(), &member).unwrap();
+            (member, handle)
+        };
+        let revoked = [(&first, open("a", &first)), (&second, open("b", &second))];
+        let kept = [
+            (&survivor, open("c", &survivor)),
+            (&operator, open("d", &operator)),
+        ];
+
+        let revoke = || {
+            let reply = dispatch(Op::RevokeGrant {
+                grant_id: grant_id.into(),
+            })
+            .unwrap();
+            assert_eq!(
+                reply,
+                json!({"stopped_commands":0, "stopped_agent_tasks":0})
+            );
+        };
+        revoke();
+        for (auth, (member, handle)) in revoked {
+            assert!(matches!(
+                hub.connections
+                    .call_coding(auth.id(), &member, &handle, "read_output", json!({})),
+                Err(CodingError::NoSuchSession)
+            ));
+        }
+        // 延迟复查按原 GrantId，而不是按上一次清理过的成员列表。
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while hub.holds_connection("a") {
+            assert!(std::time::Instant::now() < deadline, "原写槽未释放");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let replacement = (&survivor, open("a", &survivor));
+        revoke();
+        for (auth, (member, handle)) in kept.into_iter().chain([replacement]) {
+            assert_eq!(
+                hub.connections.begin_coding(auth.id(), &member).unwrap(),
+                handle
+            );
+            hub.connections
+                .call_coding(auth.id(), &member, &handle, "read_output", json!({}))
+                .unwrap();
+        }
+        assert_eq!(fixture.spy.opens(), 5);
+    }
+
+    #[test]
+    fn lowering_a_members_mode_retires_its_lease_even_if_coding_is_later_restored() {
+        let fixture = coding_fixture(RemoteSpy::new());
+        let first = begin(&fixture);
+        let Members::Fixed(members) = &fixture.hub.members else {
+            unreachable!()
+        };
+        members.lock().unwrap().remotes[0].max_mode = Mode::Read;
+        let refused = operator_call(
+            &fixture.hub,
+            remote_tools::CODING_BEGIN,
+            json!({"workspace": "prod"}),
+        );
+        assert_eq!(refused["error"]["code"], "REMOTE_IS_READ_ONLY");
+        assert!(!fixture.hub.holds_connection(&fixture.remote.id));
+        members.lock().unwrap().remotes[0].max_mode = Mode::Coding;
+        let next = begin(&fixture);
+        assert_ne!(first, next);
+        let stale = operator_call(
+            &fixture.hub,
+            "remote_read_output",
+            json!({"workspace":"prod", "coding_handle":first, "output_ref":"old"}),
+        );
+        assert_eq!(stale["error"]["code"], "REMOTE_CODING_HANDLE_UNKNOWN");
+        assert_eq!(fixture.spy.opens(), 2);
+        assert!(fixture.spy.calls().is_empty());
     }
 
     /// 远端那台机器上的 ccnm 比这份名单老：**在 gld 这边就拒**，说清楚是
@@ -3512,16 +3697,13 @@ mod tests {
             json!({ "workspace": "prod", "coding_handle": "rc-whatever",
                     "files": [{ "op": "delete", "path": "a.rs", "version": "1" }] }),
         );
-        assert_eq!(
-            forged["error"]["code"], "REMOTE_CODING_HANDLE_UNKNOWN",
-            "{forged}"
-        );
+        assert_eq!(forged["error"]["code"], "REMOTE_IS_READ_ONLY", "{forged}");
         assert_eq!(fixture.spy.opens(), 0, "还是一条都不该开");
     }
 
-    /// D18-C 受限转发与写租约落地前，客户端只能读取远端。
+    /// 只读 grant 可以读已授权成员，但硬发 begin 不会打开写连接。
     #[test]
-    fn a_client_grant_waits_for_remote_write_authorization() {
+    fn a_read_only_grant_cannot_open_a_remote_writer() {
         let fixture = coding_fixture(RemoteSpy::new());
         let reader = granted(McpSubject::Token, &[&fixture.remote.id], true);
         let ask = |tool: &str, args: Value| -> Value {
@@ -3748,10 +3930,10 @@ mod tests {
             json!({ "workspace":"prod" }),
         );
         assert_eq!(
-            refused["error"]["code"], "GRANT_CANNOT_WRITE_REMOTE",
+            refused["error"]["code"], "REMOTE_WRITE_LOCK_BUSY",
             "{refused}"
         );
-        assert_eq!(refused["error"]["retryable"], false, "{refused}");
+        assert_eq!(refused["error"]["retryable"], true, "{refused}");
         assert_eq!(fixture.spy.opens(), 1);
         let result = operator_raw_call(
             &fixture.hub,
@@ -3803,6 +3985,10 @@ mod tests {
             max_mode: Mode::Coding,
         };
         let busy = coding_failure("remote_apply_patch", &member, CodingError::Busy);
+        let writer = coding_failure(remote_tools::CODING_BEGIN, &member, CodingError::WriterBusy);
+        assert_eq!(writer["error"]["code"], "REMOTE_WRITE_LOCK_BUSY");
+        assert_eq!(writer["error"]["details"]["reason"], "writer_busy");
+        assert_eq!(writer["error"]["retryable"], true);
         assert_eq!(busy["error"]["code"], "REMOTE_CODING_BUSY");
         assert_eq!(busy["error"]["retryable"], json!(true), "{busy}");
         assert!(
@@ -4463,40 +4649,25 @@ mod tests {
         );
     }
 
-    /// 远端成员：grant（能写的也一样）开不了写会话，工具表里也没有 coding 那几个。
-    /// 一个远端成员同一时刻只有一条写连接，grant 开一个就把操作员正开着的顶掉了。
     #[test]
-    fn a_grant_opens_no_remote_writing_session() {
+    fn selected_and_all_grants_get_the_same_scoped_ccnm_writer() {
         let fixture = coding_fixture(RemoteSpy::new());
-        for read_only in [true, false] {
-            let holder = granted(McpSubject::Token, &[&fixture.remote.id], read_only);
-            let names = tool_names(&fixture.hub, &holder);
-            assert!(
-                !names.iter().any(|name| name == "remote_coding_begin"),
-                "{names:?}"
-            );
-            assert!(
-                names.iter().any(|name| name.starts_with("remote_")),
-                "{names:?}"
-            );
-            let refused = call_as(
-                &fixture.hub,
-                &holder,
-                "remote_coding_begin",
-                json!({ "workspace": "prod" }),
-            );
-            assert_eq!(
-                refused["error"]["code"], "GRANT_CANNOT_WRITE_REMOTE",
-                "{refused}"
-            );
-        }
-        assert_eq!(fixture.spy.opens(), 0, "被拒的调用不该连到远端");
-        assert!(
-            tool_names(&fixture.hub, &AuthContext::local_operator())
+        let selected = bearer_grant("selected", &[&fixture.remote.id]);
+        let all = bearer_grant("all", &[]);
+        for holder in [&selected, &all] {
+            assert!(tool_names(&fixture.hub, holder)
                 .iter()
-                .any(|name| name == "remote_coding_begin"),
-            "本机操作员仍可打开写会话"
-        );
+                .any(|name| name == remote_tools::CODING_BEGIN));
+            let call = |name, args| call_as(&fixture.hub, holder, name, args);
+            let opened = call(remote_tools::CODING_BEGIN, json!({"workspace":"prod"}));
+            let handle = opened["coding_handle"].as_str().expect("有效写句柄");
+            let closed = call(
+                remote_tools::CODING_END,
+                json!({"workspace":"prod","coding_handle": handle}),
+            );
+            assert_eq!(closed["closed"], true);
+        }
+        assert_eq!(fixture.spy.opens(), 2);
     }
 
     /// 项目关闭 confine-reads 时拒绝 MCP grant，本机操作员仍可使用。

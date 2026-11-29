@@ -1,5 +1,18 @@
 use super::*;
 
+#[test]
+fn a_missing_native_handle_never_resolves_to_a_local_name() {
+    let selector = crate::nodes::workspace_handle("machine", "absent-project");
+    let (_root, profile) = workspace(&selector, &[("README.md", "local")]);
+    let local_id = profile.id.clone();
+    let members = [Member::Local(profile)];
+    assert!(resolve_member(&members, &local_id).is_ok());
+    let Err(error) = resolve_member(&members, &selector) else {
+        panic!("native handle resolved by name")
+    };
+    assert_eq!(error["error"]["code"], "WORKSPACE_NOT_IN_HUB");
+}
+
 #[derive(Default)]
 struct Bridge {
     fail_members: std::sync::atomic::AtomicBool,
@@ -63,7 +76,7 @@ fn host_node_cleanup_stays_between_workspace_connections_and_machine_mcp() {
     let (mut hub, opened, _dir) = relay_hub(&["context7"], "compact");
     let spy = RemoteSpy::new();
     let remote = remote_fixture(spy.clone());
-    hub.connections = Connections::with_opener(Box::new(spy.clone()));
+    hub.connections = Arc::new(Connections::with_opener(Box::new(spy.clone())));
     call(&hub, "list_dir", json!({"workspace": "api", "path": "."}));
     assert_eq!(hub.contexts.lock().unwrap().len(), 1);
     let args = json!({"server": "context7", "tool": "echo", "arguments": {"q": 1}});
