@@ -9,6 +9,7 @@ fn scoped_native_files_survive_generation_switch_and_hub_restart() {
     hub.write("README.md", "hub-only\n");
     let machine = Env::new();
     let ids = projects(&machine, "staying");
+    machine.ok(&["set", "web", &format!("name={}", "长".repeat(90))]);
     let registered = register(&hub, "staying", TOKEN_A);
     let machine_id = registered["machine_id"].as_str().unwrap();
     let selected = workspace_handle(machine_id, &ids[0]);
@@ -159,6 +160,14 @@ fn scoped_native_files_survive_generation_switch_and_hub_restart() {
     );
     assert_eq!(escaped["isError"], true, "{escaped}");
     assert!(!escaped.to_string().contains("staying/web"));
+    let all = call(&writer, "list_workspaces", json!({}));
+    let displayed = all["structuredContent"]["workspaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == other)
+        .unwrap();
+    assert_eq!(displayed["name"], format!("staying/{}", ids[1]));
     let read_web = call(
         &writer,
         "read_file",

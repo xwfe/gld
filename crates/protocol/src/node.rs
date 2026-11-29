@@ -41,6 +41,11 @@ pub struct Catalog {
     pub projects: Vec<Project>,
 }
 
+/// 本机显示名可更宽松，线上目录两端共用相同字节数与控制字符限制。
+pub fn valid_project_name(name: &str) -> bool {
+    !name.trim().is_empty() && name.len() <= 256 && !name.chars().any(char::is_control)
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Project {
@@ -111,6 +116,18 @@ impl FileAccess {
             Self::ReadOnly => &[READ_FILE],
             Self::ApplyOnly => &[READ_FILE, APPLY_PATCH],
             Self::FileWrite => &[READ_FILE, PATCH_CHECK, APPLY_PATCH],
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn catalog_names_are_bounded_in_bytes() {
+        assert!(valid_project_name(&"x".repeat(256)));
+        for invalid in [" ".into(), "a\nb".into(), "x".repeat(257), "长".repeat(90)] {
+            assert!(!valid_project_name(&invalid));
         }
     }
 }

@@ -558,7 +558,7 @@ gld node run --config node.json
 不会把网络停机当成重复节点。Hub 关停返回 HTTP503，可重试。Ctrl-C 可中断连接、退避和收尾等待，
 退出节点连接进程；这不表示已开始的同步工具被强制取消，也不回滚已经执行的动作。
 
-先在 Hub 调 `list_workspaces`，找到 `kind: node` 的项目，用它的 `id` 调 `read_file`，例如 `{"workspace":"<节点项目句柄>","path":"README.md"}`。不要传目标机的路径或本地项目 ID。完整的 `n_` 节点句柄不按名称匹配；就算本机项目恰好同名，也须用那个项目自己的 ID 访问。节点句柄由机器和项目的稳定 ID 决定，同名项目不能互换；离线后仍可识别，但不会改在 Hub 本机或经 CCNM 读取。
+先在 Hub 调 `list_workspaces`，找到 `kind: node` 的项目，用它的 `id` 调 `read_file`，例如 `{"workspace":"<节点项目句柄>","path":"README.md"}`。不要传目标机的路径或本地项目 ID。完整的 `n_` 节点句柄不按名称匹配；就算本机项目恰好同名，也须用那个项目自己的 ID 访问。本地显示名为空白、含控制字符或超过 256 字节时，节点只在对外目录中用项目 ID 代替该名称，不改本地登记。节点句柄由机器和项目的稳定 ID 决定，同名项目不能互换；离线后仍可识别，但不会改在 Hub 本机或经 CCNM 读取。
 
 先看该成员的 `tools`。只读 grant 或只读成员只有 `read_file`。项目在 grant 范围内、grant 允许写入、目标机已用 `--write` 或 `--run` 放行，且两侧工具档允许时，才可用 `patch_check` 和 `apply_patch`。工具档支持提交但不提供独立预检时，目录显示 `apply-only`：可以用 `apply_patch` 的 `dry_run: true` 预检。离线目录不授予写入权；在线目录是握手时的上限，目标机每次调用还要核对当前项目配置。
 

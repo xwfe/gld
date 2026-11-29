@@ -69,10 +69,15 @@ impl Hub {
                     } else {
                         profile_file_access(&p.runtime.tool_profile)
                     };
+                    let name = if gld_protocol::node::valid_project_name(&p.name) {
+                        p.name
+                    } else {
+                        p.id.clone()
+                    };
                     Some(gld_protocol::node::Project {
                         access,
                         id: p.id,
-                        name: p.name,
+                        name,
                     })
                 }
                 _ => None,
