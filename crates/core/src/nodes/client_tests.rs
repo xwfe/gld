@@ -213,7 +213,7 @@ async fn a_relay_cannot_alter_a_hub_message_even_when_it_keeps_the_signature_tag
     };
     let binding = Binding::new(&config.hub_id, &config.machine_id, &new_nonce().unwrap()).unwrap();
     let verifier = MessageVerifier::new(&config.hub_public_key, binding.clone());
-    let hub = Arc::new(Hub::for_node_tests(vec![project]));
+    let hub = Arc::new(Hub::for_node_tests(&config.hub_id, vec![project]));
     let (node, mut relay) = sockets().await;
     let serving = tokio::spawn(async move {
         serve_until(
@@ -269,7 +269,7 @@ async fn a_signed_legacy_initialize_is_refused_before_inventory() {
     };
     let binding = Binding::new(&config.hub_id, &config.machine_id, &new_nonce().unwrap()).unwrap();
     let verifier = MessageVerifier::new(&config.hub_public_key, binding.clone());
-    let hub = Arc::new(Hub::for_node_tests(vec![project]));
+    let hub = Arc::new(Hub::for_node_tests(&config.hub_id, vec![project]));
     let (node, mut relay) = sockets().await;
     let serving = tokio::spawn(async move {
         serve_until(

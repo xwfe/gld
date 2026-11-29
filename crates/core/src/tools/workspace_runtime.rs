@@ -6,8 +6,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 pub use gld_runtime::workspace_runtime::{
-    any_unsettled_output, running_session_counts, terminate_all_sessions_everywhere,
-    terminate_grant_sessions, write_lock_busy, CommitGuard, RunningCommand, RunningCommands,
+    any_unsettled_output, interrupt_scope_sessions, running_grants_in_scope,
+    running_session_counts, terminate_all_sessions_everywhere, terminate_grant_sessions,
+    terminate_scoped_grant_sessions, write_lock_busy, CommitGuard, RunningCommand, RunningCommands,
     WorkspaceHandoff, WorkspaceRuntime, WRITE_LOCK_WAIT,
 };
 use gld_runtime::workspace_runtime::{RunStorage, RuntimePaths};

@@ -50,7 +50,7 @@ fn exercise_commands() {
         writable: vec![api.id.clone(), web.id.clone()],
         runnable: vec![api.id.clone()],
     };
-    let hub = Hub::for_node(access.clone()).unwrap();
+    let hub = Hub::for_node(TEST_HUB, access.clone()).unwrap();
     let call_as = |who: &str, name: &str, args: Value| {
         let write = args
             .get("workspace")
@@ -202,6 +202,17 @@ fn exercise_commands() {
         std::thread::sleep(std::time::Duration::from_millis(20));
     };
     assert_eq!(unsafe { libc::kill(pid, 0) }, 0);
+    // 同目录、同 grant 和 client_id 也不能把另一发行方的会话一并收走。
+    let second_id = "22222222222222222222222222222222";
+    let second_hub = Hub::for_node(second_id, access.clone()).unwrap();
+    let second = verified_project_caller_from(second_id, "alice", access.shared.clone(), true);
+    let started=second_hub.handle_request(&second,&json!({"jsonrpc":"2.0","id":2,"method":"tools/call",
+        "params":{"name":"exec_command","arguments":{"workspace":api.id,"argv":["sleep","45"],"yield_time_ms":0,"timeout_ms":45000}}})).0;
+    assert_eq!(
+        started["result"]["structuredContent"]["ok"], true,
+        "{started}"
+    );
+
     DataStore::update_file(|data| {
         data.profiles.retain(|profile| profile.id != api.id);
         Ok(())
@@ -262,7 +273,7 @@ fn exercise_git_config() {
         writable: vec![api.id.clone()],
         runnable: Vec::new(),
     };
-    let hub = Hub::for_node(access.clone()).unwrap();
+    let hub = Hub::for_node(TEST_HUB, access.clone()).unwrap();
     let call = |name: &str, args: Value| {
         let write = args
             .get("workspace")

@@ -10,11 +10,14 @@ fn node_file_ceiling_rejects_execution_and_management_even_for_local_operator() 
             tool_profile: "advanced".into(),
             ..HubConfig::default()
         },
-        Members::Node(NodeAccess {
-            shared: vec![id.clone()],
-            writable: vec![id.clone()],
-            runnable: Vec::new(),
-        }),
+        Members::Node {
+            issuer_scope: crate::nodes::identity::issuer_scope(TEST_HUB).unwrap(),
+            access: NodeAccess {
+                shared: vec![id.clone()],
+                writable: vec![id.clone()],
+                runnable: Vec::new(),
+            },
+        },
         Connections::new(),
     );
     let auth = AuthContext::local_operator();
@@ -101,11 +104,14 @@ fn exercise_local_policy() {
     .unwrap();
     let shared = vec![api.id.clone(), web.id.clone()];
     let writable = vec![api.id.clone()];
-    let hub = Hub::for_node(NodeAccess {
-        shared: shared.clone(),
-        writable: writable.clone(),
-        runnable: Vec::new(),
-    })
+    let hub = Hub::for_node(
+        TEST_HUB,
+        NodeAccess {
+            shared: shared.clone(),
+            writable: writable.clone(),
+            runnable: Vec::new(),
+        },
+    )
     .unwrap();
     let call = |name: &str, args: Value| {
         let write = args

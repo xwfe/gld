@@ -51,7 +51,8 @@ pub(super) fn note(message: &str) {
 /// 所以先按撤销处理、停掉这里起的命令，再每十分钟试一次。
 pub fn run(config: NodeConfig) -> Result<(), String> {
     config.validate()?;
-    let hub = Arc::new(Hub::for_node(config.access())?);
+    let hub = Arc::new(Hub::for_node(&config.hub_id, config.access())?);
+    let issuer = hub.session_scope().to_owned();
     crate::async_rt::block_on(async move {
         let shutdown = client::stop_signal();
         tokio::pin!(shutdown);
@@ -78,9 +79,10 @@ pub fn run(config: NodeConfig) -> Result<(), String> {
                 Err(error) => {
                     let wait = if error.end == NodeEnd::Refused {
                         // 停命令要阻塞等子进程收尾，在异步上下文里直接调会 panic。
-                        let _ = tokio::task::spawn_blocking(
-                            crate::tools::workspace_runtime::terminate_all_sessions_everywhere,
-                        )
+                        let scope = hub.session_scope().to_owned();
+                        let _ = tokio::task::spawn_blocking(move || {
+                            crate::tools::workspace_runtime::interrupt_scope_sessions(&scope)
+                        })
                         .await;
                         report(&format!(
                             "{}; stopped this node's commands. If the credential was revoked, join the Hub again",
@@ -101,7 +103,7 @@ pub fn run(config: NodeConfig) -> Result<(), String> {
             }
         }
     });
-    crate::tools::workspace_runtime::terminate_all_sessions_everywhere();
+    crate::tools::workspace_runtime::interrupt_scope_sessions(&issuer);
     Ok(())
 }
 

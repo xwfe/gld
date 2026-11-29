@@ -25,7 +25,7 @@ pub(super) fn profile_file_access(profile: &str) -> gld_protocol::node::FileAcce
 }
 
 impl Hub {
-    pub fn for_node(access: NodeAccess) -> Result<Self, String> {
+    pub fn for_node(hub_id: &str, access: NodeAccess) -> Result<Self, String> {
         access.validate()?;
         let shared_count = access.shared.len();
         let hub = Self::with_members(
@@ -34,7 +34,10 @@ impl Hub {
                 tool_profile: "advanced".into(),
                 ..HubConfig::default()
             },
-            Members::Node(access),
+            Members::Node {
+                access,
+                issuer_scope: crate::nodes::identity::issuer_scope(hub_id)?,
+            },
             Connections::new(),
         );
         let (members, _) = hub.snapshot()?;
@@ -50,7 +53,7 @@ impl Hub {
     }
 
     pub(crate) fn node_file_catalog(&self) -> Result<gld_protocol::node::Catalog, String> {
-        if !matches!(self.members, Members::Node(_)) {
+        if !matches!(self.members, Members::Node { .. }) {
             return Err("Not a native node".into());
         }
         let (members, _) = self.snapshot()?;
@@ -83,16 +86,19 @@ impl Hub {
 
     /// 只给节点接收层的测试用：跳过本机项目登记检查，不读数据目录。
     #[cfg(test)]
-    pub(crate) fn for_node_tests(shared_ids: Vec<String>) -> Self {
+    pub(crate) fn for_node_tests(hub_id: &str, shared_ids: Vec<String>) -> Self {
         Self::with_members(
             &HubConfig {
                 tool_profile: "advanced".into(),
                 ..HubConfig::default()
             },
-            Members::Node(NodeAccess {
-                shared: shared_ids,
-                ..NodeAccess::default()
-            }),
+            Members::Node {
+                issuer_scope: crate::nodes::identity::issuer_scope(hub_id).unwrap(),
+                access: NodeAccess {
+                    shared: shared_ids,
+                    ..NodeAccess::default()
+                },
+            },
             Connections::new(),
         )
     }
@@ -100,7 +106,7 @@ impl Hub {
     /// 节点复用真实的只读工具表，再单独允许文件补丁和跑命令；策略分类表还含会执行命令的检查。
     /// 这里只按工具名判断整台节点开不开，具体项目在 `call_local` 里再判一次。
     pub(super) fn node_tool_allowed(&self, name: &str) -> bool {
-        let Members::Node(access) = &self.members else {
+        let Members::Node { access, .. } = &self.members else {
             return true;
         };
         matches!(name, LIST_WORKSPACES | WORKSPACE_CONTEXT)
@@ -110,7 +116,7 @@ impl Hub {
     }
 
     pub(super) fn node_project_read_only(&self, member: &WorkspaceProfile) -> bool {
-        let Members::Node(access) = &self.members else {
+        let Members::Node { access, .. } = &self.members else {
             return true;
         };
         !access.writable.contains(&member.id)
@@ -120,7 +126,7 @@ impl Hub {
 
     /// 不是节点时恒为真：本机服务的命令权限走项目工具档和 grant，不走这里。
     pub(super) fn node_project_runs_commands(&self, member: &WorkspaceProfile) -> bool {
-        let Members::Node(access) = &self.members else {
+        let Members::Node { access, .. } = &self.members else {
             return true;
         };
         access.runnable.contains(&member.id)
@@ -142,7 +148,7 @@ impl Hub {
         let mut listed = list_workspaces(members, |remote| {
             self.ccnm_write_access(auth, remote).is_ok()
         });
-        if matches!(self.members, Members::Node(_)) {
+        if matches!(self.members, Members::Node { .. }) {
             if let Some(items) = listed["workspaces"].as_array_mut() {
                 for (member, item) in members.iter().zip(items) {
                     if let Member::Local(member) = member {
@@ -164,7 +170,7 @@ impl Hub {
         member: &WorkspaceProfile,
         auth: &AuthContext,
     ) {
-        if !matches!(self.members, Members::Node(_)) {
+        if !matches!(self.members, Members::Node { .. }) {
             return;
         }
         let Some(tools) = info.get_mut("tools").and_then(Value::as_array_mut) else {
@@ -257,14 +263,27 @@ pub(super) fn project_instructions(context: &SharedToolContext) -> String {
         .join("\n\n")
 }
 
+#[cfg(test)]
+const TEST_HUB: &str = "11111111111111111111111111111111";
+
 /// 本地权限交集测试直接注入验证后的上下文；不经过或模拟尚未实现的节点转发协议。
 #[cfg(test)]
 fn verified_project_caller(who: &str, projects: Vec<String>, write: bool) -> AuthContext {
+    verified_project_caller_from(TEST_HUB, who, projects, write)
+}
+
+#[cfg(test)]
+fn verified_project_caller_from(
+    hub_id: &str,
+    who: &str,
+    projects: Vec<String>,
+    write: bool,
+) -> AuthContext {
     use gld_policy::{
         CredentialKind, Grant, GrantPermissions, GrantStatus, McpSubject, ProjectScope,
     };
     AuthContext::verified_mcp(
-        crate::nodes::identity::NODE_SCOPE,
+        crate::nodes::identity::issuer_scope(hub_id).unwrap(),
         Grant {
             id: "node-policy-test".into(),
             name: "Node policy test".into(),

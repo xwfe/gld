@@ -78,14 +78,15 @@ impl From<&str> for NodeError {
 /// 同步 CLI 入口。不会启动本机 MCP/OAuth/隧道，也不修改本机项目登记。
 pub fn run(config: NodeConfig) -> Result<(), String> {
     config.validate()?;
-    let hub = Arc::new(Hub::for_node(config.access())?);
+    let hub = Arc::new(Hub::for_node(&config.hub_id, config.access())?);
+    let issuer = hub.session_scope().to_owned();
     let outcome = crate::async_rt::block_on(async move {
         let shutdown = stop_signal();
         tokio::pin!(shutdown);
         run_until(config, hub, &mut shutdown, Backoff::default()).await
     });
     // 不管是被停还是凭据被撤销退出，这里起的命令都没人能再读、再停了，不能留着以这个账号跑。
-    crate::tools::workspace_runtime::terminate_all_sessions_everywhere();
+    crate::tools::workspace_runtime::interrupt_scope_sessions(&issuer);
     outcome.map_err(|error| error.message)
 }
 

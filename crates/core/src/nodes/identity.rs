@@ -7,7 +7,13 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 pub const META_KEY: &str = CAPABILITY;
-pub const NODE_SCOPE: &str = "node";
+/// 构造会话与回收共用的发行方键；只接受配对配置里的 HubId。
+pub fn issuer_scope(hub_id: &str) -> Result<String, String> {
+    if !valid_id(hub_id) {
+        return Err("Invalid native Hub ID".into());
+    }
+    Ok(format!("node:{hub_id}:hub"))
+}
 
 pub fn forwarded_meta(
     auth: &AuthContext,
@@ -44,7 +50,6 @@ pub fn auth_from_meta(
     let meta: FileAuthority = FileAuthority::deserialize(&params["_meta"][META_KEY])
         .map_err(|_| "Invalid native file authority")?;
     if meta.version != VERSION
-        || !valid_id(verified_hub)
         || !valid_id(&meta.workspace)
         || params["name"].as_str().and_then(Permission::for_tool) != Some(meta.permission)
         || (meta.permission.requires_write() && !writable.contains(&meta.workspace))
@@ -56,7 +61,7 @@ pub fn auth_from_meta(
     }
     // grant 身份不变，只投影本次目标；整份 Hub 范围、服务能力和写权限不进节点。
     AuthContext::verified_node_file(
-        format!("{NODE_SCOPE}:{verified_hub}:hub"),
+        issuer_scope(verified_hub)?,
         meta.grant_id,
         meta.workspace,
         kind_from_wire(meta.credential_kind),

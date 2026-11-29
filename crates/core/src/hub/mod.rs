@@ -171,7 +171,10 @@ enum Members {
     /// 每次请求从数据文件读：增删成员、成员改配置立刻生效，不用重启 hub。
     DataFile,
     /// 节点只共享明确选中的本机项目；不启动监听器或继承 Hub 成员。
-    Node(NodeAccess),
+    Node {
+        access: NodeAccess,
+        issuer_scope: String,
+    },
     /// 固定的一份，给单元测试用；套 Mutex 是为了测"改完配置下一次调用就生效"。
     #[cfg(test)]
     Fixed(Box<Mutex<Fixed>>),
@@ -516,6 +519,13 @@ impl Hub {
         self.shutdown_with(|| {});
     }
 
+    pub(crate) fn session_scope(&self) -> &str {
+        match &self.members {
+            Members::Node { issuer_scope, .. } => issuer_scope,
+            _ => HUB_SCOPE,
+        }
+    }
+
     /// 宿主在 CCNM 与本机 MCP 之间关闭自己的节点连接，保持原先的关闭顺序。
     /// 调用方须在阻塞线程里调用，且只关此 Hub 对应的节点表。
     pub fn shutdown_with(&self, close_nodes: impl FnOnce()) {
@@ -530,7 +540,7 @@ impl Hub {
             cached
                 .context
                 .runtime
-                .terminate_sessions_in_scope(HUB_SCOPE);
+                .terminate_sessions_in_scope(self.session_scope());
         }
         // 远端 bridge 必须走正常关闭：直接留着进程不管，远端 Runtime 的写锁
         // 会留下 held 标记要人工恢复。
@@ -959,7 +969,7 @@ impl Hub {
             return Ok(result);
         }
 
-        let structured = if matches!(self.members, Members::Node(_))
+        let structured = if matches!(self.members, Members::Node { .. })
             && matches!(canonical, "patch_check" | "apply_patch")
             && (self.node_project_read_only(member) || !auth.may_write_project())
         {
@@ -1177,7 +1187,7 @@ impl Hub {
                 ))
             })
             .map_err(|error| error.to_string())?,
-            Members::Node(access) => self.node_snapshot(&access.shared)?,
+            Members::Node { access, .. } => self.node_snapshot(&access.shared)?,
             #[cfg(test)]
             Members::Fixed(fixed) => {
                 let fixed = fixed.lock().expect("fixed members").clone();
@@ -1236,7 +1246,7 @@ impl Hub {
             settings,
             self.usage.clone(),
         )?;
-        if matches!(self.members, Members::Node(_)) {
+        if matches!(self.members, Members::Node { .. }) {
             // 节点不自动带出整机 Skill / 用户说明；项目根说明走受限文件读取。
             context.agent_context = None;
             context.ai_instructions = member.runtime.ai_instructions.clone();
@@ -1285,12 +1295,9 @@ impl Hub {
             gone.iter().filter_map(|id| contexts.remove(id)).collect()
         };
         // 只收经 hub 起的：操作员收回的是"经这个入口访问它"的权限，那个工作区
-        // 自己的监听器和命令行起的命令不在这次收回的范围里。节点上的入口叫 node：
+        // 自己的监听器和命令行起的命令不在这次收回的范围里。节点入口按配对 Hub 区分：
         // 项目移除后调用方连 kill_session 都调不到它了，这里不收就没人收。
-        let scope = match self.members {
-            Members::Node(_) => crate::nodes::identity::NODE_SCOPE,
-            _ => HUB_SCOPE,
-        };
+        let scope = self.session_scope();
         for cached in departed {
             cached.context.runtime.terminate_sessions_in_scope(scope);
         }
@@ -1332,7 +1339,7 @@ impl Hub {
                 .state()
                 .ok()
                 .map(|state| state.mode),
-            "instructions": if matches!(self.members, Members::Node(_)) {
+            "instructions": if matches!(self.members, Members::Node { .. }) {
                 native::project_instructions(context)
             } else { context.current_ai_instructions() },
             "skills": skills,
