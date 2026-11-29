@@ -6538,3 +6538,13 @@ macOS 隔离回归：77 个目标，1591 passed / 0 failed / 0 ignored；严格 
 可单独运行 `cargo test --locked -p gld --test native_nodes native_project_recovers_offline_test_result_without_replay`。这是同机独立进程间的真实网络断连；不覆盖节点进程重启、跨物理机部署，或启动回包本身丢失的情况。
 
 macOS 隔离全仓回归：77 个目标，1592 passed / 0 failed / 0 ignored；严格 Clippy 和格式检查通过。
+
+## 166. 2026-11-29：启动回包丢失，客户端没有会话 ID
+
+隔离 HTTP/WSS 用例只发送一次离线 Cargo 测试启动请求。测试 TLS 转发器照常转发 Hub 的签名请求，随后从节点收完整的成功回包：状态是 `running`，且有非空 `session_id`。转发器不向 Hub 发送这份回包，直接关闭连接。因此不是用“机器本来就离线”模拟结果未知。
+
+客户端收到 HTTP 200，但 MCP 工具结果是错误：`NODE_OUTCOME_UNKNOWN`、`retryable: false`，没有会话 ID 或输出句柄。重连后只发一次只读项目调用确认连接恢复，没有借用转发器截获的 ID 查询或重新启动。目标机原会话最终退出码为 0；项目只有一条启动标记、一个运行记录目录。已知 ID 的恢复路径（§165）也保持通过。
+
+定向用例 `lost_start_reply_is_unknown_and_reconnect_does_not_replay` 在没有 CCNM 的 PATH 中运行。这验证的是连接恢复不自动重放，不是说客户端自己再发一次启动请求也会去重。
+
+macOS 隔离全仓回归：77 个目标，1593 passed / 0 failed / 0 ignored；严格 Clippy 和格式检查通过。
