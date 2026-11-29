@@ -352,7 +352,7 @@ fn assert_auth_not_ready(reply: &common::http::Reply) {
 fn wait_catalog(hub: &Env, path: &Path, node: &mut NodeProcess) {
     let cfg = gld_core::nodes::config::NodeConfig::load(path).unwrap();
     wait_running(path);
-    wait_until("read-only shared catalog not published", || {
+    wait_until("shared catalog not published", || {
         assert!(
             node.0.as_mut().unwrap().try_wait().unwrap().is_none(),
             "node exited before publication"
@@ -364,9 +364,15 @@ fn wait_catalog(hub: &Env, path: &Path, node: &mut NodeProcess) {
                 m["projects"].as_array().is_some_and(|items| {
                     items.len() == cfg.workspaces.len()
                         && cfg.workspaces.iter().all(|id| {
-                            items
-                                .iter()
-                                .any(|p| p["id"] == *id && p["tool_profile"] == "read-only")
+                            items.iter().any(|p| {
+                                p["id"] == *id
+                                    && p["tool_profile"]
+                                        == if cfg.writable_workspaces.contains(id) {
+                                            "file-write"
+                                        } else {
+                                            "read-only"
+                                        }
+                            })
                         })
                 })
             })
@@ -479,7 +485,8 @@ fn tls_gateway_and_machine_credentials_do_not_authorize_legacy_node_control() {
     for version in [
         "",
         "x-gld-node-protocol: 0\r\n",
-        "x-gld-node-protocol: 1\r\nx-gld-node-protocol: 1\r\n",
+        "x-gld-node-protocol: 1\r\n",
+        "x-gld-node-protocol: 2\r\nx-gld-node-protocol: 2\r\n",
     ] {
         let mut stream = std::net::TcpStream::connect(("127.0.0.1", service.port)).unwrap();
         stream.set_read_timeout(Some(WAIT)).unwrap();

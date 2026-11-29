@@ -12,6 +12,18 @@ mod file_tests;
 #[path = "native_command_tests.rs"]
 mod command_tests;
 
+pub(super) fn profile_file_access(profile: &str) -> gld_protocol::node::FileAccess {
+    use gld_protocol::node::{FileAccess, APPLY_PATCH, PATCH_CHECK};
+    let tools = exposed_tool_names(profile);
+    if !tools.contains(&APPLY_PATCH) {
+        FileAccess::ReadOnly
+    } else if tools.contains(&PATCH_CHECK) {
+        FileAccess::FileWrite
+    } else {
+        FileAccess::ApplyOnly
+    }
+}
+
 impl Hub {
     pub fn for_node(access: NodeAccess) -> Result<Self, String> {
         access.validate()?;
@@ -37,7 +49,7 @@ impl Hub {
         Ok(hub)
     }
 
-    pub(crate) fn node_read_catalog(&self) -> Result<gld_protocol::node::Catalog, String> {
+    pub(crate) fn node_file_catalog(&self) -> Result<gld_protocol::node::Catalog, String> {
         if !matches!(self.members, Members::Node(_)) {
             return Err("Not a native node".into());
         }
@@ -49,7 +61,13 @@ impl Hub {
                     if p.runtime.confine_reads
                         && exposed_tool_names(&p.runtime.tool_profile).contains(&"read_file") =>
                 {
+                    let access = if self.node_project_read_only(&p) {
+                        gld_protocol::node::FileAccess::ReadOnly
+                    } else {
+                        profile_file_access(&p.runtime.tool_profile)
+                    };
                     Some(gld_protocol::node::Project {
+                        access,
                         id: p.id,
                         name: p.name,
                     })
@@ -91,7 +109,7 @@ impl Hub {
             || (!access.runnable.is_empty() && runs_commands(name))
     }
 
-    fn node_project_read_only(&self, member: &WorkspaceProfile) -> bool {
+    pub(super) fn node_project_read_only(&self, member: &WorkspaceProfile) -> bool {
         let Members::Node(access) = &self.members else {
             return true;
         };
@@ -284,9 +302,56 @@ mod tests {
     #[test]
     fn a_node_scoped_identity_cannot_forward_to_another_native_node() {
         let local = AuthContext::local_operator();
-        assert_eq!(visible_for(vec![native()], &local).len(), 1);
+        assert_eq!(visible_for(vec![native()], &local, "advanced").len(), 1);
         let client = verified_project_caller("client", vec!["n_example".into()], true);
-        assert!(visible_for(vec![native()], &client).is_empty());
+        assert!(visible_for(vec![native()], &client, "advanced").is_empty());
+    }
+
+    #[test]
+    fn file_catalog_preserves_profile_and_grant_ceilings() {
+        let grant = crate::auth::AuthContext::verified_mcp(
+            HUB_SCOPE,
+            crate::auth::Grant {
+                id: "g".into(),
+                name: "g".into(),
+                permissions: crate::auth::GrantPermissions {
+                    write: true,
+                    ..Default::default()
+                },
+                status: crate::auth::GrantStatus::Active,
+                scope: crate::auth::ProjectScope::AllProjects,
+            },
+            crate::auth::CredentialKind::Token,
+            crate::auth::McpSubject::Token,
+        )
+        .unwrap();
+        for (target, hub, expected) in [
+            ("file-write", "read-only", "read-only"),
+            ("file-write", "core", "apply-only"),
+            ("apply-only", "advanced", "apply-only"),
+            ("read-only", "advanced", "read-only"),
+            ("file-write", "compact", "file-write"),
+        ] {
+            let Member::Native(mut n) = native() else {
+                unreachable!()
+            };
+            n.tool_profile = target.into();
+            let visible = visible_for(vec![Member::Native(n)], &grant, hub);
+            let Member::Native(n) = &visible[0] else {
+                unreachable!()
+            };
+            assert_eq!(n.tool_profile, expected);
+            let tools = n.listed()["tools"].as_array().unwrap().clone();
+            assert_eq!(
+                tools.contains(&json!("patch_check")),
+                expected == "file-write"
+            );
+            assert_eq!(
+                tools.contains(&json!("apply_patch")),
+                expected != "read-only"
+            );
+            assert!(!tools.contains(&json!("exec_command")));
+        }
     }
 
     #[test]

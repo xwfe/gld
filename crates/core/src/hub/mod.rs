@@ -388,7 +388,7 @@ impl Hub {
         let Ok((members, _)) = self.snapshot() else {
             return ExecutionRoute::Unbound;
         };
-        let members = visible_for(members, auth);
+        let members = visible_for(members, auth, &self.tool_profile);
         match resolve_member(&members, selector) {
             Ok(member) => member_route(member),
             Err(_) => ExecutionRoute::Unbound,
@@ -582,7 +582,7 @@ impl Hub {
     fn initialize_result(&self, auth: &AuthContext) -> Value {
         let catalog = match self
             .snapshot()
-            .map(|(members, settings)| (visible_for(members, auth), settings))
+            .map(|(members, settings)| (visible_for(members, auth, &self.tool_profile), settings))
         {
             Ok((members, settings)) if members.is_empty() => {
                 if self.work_sessions_offered(&settings, auth) {
@@ -688,7 +688,7 @@ impl Hub {
                         }),
                 );
             }
-            let members = visible_for(members, auth);
+            let members = visible_for(members, auth, &self.tool_profile);
             let remotes: Vec<&CcnmMember> = members
                 .iter()
                 .filter_map(|m| match m {
@@ -779,7 +779,7 @@ impl Hub {
             return Ok(plain_result(tool_err(error)));
         }
         self.relay.retain(&settings.relayed_mcp_servers);
-        let members = visible_for(members, auth);
+        let members = visible_for(members, auth, &self.tool_profile);
         if canonical == LIST_WORKSPACES {
             let mut listed = self.node_catalog(&members, auth);
             if self.work_sessions_offered(&settings, auth) {
@@ -865,9 +865,9 @@ impl Hub {
                         category: "validation", retryable: false,
                     })));
                 }
-                if canonical != gld_protocol::node::READ_FILE {
+                if !native.file_access().tools().contains(&canonical) {
                     return Ok(plain_result(tool_err(WorkspaceError::Tool {
-                        code:"NODE_TOOL_NOT_ALLOWED",message:"This native node currently offers read_file only.".into(),
+                        code:"NODE_TOOL_NOT_ALLOWED",message:"This tool is not permitted for this caller on the selected native project.".into(),
                         category:"permission",retryable:false,
                     })));
                 }
@@ -959,7 +959,17 @@ impl Hub {
             return Ok(result);
         }
 
-        let structured = if canonical == WORKSPACE_CONTEXT {
+        let structured = if matches!(self.members, Members::Node(_))
+            && matches!(canonical, "patch_check" | "apply_patch")
+            && (self.node_project_read_only(member) || !auth.may_write_project())
+        {
+            tool_err(WorkspaceError::Tool {
+                code: "NODE_PROJECT_READ_ONLY",
+                message: "File patching is not allowed on this node project.".into(),
+                category: "permission",
+                retryable: false,
+            })
+        } else if canonical == WORKSPACE_CONTEXT {
             self.workspace_context(member, &context, auth)
         } else if native::runs_commands(canonical) && !self.node_project_runs_commands(member) {
             native::commands_not_allowed(canonical, member)
@@ -1408,7 +1418,8 @@ fn route_changed(selector: &str) -> Value {
 
 /// 这把凭据看得到的成员（RFC-0007）。范围外的当成不存在：不列、不进任何报错的候选，
 /// 按名字或 id 去调报的也是 `WORKSPACE_NOT_IN_HUB`。
-fn visible_for(members: Vec<Member>, auth: &AuthContext) -> Vec<Member> {
+fn visible_for(members: Vec<Member>, auth: &AuthContext, hub_profile: &str) -> Vec<Member> {
+    let mut native_ceiling = None;
     members
         .into_iter()
         .filter(|member| {
@@ -1416,6 +1427,18 @@ fn visible_for(members: Vec<Member>, auth: &AuthContext) -> Vec<Member> {
                 && (!matches!(member, Member::Native(_))
                     || auth.is_local_operator()
                     || (auth.scope() == HUB_SCOPE && auth.grant().is_some()))
+        })
+        .map(|mut member| {
+            if let Member::Native(node) = &mut member {
+                node.limit_files(*native_ceiling.get_or_insert_with(|| {
+                    if auth.grant().is_some() && auth.may_write_project() {
+                        native::profile_file_access(hub_profile)
+                    } else {
+                        gld_protocol::node::FileAccess::ReadOnly
+                    }
+                }));
+            }
+            member
         })
         .collect()
 }

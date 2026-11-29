@@ -8,7 +8,9 @@ use std::time::Duration;
 
 use gld_core::nodes::identity::forwarded_meta;
 use gld_core::nodes::transport::{PeerError, HUB_CALL_TIMEOUT};
-use gld_protocol::node::{Catalog, CAPABILITY, READ_FILE, VERSION};
+#[cfg(test)]
+use gld_protocol::node::READ_FILE;
+use gld_protocol::node::{Catalog, FileAccess, Permission, Project, CAPABILITY, VERSION};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -27,7 +29,7 @@ struct Entry {
     generation: String,
     authenticated: AuthenticatedMachine,
     connection: Option<Arc<Connection>>,
-    read_projects: Option<Vec<config::NodeProject>>,
+    file_projects: Option<Vec<Project>>,
     retired: bool,
 }
 
@@ -76,7 +78,7 @@ impl Nodes {
                 generation: generation.clone(),
                 authenticated,
                 connection: None,
-                read_projects: None,
+                file_projects: None,
                 retired: false,
             },
         );
@@ -92,25 +94,33 @@ impl Nodes {
         let entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         let mut members = Vec::new();
         for machine in machines {
-            let online = entries.get(&machine.id).is_some_and(|entry| {
-                !machine.revoked
-                    && !entry.retired
-                    && entry.authenticated.hub_id == hub_id
-                    && entry.authenticated.machine.credential_sha256 == machine.credential_sha256
-                    && entry.authenticated.machine.credential_generation
-                        == machine.credential_generation
-                    && entry.read_projects.is_some()
-                    && entry.connection.as_ref().is_some_and(|c| !c.is_closed())
-            });
+            let live = entries
+                .get(&machine.id)
+                .filter(|entry| {
+                    !machine.revoked
+                        && !entry.retired
+                        && entry.authenticated.hub_id == hub_id
+                        && entry.authenticated.machine.credential_sha256
+                            == machine.credential_sha256
+                        && entry.authenticated.machine.credential_generation
+                            == machine.credential_generation
+                        && entry.connection.as_ref().is_some_and(|c| !c.is_closed())
+                })
+                .and_then(|entry| entry.file_projects.as_ref());
             for project in &machine.projects {
+                let advertised =
+                    live.and_then(|projects| projects.iter().find(|p| p.id == project.id));
                 members.push(NativeMember {
                     id: workspace_handle(&machine.id, &project.id),
                     name: format!("{}/{}", machine.name, project.name),
                     machine_id: machine.id.clone(),
                     remote_workspace_id: project.id.clone(),
-                    online,
+                    online: advertised.is_some(),
                     revoked: machine.revoked,
-                    tool_profile: "read-only".into(),
+                    tool_profile: advertised
+                        .map_or(FileAccess::ReadOnly, |p| p.access)
+                        .profile()
+                        .into(),
                 });
             }
         }
@@ -124,13 +134,13 @@ impl Nodes {
         name: &str,
         mut args: Value,
     ) -> Value {
-        if name != READ_FILE {
+        let Some(permission) = Permission::for_tool(name) else {
             return failure(
                 "NODE_TOOL_NOT_ALLOWED",
-                "This native protocol only permits read_file; nothing was sent.",
+                "This native protocol only permits project file operations; nothing was sent.",
                 false,
             );
-        }
+        };
         let target = &member.remote_workspace_id;
         if workspace_handle(&member.machine_id, target) != member.id {
             return failure(
@@ -139,12 +149,12 @@ impl Nodes {
                 false,
             );
         }
-        let meta = match forwarded_meta(auth, &member.id, target) {
+        let meta = match forwarded_meta(auth, &member.id, target, permission) {
             Ok(meta) => meta,
             Err(_) => {
                 return failure(
                     "NODE_AUTH_REQUIRED",
-                    "No project read authority for this native target.",
+                    "No grant authority for this file operation.",
                     false,
                 )
             }
@@ -161,7 +171,7 @@ impl Nodes {
                     return None;
                 }
                 let project = entry
-                    .read_projects
+                    .file_projects
                     .as_ref()?
                     .iter()
                     .find(|p| &p.id == target)?;
@@ -172,7 +182,16 @@ impl Nodes {
                     name: format!("{}/{}", entry.authenticated.machine.name, project.name),
                     online: true,
                     revoked: false,
-                    tool_profile: project.tool_profile.clone(),
+                    tool_profile: project
+                        .access
+                        .min(member.file_access())
+                        .min(if auth.may_write_project() {
+                            FileAccess::FileWrite
+                        } else {
+                            FileAccess::ReadOnly
+                        })
+                        .profile()
+                        .into(),
                 };
                 Some((
                     entry.connection.clone()?,
@@ -206,6 +225,13 @@ impl Nodes {
                 ),
             };
         };
+        if !confirmed.file_access().tools().contains(&name) {
+            return failure(
+                "NODE_TOOL_NOT_ALLOWED",
+                "The active node catalog does not permit this file operation.",
+                false,
+            );
+        }
         match connection.with_peer(|peer| {
             match config::is_current(&authenticated) {
                 Ok(true) => {}
@@ -224,7 +250,7 @@ impl Nodes {
                     ))
                 }
             }
-            peer.call_tool_with_meta(READ_FILE, args, meta, HUB_CALL_TIMEOUT)
+            peer.call_tool_with_meta(name, args, meta, HUB_CALL_TIMEOUT)
                 .map(|result| tag_result(result, &confirmed))
         }) {
             Ok(result) => result,
@@ -371,16 +397,30 @@ impl Nodes {
                 )
             })
             .map_err(|_| "Native node initialization failed")?;
-        let catalog = parse_read_catalog(&result)?;
+        let catalog = parse_file_catalog(&result)?;
         // 数据层在写锁内复核凭据代次；目录落盘不占用其他节点的连接表。
         let authenticated = self.validate_reservation(machine_id, generation)?;
-        config::update_projects(&authenticated, &catalog)?;
+        // 落盘只保存既有的共享级别；权限以本次连接协商的逐工具目录为准。
+        let saved: Vec<_> = catalog
+            .iter()
+            .map(|p| config::NodeProject {
+                id: p.id.clone(),
+                name: p.name.clone(),
+                tool_profile: if p.access == FileAccess::ReadOnly {
+                    "read-only"
+                } else {
+                    "file-write"
+                }
+                .into(),
+            })
+            .collect();
+        config::update_projects(&authenticated, &saved)?;
         let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         let entry = entries
             .get_mut(machine_id)
             .filter(|e| !e.retired && e.generation == generation)
             .ok_or("NODE_CONNECTION_REPLACED")?;
-        entry.read_projects = Some(catalog);
+        entry.file_projects = Some(catalog);
         Ok(())
     }
 }
@@ -399,22 +439,14 @@ impl Drop for Reservation {
     }
 }
 
-fn parse_read_catalog(result: &Value) -> Result<Vec<config::NodeProject>, String> {
+fn parse_file_catalog(result: &Value) -> Result<Vec<Project>, String> {
     let catalog: Catalog =
         Catalog::deserialize(&result["capabilities"]["experimental"][CAPABILITY])
             .map_err(|_| "Missing or invalid native authorization protocol")?;
     if catalog.version != VERSION {
         return Err("Unsupported native authorization protocol".into());
     }
-    Ok(catalog
-        .projects
-        .into_iter()
-        .map(|p| config::NodeProject {
-            id: p.id,
-            name: p.name,
-            tool_profile: "read-only".into(),
-        })
-        .collect())
+    Ok(catalog.projects)
 }
 
 fn tag_result(mut result: Value, member: &NativeMember) -> Value {
@@ -488,14 +520,16 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn missing_or_incompatible_catalog_is_not_a_read_capability() {
+    fn an_old_or_ambiguous_catalog_cannot_grant_file_write_access() {
         for value in [
             json!(null),
             json!({"projects":[]}),
-            json!({"version":0,"projects":[]}),
+            json!({"version":1,"projects":[]}),
+            json!({"version":VERSION,"projects":[{"id":"p","name":"p"}]}),
+            json!({"version":VERSION,"projects":[{"id":"p","name":"p","access":"commands"}]}),
             json!({"version":VERSION,"projects":[{"id":"p","name":"p","write":true}]}),
         ] {
-            assert!(parse_read_catalog(
+            assert!(parse_file_catalog(
                 &json!({"capabilities":{"experimental":{CAPABILITY:value}}})
             )
             .is_err());
@@ -556,7 +590,7 @@ mod tests {
     }
 
     #[test]
-    fn no_identity_can_send_an_exec_request_over_the_read_protocol() {
+    fn no_identity_can_send_an_exec_request_over_the_file_protocol() {
         let nodes = Nodes::new();
         let member = NativeMember {
             id: "n_project".into(),

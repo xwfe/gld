@@ -12,9 +12,17 @@ pub struct NativeMember {
     pub tool_profile: String,
 }
 
+use gld_protocol::node::FileAccess;
+
 impl NativeMember {
+    pub fn file_access(&self) -> FileAccess {
+        FileAccess::from_catalog_profile(&self.tool_profile)
+    }
+    pub fn limit_files(&mut self, ceiling: FileAccess) {
+        self.tool_profile = self.file_access().min(ceiling).profile().into();
+    }
     pub fn read_only(&self) -> bool {
-        !matches!(self.tool_profile.as_str(), "file-write" | "commands")
+        self.file_access() == FileAccess::ReadOnly
     }
 
     pub fn listed(&self) -> Value {
@@ -23,8 +31,8 @@ impl NativeMember {
             "machine_id": self.machine_id, "online": self.online, "revoked": self.revoked,
             "tool_profile": self.tool_profile,
             "read_only": self.read_only(),
-            "commands": self.tool_profile == "commands",
-            "tools": [gld_protocol::node::READ_FILE],
+            "commands": false,
+            "tools": self.file_access().tools(),
         })
     }
 }

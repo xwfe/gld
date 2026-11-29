@@ -4,7 +4,7 @@ use gld_core::auth::{AccessStore, CredentialKind, GrantCreation, GrantPermission
 use gld_core::nodes::workspace_handle;
 
 #[test]
-fn scoped_native_read_survives_generation_switch_and_hub_restart() {
+fn scoped_native_files_survive_generation_switch_and_hub_restart() {
     let hub = Env::new();
     hub.write("README.md", "hub-only\n");
     let machine = Env::new();
@@ -13,7 +13,7 @@ fn scoped_native_read_survives_generation_switch_and_hub_restart() {
     let machine_id = registered["machine_id"].as_str().unwrap();
     let selected = workspace_handle(machine_id, &ids[0]);
     let other = workspace_handle(machine_id, &ids[1]);
-    let (reader, writer) = {
+    let (reader, writer, scoped_writer) = {
         let store = AccessStore::open_in(hub.home.path()).unwrap();
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -46,6 +46,11 @@ fn scoped_native_read_survives_generation_switch_and_hub_restart() {
                 false,
             ),
             issue("all-writer", ProjectScope::AllProjects, true),
+            issue(
+                "selected-writer",
+                ProjectScope::Selected(vec![selected.clone()]),
+                true,
+            ),
         )
     };
     let service = hub.serve("local", "oauth");
@@ -66,7 +71,8 @@ fn scoped_native_read_survives_generation_switch_and_hub_restart() {
     hub.ok(&["gateway", "start"]);
     hub.ok(&["hub", "set", "--global-gateway", "true"]);
     let relay = TlsRelay::new(service.port);
-    let gateway_config = config(&machine, &gateway_relay, &registered, TOKEN_A, &ids);
+    let mut gateway_config = config(&machine, &gateway_relay, &registered, TOKEN_A, &ids);
+    gateway_config["writable_workspaces"] = json!([ids[0]]);
     let gateway_path = write_config(&machine, "gateway.json", &gateway_config);
     let mut direct_config = gateway_config;
     direct_config["hub_url"] = json!(format!("https://localhost:{}", relay.port));
@@ -106,9 +112,25 @@ fn scoped_native_read_survives_generation_switch_and_hub_restart() {
     {
         let _node = NodeProcess::start(&machine, &gateway_path);
         wait_read();
+        // 只放行文件写入，不需要 --run。
+        let add = call(
+            &scoped_writer,
+            "apply_patch",
+            json!({"workspace":selected,"patch":"*** Begin Patch\n*** Add File: file-only.txt\n+created\n*** End Patch","expected_versions":{"file-only.txt":null}}),
+        );
+        assert_eq!(add["structuredContent"]["ok"], true, "{add}");
+        assert_eq!(
+            std::fs::read_to_string(machine.project.path().join("api/file-only.txt")).unwrap(),
+            "created\n"
+        );
     }
     wait_until("gateway connection not released", || {
         gateway_relay.active.load(Ordering::SeqCst) == 0
+    });
+    wait_until("offline catalog retained usable write authority", || {
+        let list = call(&scoped_writer, "list_workspaces", json!({}));
+        let row = &list["structuredContent"]["workspaces"][0];
+        row["id"] == selected && row["online"] == false && row["tools"] == json!(["read_file"])
     });
     let mut node = NodeProcess::start(&machine, &direct_path);
     wait_read();
@@ -156,7 +178,7 @@ fn scoped_native_read_survives_generation_switch_and_hub_restart() {
         forbidden["error"]["data"]["reason"], "unknown_tool",
         "{forbidden}"
     );
-    for name in ["apply_patch", "exec_command"] {
+    for name in ["exec_command", "write_stdin"] {
         let denied = call(
             &writer,
             name,
@@ -170,6 +192,38 @@ fn scoped_native_read_survives_generation_switch_and_hub_restart() {
     assert_eq!(
         std::fs::read_to_string(machine.project.path().join("api/README.md")).unwrap(),
         "staying/api\n"
+    );
+    let stale_versions = exercise_signed_patches(&machine, &selected, &other, |tool, args| {
+        call(&writer, tool, args)
+    });
+    let patch="*** Begin Patch\n*** Update File: README.md\n@@\n-staying/api edited\n+staying/api final\n*** End Patch";
+    let mut request =
+        json!({"workspace": selected,"patch":patch,"expected_versions":stale_versions});
+    let stale = call(&scoped_writer, "apply_patch", request.clone());
+    assert_eq!(
+        stale["structuredContent"]["error"]["code"], "FILE_VERSION_CONFLICT",
+        "另一 grant 的写入不属于本调用方: {stale}"
+    );
+    let checked = call(
+        &scoped_writer,
+        "patch_check",
+        json!({"workspace":selected,"patch":patch}),
+    );
+    request["expected_versions"] = checked["structuredContent"]["observed_versions"].clone();
+    let applied = call(&scoped_writer, "apply_patch", request);
+    assert_eq!(applied["structuredContent"]["ok"], true, "{applied}");
+    assert_eq!(
+        std::fs::read_to_string(machine.project.path().join("api/README.md")).unwrap(),
+        "staying/api final\nexternal line\n"
+    );
+    let outside = call(
+        &scoped_writer,
+        "apply_patch",
+        json!({"workspace":other,"patch":patch}),
+    );
+    assert_eq!(
+        outside["structuredContent"]["error"]["code"], "WORKSPACE_NOT_IN_HUB",
+        "{outside}"
     );
     let old = hub.json(&["--json", "daemon", "upgrade", "status"]);
     let pid = old["generations"][0]["pid"].as_u64().unwrap() as u32;
@@ -197,4 +251,94 @@ fn scoped_native_read_survives_generation_switch_and_hub_restart() {
         read()["structuredContent"]["error"]["code"] == "MACHINE_OFFLINE"
     });
     assert_no_daemon(&machine);
+}
+
+fn exercise_signed_patches(
+    machine: &Env,
+    selected: &str,
+    other: &str,
+    call: impl Fn(&str, Value) -> Value,
+) -> Value {
+    let patch = "*** Begin Patch\n*** Update File: README.md\n@@\n-staying/api\n+staying/api edited\n*** End Patch";
+    let mut args = json!({"workspace": selected, "patch":patch});
+    let list = call("list_workspaces", json!({}));
+    let projects = list["structuredContent"]["workspaces"].as_array().unwrap();
+    let a = projects.iter().find(|p| p["id"] == selected).unwrap();
+    let b = projects.iter().find(|p| p["id"] == other).unwrap();
+    assert_eq!(
+        a["tools"],
+        json!(["read_file", "patch_check", "apply_patch"])
+    );
+    assert_eq!(b["tools"], json!(["read_file"]));
+    assert_eq!(a["commands"], false);
+    for tool in ["patch_check", "apply_patch"] {
+        let refused = call(
+            tool,
+            json!({"workspace":other,"patch":patch,"_meta":{"gld.node":{"permission":"apply_patch"}}}),
+        );
+        assert_eq!(
+            refused["structuredContent"]["error"]["code"],
+            "NODE_TOOL_NOT_ALLOWED"
+        );
+    }
+    let bad_batch = "*** Begin Patch\n*** Add File: side.txt\n+side\n*** Add File: ../unshared/out.txt\n+outside\n*** End Patch";
+    let outside = call(
+        "apply_patch",
+        json!({"workspace":selected,"patch":bad_batch,"confirm":true}),
+    );
+    assert_eq!(outside["isError"], true, "{outside}");
+    assert!(!machine.project.path().join("api/side.txt").exists());
+    assert!(!machine.project.path().join("unshared/out.txt").exists());
+    let checked = call("patch_check", args.clone());
+    assert_eq!(checked["structuredContent"]["preflight"], true, "{checked}");
+    assert_eq!(
+        std::fs::read_to_string(machine.project.path().join("api/README.md")).unwrap(),
+        "staying/api\n"
+    );
+    args["expected_versions"] = checked["structuredContent"]["observed_versions"].clone();
+    let actual = machine.project.path().join("api/README.md");
+    let versions = args["expected_versions"].clone();
+    // 外部改动保留原 hunk，确保拒绝原因确实是版本，而不是上下文匹配失败。
+    std::fs::write(&actual, "staying/api\nexternal line\n").unwrap();
+    let batched="*** Begin Patch\n*** Add File: side.txt\n+side\n*** Update File: README.md\n@@\n-staying/api\n+staying/api edited\n*** End Patch";
+    for tool in ["patch_check", "apply_patch"] {
+        let refused = call(
+            tool,
+            json!({"workspace":selected,"patch":batched,"expected_versions":versions}),
+        );
+        assert_eq!(
+            refused["structuredContent"]["error"]["code"], "FILE_VERSION_CONFLICT",
+            "{refused}"
+        );
+        assert!(!machine.project.path().join("api/side.txt").exists());
+        assert_eq!(
+            std::fs::read_to_string(&actual).unwrap(),
+            "staying/api\nexternal line\n"
+        );
+    }
+    let checked = call("patch_check", json!({"workspace":selected,"patch":patch}));
+    args["expected_versions"] = checked["structuredContent"]["observed_versions"].clone();
+    let before_commit = args["expected_versions"].clone();
+    let applied = call("apply_patch", args);
+    assert_eq!(applied["structuredContent"]["ok"], true, "{applied}");
+    assert_eq!(
+        std::fs::read_to_string(machine.project.path().join("api/README.md")).unwrap(),
+        "staying/api edited\nexternal line\n"
+    );
+
+    // Hub 仍用握手时的目录，目标机必须按当前工具档拒绝已经在目录里公布的写权限。
+    machine.ok(&["set", "api", "tool-profile=read-only"]);
+    for tool in ["patch_check", "apply_patch"] {
+        let refused = call(
+            tool,
+            json!({"workspace":selected,"patch":"*** Begin Patch\n*** Add File: after.txt\n+not allowed\n*** End Patch"}),
+        );
+        assert_eq!(
+            refused["structuredContent"]["error"]["code"], "NODE_PROJECT_READ_ONLY",
+            "{refused}"
+        );
+    }
+    assert!(!machine.project.path().join("api/after.txt").exists());
+    machine.ok(&["set", "api", "tool-profile=compact"]);
+    before_commit
 }

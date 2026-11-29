@@ -644,7 +644,7 @@ where
                 return Err(Failure::permanent(reason));
             }
             let handler = hub.clone();
-            let catalog = tokio::task::spawn_blocking(move || handler.node_read_catalog())
+            let catalog = tokio::task::spawn_blocking(move || handler.node_file_catalog())
                 .await
                 .map_err(|_| Failure::permanent("Node inventory worker failed"))?
                 .map_err(Failure::permanent)?;
@@ -676,7 +676,12 @@ where
             .await?;
             continue;
         }
-        let auth = match auth_from_meta(&body["params"], &config.hub_id, &config.workspaces) {
+        let auth = match auth_from_meta(
+            &body["params"],
+            &config.hub_id,
+            &config.workspaces,
+            &config.writable_workspaces,
+        ) {
             Ok(auth) => auth,
             Err(reason) => {
                 send_response(&mut socket, rpc_error(&body, -32602, &reason)).await?;
