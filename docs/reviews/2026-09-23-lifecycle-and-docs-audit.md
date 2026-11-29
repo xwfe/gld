@@ -6562,3 +6562,28 @@ Node 24.9.0 下 `npm test --prefix integrations/wechat` 为 **66 passed / 0 fail
 本轮工具摩擦：`exec_command` 的 `rg` 被白名单拒绝，改用 `list_files/search_text`；`task_manage action=status` 拒绝了 schema 里通用的 `max_bytes` 参数，后续按工具返回的无任务模式继续。包含 `.github/workflows/ci.yml` 的补丁因 `DANGEROUS_OPERATION_REQUIRES_CONFIRMATION` 整体被拒，确认无部分写入后，仅重做普通代码和文档部分；CI 工作流未修改。
 
 该记录只证明源码和隔离测试。专用 token 正常签发入口仍是接通前置，实际进度统一记入 D18-D / D21；没有绑定真实微信、发送真实消息、操作在用 grant、换装或推送。
+
+## 168. 2026-11-29：微信桥接的专用 token 入口与完整验证
+
+补齐 D21 接通所需的 D18-D 专用 API token 命令：`grant add` 默认动态 All、只读、不含 service-access、有效期 30 天；指定项目从运行中的真实 Hub 解析；`grant rotate` 保持 GrantId / CallerId，只替换凭据，省略期限时沿用原有效时长并从轮换时重新计时。成功创建／轮换只交付一次秘密，列表不返回秘密或摘要。无监听器时可先创建动态 All；Selected 明确要求先运行 Hub，不另建空目录或第二个授权存储。
+
+新增显式 token 创建／轮换 IPC，daemon 协议由 19 升到 **20**；generation / state 仍是 2 / 2。轮换检查凭据类型后按稳定 GrantId 提交，避免名称删除重用影响另一个 grant。OAuth/URL、service-access、隧道绑定命令和旧 DTO 清理仍待后续分片；这不是整个 D18-D 或生产切换完成。CLI 帮助与生成脚本包含 rotate，当前概念、架构、接入和 RFC 的阶段说明已对齐。
+
+新增 3 个正常 CLI / 真实 HTTP 测试，覆盖首次签发前 503、签发后同端口变为 200；默认只读与未来项目动态纳入；Selected、显式写入、期限和非法输入；在线轮换旧 token 401、新 token 仍可读取原命令会话；跨 grant 隔离、再次轮换和撤销。沿用真实守护进程、Hub 与授权存储，未直接写测试凭据绕过正常入口。
+
+新增桥接对真实 GLD 的独立集成测试入口 `npm run test:gld --prefix integrations/wechat`，必须显式指定 `GLD_TEST_BIN`，每次使用临时项目、GLD_HOME 和独立回环端口。微信侧仅为 iLink fixture；真实 GLD 侧通过正常 CLI 签发、轮换、撤销，验证项目查询／选择、服务端拒绝只读授权调用 `agent_manage`、旧 token 和撤销后 token 返回 401，以及回复不包含凭据。无真实 Agent 调用、微信账号或手机送达。
+
+最终构建下验证结果：
+
+| 检查 | 结果 |
+| --- | --- |
+| `cargo test --workspace --all-targets --locked` | 78 个目标，1597 passed / 0 failed / 0 ignored |
+| `cargo clippy --workspace --all-targets --locked -- -D warnings` | 通过 |
+| `cargo fmt --all -- --check` | 通过 |
+| `scripts/gen-cli-docs.sh` | 通过，`docs/cli.md` 已重新生成 |
+| `npm test --prefix integrations/wechat`（Node 24.9.0） | 66 passed / 0 failed / 0 skipped |
+| 独立 `test:gld`（最终构建） | 1 passed / 0 failed / 0 skipped |
+
+构建期间曾因磁盘耗尽报 OS error 28，属于编译输出空间不足。只清理本仓库可再生的 `target/debug/incremental`，并执行 `cargo clean -p gld -p gld-core --offline`；未删除业务数据、全局缓存或在用二进制。随后仅在验证子进程设置 `CARGO_INCREMENTAL=0`，使用临时 GLD_HOME 完成全仓检查；未改永久构建配置。
+
+当前源码接通和本机隔离证据已齐。真实服务升级、D18 客户端切换和本人微信登录／收发验收仍在 D21-C；本轮未安装运行版本、操作在用 grant、绑定微信、发送真实消息或推送。§167 所记 CI 工作流审批边界保持，工作流未改。

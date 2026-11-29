@@ -238,6 +238,42 @@ pub async fn dispatch(
             ok(&app.global_runtime_settings()?)
         }
         R::ListGrants => ok(&app.list_grants()?),
+        R::CreateTokenGrant { spec } => {
+            let mut create = gld_core::app::GrantCreate::new(spec.name);
+            create.projects = spec.projects;
+            create.all = spec.all;
+            create.write = spec.write;
+            create.ttl = spec
+                .ttl
+                .map(|ttl| ttl.parse())
+                .transpose()
+                .map_err(RpcError::app)?;
+            let hub = gld_host::hub_runtime::current_hub().await;
+            let app = app.clone();
+            let issued =
+                tokio::task::spawn_blocking(move || app.create_grant(create, hub.as_deref()))
+                    .await
+                    .map_err(|_| {
+                        RpcError::internal(
+                            "创建 API token 的任务失败；请先核对 grant 列表，不要直接重试。",
+                        )
+                    })??;
+            ok(&issued)
+        }
+        R::RotateTokenGrant { selector, ttl } => {
+            let ttl = ttl
+                .map(|ttl| ttl.parse())
+                .transpose()
+                .map_err(RpcError::app)?;
+            let app = app.clone();
+            let issued =
+                tokio::task::spawn_blocking(move || app.rotate_token_grant(&selector, ttl))
+                    .await
+                    .map_err(|_| {
+                        RpcError::internal("轮换 API token 的任务失败；请先核对 grant 状态。")
+                    })??;
+            ok(&issued)
+        }
         R::AddGrant { spec } => ok(&app.add_grant(spec)?),
         R::AddBrowserGrant { spec } => ok(&app.add_browser_grant(spec)?),
         R::RemoveGrant { selector } => {

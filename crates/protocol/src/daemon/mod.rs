@@ -17,8 +17,8 @@ use crate::planning::{GoalStatus, PlanStatus, PlanningMode};
 use crate::service::{ServiceKind, TunnelServiceKind};
 pub use dto::{
     BrowserGrantSpec, CcnmMemberSpec, GlobalRuntimeSettingsDto, GrantSpec, Leftover,
-    MissingProject, PruneFailure, PruneReport, WorkspaceCreateOptions, WorkspaceTarget,
-    DEFAULT_BROWSER_GRANT_TTL_SECONDS,
+    MissingProject, PruneFailure, PruneReport, TokenGrantSpec, WorkspaceCreateOptions,
+    WorkspaceTarget, DEFAULT_BROWSER_GRANT_TTL_SECONDS,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -56,7 +56,8 @@ use serde_json::Value;
 /// 17：新增 node_remove（`gld node remove`）。
 /// 18：新增 desktop_probe（`gld doctor --desktop`）。
 /// 19：授权切换为新 scope/permissions/status 与凭据元数据；不传旧明文凭据或兼容旧 grant。
-pub const PROTOCOL_VERSION: u32 = 19;
+/// 20：新增独立 API token 的创建/轮换入口，旧创建 IPC 仍拒绝。
+pub const PROTOCOL_VERSION: u32 = 20;
 
 /// 从这个协议起守护进程才有执行代。更老的一律当作不支持：提前拒绝，不发任何会动在线状态的请求。
 pub const FIRST_PROTOCOL_WITH_GENERATIONS: u32 = 16;
@@ -286,6 +287,14 @@ pub enum Request {
 
     // ---- 只开部分项目的凭据（RFC-0007）----
     ListGrants,
+    CreateTokenGrant {
+        spec: TokenGrantSpec,
+    },
+    RotateTokenGrant {
+        selector: String,
+        #[serde(default)]
+        ttl: Option<String>,
+    },
     AddGrant {
         spec: GrantSpec,
     },

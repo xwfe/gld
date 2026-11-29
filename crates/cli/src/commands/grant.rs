@@ -1,8 +1,9 @@
-//! Grant 元数据管理。新签发入口在 D18-B/D 接通；退休入口不再创建旧凭据。
+//! 专用 API token 的创建、轮换与元数据管理；秘密只在成功签发时交付。
 
-use gld_core::app::{GrantDto, GrantRemoved};
+use gld_core::app::{GrantDto, GrantRemoved, TokenGrantSpec};
 use gld_core::auth::{CredentialKind, GrantStatus, ProjectScope};
 use gld_daemon::Request;
+use serde::{Deserialize, Serialize};
 
 use super::Ctx;
 use crate::cli::GrantCmd;
@@ -10,12 +11,70 @@ use crate::error::{CliError, CliResult};
 
 pub async fn run(ctx: &mut Ctx, command: GrantCmd) -> CliResult {
     match command {
-        GrantCmd::Add { .. } | GrantCmd::Browser { .. } => Err(CliError::new(
-            "AUTH_NOT_READY：旧授权创建入口已移除；统一 token/oauth/url 签发尚未接通。",
+        GrantCmd::Add {
+            name,
+            projects,
+            all,
+            write,
+            ttl,
+        } => {
+            let issued = ctx
+                .backend
+                .call_typed(Request::CreateTokenGrant {
+                    spec: TokenGrantSpec {
+                        name,
+                        projects,
+                        all,
+                        write,
+                        ttl,
+                    },
+                })
+                .await?;
+            present_issued(ctx, issued, false)
+        }
+        GrantCmd::Rotate { selector, ttl } => {
+            let issued = ctx
+                .backend
+                .call_typed(Request::RotateTokenGrant { selector, ttl })
+                .await?;
+            present_issued(ctx, issued, true)
+        }
+        GrantCmd::Browser { .. } => Err(CliError::new(
+            "AUTH_NOT_READY：旧浏览器授权入口已移除；OAuth/URL 的统一创建命令尚未接通。",
         )),
         GrantCmd::List { reveal } => list(ctx, reveal).await,
         GrantCmd::Remove { name } => remove(ctx, name).await,
     }
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct IssuedToken {
+    grant: GrantDto,
+    secret: String,
+}
+
+fn present_issued(ctx: &Ctx, issued: IssuedToken, rotated: bool) -> CliResult {
+    if ctx.out.json_or(&issued) {
+        return Ok(());
+    }
+    ctx.out.line(format!(
+        "已{} API token「{}」。",
+        if rotated { "轮换" } else { "创建" },
+        issued.grant.name
+    ));
+    ctx.out.line(format!(
+        "项目：{}；权限：{}",
+        projects_text(&issued.grant),
+        access_text(&issued.grant)
+    ));
+    if rotated {
+        ctx.out.line("旧 token 已失效，grant 和会话身份保持不变。");
+    }
+    ctx.out
+        .line("API token 只在本次成功操作中显示，请存入客户端私有配置：");
+    ctx.out.line(issued.secret);
+    Ok(())
 }
 
 async fn list(ctx: &mut Ctx, reveal: bool) -> CliResult {

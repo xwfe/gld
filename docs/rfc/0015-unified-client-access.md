@@ -32,7 +32,7 @@
 
 ### 2.1 创建与管理
 
-以下命令是待实现接口：
+以下是目标统一接口；当前支持范围与剩余任务只看 [task_plan.md](../../task_plan.md)，不以这些目标示例推定三种方式都已接通：
 
 ```sh
 gld grant add automation
@@ -264,7 +264,7 @@ daemon Request/Response、generation 和节点权限 DTO 随真实变化提升�
 | 凭据修订与撤销 | 新存储保留 revision、期限和 revoked 记录 | 重开后拒绝旧秘密和已撤销凭据；新文件损坏时拒绝，不能从旧配置恢复授权 |
 | 命令和运行记录 | runtime 按项目与 caller 字符串保存归属 | 新 CallerId 使用独立编码；旧记录留存但不映射，改权限、改名、轮换不换身份，同名新 GrantId 不继承旧记录 |
 | Agent 记录 | AgentTask 保存原 caller 与 GrantId；core 决定可见性 | 查询按完整 CallerId，撤销按 GrantId；保留旧记录不表示给新 grant 查询权限 |
-| daemon 与执行代 | 旧集合 daemon 18 / generation 1 / state 1；新集合 19 / 2 / 2 | 异版 CLI 先拒绝；再用各自匹配的 CLI 准备对侧执行代，确保真正检验 generation 拒绝而非被 CLI 检查遮住 |
+| daemon 与执行代 | 旧集合 daemon 18 / generation 1 / state 1；当前新集合 20 / 2 / 2 | 异版 CLI 先拒绝；再用各自匹配的 CLI 准备对侧执行代，确保真正检验 generation 拒绝而非被 CLI 检查遮住 |
 | 备份和回退 | 程序与状态必须来自匹配集合 | 原备份只读留存；恢复到副本，核对之后已撤销的凭据并先清除，再允许启动；不把旧秘密复活当作回退成功 |
 
 存储分开保证的是正常旧写者不会覆盖新授权，不是同一系统账号下的文件访问隔离。
@@ -314,7 +314,8 @@ A 可以关闭尚未接通新模型的网络入口；拒绝测试不代表该功
 | C CCNM | 稳定 owner 唯一写槽、并发 begin/call/end、同主体复用、他人 busy、轮换保归属与撤销回收 |
 
 `AUTH_NOT_READY`、发现文档或 CORS 成功都不能作为上述正向门禁的替代。A 的元数据管理可用，
-旧创建/reveal 仅给出停用错误，旧参数定义在 B/D 随新配置和统一命令一并删除，不构成兼容实现。
+旧 IPC 创建及 reveal 仅给出停用错误；新的 CLI 创建入口按用途分片接通，实际支持范围见 task_plan。
+旧参数定义在 B/D 随新配置和统一命令一并删除，不构成兼容实现。
 
 ## 8. 验收与切换边界
 

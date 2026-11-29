@@ -342,7 +342,7 @@ mod access_tests {
                 let (_home, app, store) = app_with_store();
                 assert!(app.access_reader().is_err());
                 let issued = app
-                    .create_grant(GrantCreate::new("rebuilt-client"), hub)
+                    .create_grant(GrantCreate::new("rebuilt-client"), Some(hub))
                     .unwrap();
                 assert!(store.snapshot().unwrap().is_initialized());
                 assert_eq!(issued.grant.scope, ProjectScope::AllProjects);
@@ -368,7 +368,7 @@ mod access_tests {
                         issued.grant.credential.issued_at_unix_secs,
                     )
                     .unwrap();
-                let rotated = app.rotate_grant("rebuilt-client", None).unwrap();
+                let rotated = app.rotate_token_grant("rebuilt-client", None).unwrap();
                 assert_eq!(rotated.grant.id, issued.grant.id);
                 assert_eq!(rotated.grant.credential.revision, 2);
                 let rotated_json = serde_json::to_value(&rotated).unwrap();
@@ -420,7 +420,7 @@ mod access_tests {
                     let mut spec = GrantCreate::new("selected");
                     spec.projects = vec!["API".into(), "abcd".into(), "abcd1111".into()];
                     spec.write = true;
-                    let issued = app.create_grant(spec, hub).unwrap();
+                    let issued = app.create_grant(spec, Some(hub)).unwrap();
                     assert_eq!(
                         issued.grant.scope,
                         ProjectScope::Selected(vec!["abcd1111".into()])
@@ -437,7 +437,7 @@ mod access_tests {
                         spec.projects = vec![project.into()];
                         spec.all = all;
                         spec.service_access = service;
-                        assert!(app.create_grant(spec, hub).is_err());
+                        assert!(app.create_grant(spec, Some(hub)).is_err());
                         assert!(Arc::ptr_eq(&before, &store.snapshot().unwrap()));
                     }
                     assert_eq!(app.list_grants().unwrap().len(), 1);
@@ -459,7 +459,7 @@ mod access_tests {
                     spec.via = kind;
                     spec.all = true;
                     spec.service_access = true;
-                    let issued = app.create_grant(spec, hub).unwrap();
+                    let issued = app.create_grant(spec, Some(hub)).unwrap();
                     assert_eq!(issued.grant.scope, ProjectScope::AllProjects);
                     let service = issued.grant.permissions.service;
                     assert!(
@@ -469,9 +469,11 @@ mod access_tests {
                 }
                 let before = store.snapshot().unwrap();
                 let mut spec = GrantCreate::new("service-url");
+                assert!(app.rotate_token_grant("service-oauth", None).is_err());
+                assert!(Arc::ptr_eq(&before, &store.snapshot().unwrap()));
                 spec.via = CredentialKind::Url;
                 spec.service_access = true;
-                assert!(app.create_grant(spec, hub).is_err());
+                assert!(app.create_grant(spec, Some(hub)).is_err());
                 assert!(Arc::ptr_eq(&before, &store.snapshot().unwrap()));
                 assert_eq!(app.list_grants().unwrap().len(), 2);
             })

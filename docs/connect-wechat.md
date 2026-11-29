@@ -22,13 +22,38 @@ npm test --prefix integrations/wechat
 
 **连接 GLD 需要已经签发且仍有效的独立 API token。**格式为
 `gld_token_v1.<凭据 ID>.<秘密>`，授权须包含准备访问的项目。
-只查询可使用对应的只读权限；派发或停止 Agent 还需要项目写权限、项目已开启委派，以及该 Agent 在项目允许名单内。
 
-与本次接入基线对应的 `gld grant add` 仍返回 `AUTH_NOT_READY`，统一签发 CLI 属于 D18-D。
-因此没有有效专用 token 时，需要先完成这一前置，再继续第 3 步；实际状态见
-[任务计划](../task_plan.md#d18统一客户端授权与动态项目范围)。
-旧服务总口令、OAuth 凭据和 URL grant 均不是此适配器接受的 token，不要手改授权存储绕过签发入口。
-本指南不要求改变已有连接器的认证配置。
+创建命令来自本次源码构建，**CLI 与运行中的 daemon 都须使用协议 20**。
+旧发布包及在用的旧 daemon 不具备这组新入口。源码 token 命令接通不表示已经部署，
+也不表示已有 OAuth / URL 客户端都能直接切换；服务升级与授权切换按
+[升级说明](install.md#升级)和 [D18 计划](../task_plan.md#d18统一客户端授权与动态项目范围)处理。
+以下 `gld` 均指这份匹配版本的命令；尚未安装源码构建时，使用对应构建产物路径调用。
+
+按实际需要创建一份授权。仅列出和选择项目可使用默认只读 token：
+
+```bash
+gld grant add wechat-view --ttl 30d
+```
+
+需要 Agent 名单、任务查询或委派时，当前 GLD 会要求工具列表包含 `agent_manage`；
+**只读 grant 会隐藏整个工具，连查询动作也不可用。**例如只开放已登记的 `my-project`：
+
+```bash
+gld grant add wechat-agent my-project --write --ttl 30d
+```
+
+点名项目要求协议 20 的 Hub 已运行并登记该项目。省略项目默认动态包含当前和以后登记的全部项目，
+省略 `--write` 为只读，服务能力默认为空；完整规则见[统一授权](concepts.md#统一授权gld-grant)。
+创建成功只显示一次秘密，把它提供给第 3 步的 `GLD_MCP_TOKEN`。`gld grant ls` 只显示元数据，不能找回秘密。
+需要更换时运行：
+
+```bash
+gld grant rotate wechat-agent
+```
+
+也可以用完整 Grant ID，或加 `--ttl 7d` 改期限；省略期限时沿用原有效时长，从轮换时重新计时。
+轮换后更新桥接环境变量并重启 `run`。不再使用时，`gld grant rm <名称或完整 ID>` 撤销授权并按既有规则回收归属任务。
+OAuth / URL、service-access 和隧道绑定命令仍按 D18-D 继续实现；此适配器只接受独立 token。
 
 ## 2. 绑定本人微信
 
@@ -71,7 +96,9 @@ export GLD_MCP_TOKEN
 node integrations/wechat/src/cli.mjs run
 ```
 
-这是默认查询模式。终端显示启动成功后，在微信与已绑定的 ClawBot 私聊中发送 `/help`。
+这是桥接的默认查询模式；它禁止派发和停止，但可查询哪些内容仍取决于 token 所能看到的工具。
+使用带 write 的专用 token 而不加 `--allow-run`，可以查询 Agent 任务，同时保持桥接的派发入口关闭。
+终端显示启动成功后，在微信与已绑定的 ClawBot 私聊中发送 `/help`。
 桥接通过出站 HTTPS 长轮询收消息，不需要为微信配置入站 webhook 或另开公网监听。
 
 准备从微信派发任务时，使用：
@@ -92,9 +119,9 @@ node integrations/wechat/src/cli.mjs run --allow-run --agent codex
 | `/help` | 查看命令 |
 | `/projects` | 查看当前 token 可访问的项目 |
 | `/use <完整项目名或 ID>` | 选择唯一匹配的项目；同名项目使用完整 ID |
-| `/agents` | 查看所选项目的 Agent 名单与安装探测提示 |
-| `/tasks` | 查看所选项目中此调用方创建的任务 |
-| `/status [任务 ID]` | 查看指定任务；省略 ID 时查看此会话最近选择的任务 |
+| `/agents` | 查看所选项目的 Agent 名单与安装探测提示；需当前授权提供 `agent_manage` |
+| `/tasks` | 查看所选项目中此调用方创建的任务；需当前授权提供 `agent_manage` |
+| `/status [任务 ID]` | 查看指定任务；省略 ID 时查看此会话最近选择的任务；需当前授权提供 `agent_manage` |
 | `/run <任务描述>` | 向配置的 Agent 派发任务；需要 `--allow-run` |
 | `/stop <任务 ID>` | 请求停止明确指定的任务；需要 `--allow-run` |
 
@@ -130,7 +157,8 @@ node integrations/wechat/src/cli.mjs status
 | 现象或错误码 | 如何处理 |
 | --- | --- |
 | `LOGIN_REQUIRED`、`REAUTH_REQUIRED` | 停止桥接，在同一个数据目录重新运行 `login`，再启动 `run` |
-| `INVALID_MCP_TOKEN`、`MCP_UNAUTHORIZED` | 核对独立 v1 token；到期或撤销后通过正式签发入口更新环境变量，再重启桥接 |
+| `INVALID_MCP_TOKEN`、`MCP_UNAUTHORIZED` | 核对独立 v1 token；有效授权更换秘密用 `gld grant rotate`，已撤销的授权需重新创建，再更新环境变量并重启桥接 |
+| `MCP_TOOL_UNAVAILABLE` | 当前授权的工具列表没有所需工具；只读 grant 也不能查询 Agent 名单或任务，核对 `agent_manage` 是否可见 |
 | `MCP_FORBIDDEN`、`AGENT_DELEGATION_NOT_ALLOWED` | 检查该 token 的项目权限、写权限与项目委派配置；在本机处理授权 |
 | `PROJECT_NOT_FOUND` | 重新发送 `/projects`，使用仍有权限的完整名称或 ID 选择项目 |
 | `RUN_DISABLED` | 需要派发时，在本机用 `run --allow-run` 启动 |

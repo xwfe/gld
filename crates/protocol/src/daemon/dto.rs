@@ -44,7 +44,22 @@ pub struct WorkspaceCreateOptions {
     pub actions_port: Option<u16>,
 }
 
-/// `gld grant add` 收到的参数。
+/// 新 API token 的显式创建输入；TTL 在应用侧按凭据规则解析。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TokenGrantSpec {
+    pub name: String,
+    #[serde(default)]
+    pub projects: Vec<String>,
+    #[serde(default)]
+    pub all: bool,
+    #[serde(default)]
+    pub write: bool,
+    #[serde(default)]
+    pub ttl: Option<String>,
+}
+
+/// 已停用的旧 IPC 输入；不能用它签发新凭据。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GrantSpec {
