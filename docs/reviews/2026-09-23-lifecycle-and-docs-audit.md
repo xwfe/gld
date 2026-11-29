@@ -6483,3 +6483,14 @@ CLI 帮助、MCP 工具表或 `docs/concepts.md`；`task_plan.md` 状态未改�
 - macOS，隔离 `GLD_HOME`：在 `e47db63` 上跑 `cargo test --workspace --all-targets --locked`，**77 个目标，1584 passed / 0 failed / 0 ignored**；全仓构建、严格 Clippy、格式与 Rust 1.89 的 all-targets 检查均通过。
 
 本轮不是完整的无 CCNM 开发流程验收：原生节点写文件、启动命令、读取输出和会话撤销尚未接通。未在不同物理机器、Windows 或 Linux 实机验证，未换装、推送或部署。
+
+## 160. 2026-11-29：不经 CCNM 的原生节点文件补丁
+
+在 `aa1ce4a` 上，有写 grant、已放行写入的节点项目调用 `patch_check` 仍返回 `NODE_TOOL_NOT_ALLOWED`。本轮没有更换执行器：`c9af7d3` 将节点身份限制为单项目文件调用，保留原调用方归属，不授予服务、委派或再转发权限；`90b2841` 用节点授权协议 2 分别签名读取、预检和提交。Hub 与节点都须更新，不兼容版本 1；daemon 和执行代消息形状未变。
+
+- 真实隔离进程经回环 HTTP/WSS 走网关和直连。仅在目标机放行文件写入、未放行命令时，Selected 写 grant 可新建文件；AllProjects 写 grant 可预检和修改获准成员。只读 grant、范围外成员、未进可写名单的成员均不能写入。即使本地配置包含 runnable，该协议也不转发命令。
+- 预检没有改文件；外部编辑保留了原补丁上下文但改变了版本。带旧 `expected_versions` 的预检和提交都返回 `FILE_VERSION_CONFLICT`，同批新增文件未出现。重新预检后提交成功。另一 grant 不能用前一写者的修改链放行旧版本。越界多文件补丁未留下部分修改。
+- 握手后将目标项目工具档改为只读，旧目录仍在时硬发预检或提交也被目标机拒绝。离线目录不提供写工具；仅允许提交而没有单独预检的工具档不公布 `patch_check`。协议回归覆盖版本 1 的拒绝，以及预检签名不能换作提交签名。
+- macOS，隔离 `GLD_HOME`：在 `90b2841` 上全仓构建和测试通过（**77 个目标，1586 passed / 0 failed / 0 ignored**），严格 Clippy、格式和 Rust 1.89 的 all-targets 检查通过。PATH 中确认找不到 `ccnm` 且未设置 `CCNM_BIN` 时，单独重跑原生文件端到端用例也通过。
+
+这一步未开放原生命令、终端或 Agent。未做跨物理机器、Windows 或 Linux 实机验收，未推送、发版、换装或操作在用服务。
