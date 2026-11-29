@@ -1,6 +1,5 @@
 //! 同一台原生节点用标准 read_file；不借 CCNM、SSH 或本机执行兜底。
 use super::*;
-use gld_core::auth::{AccessStore, CredentialKind, GrantCreation, GrantPermissions, ProjectScope};
 use gld_core::nodes::workspace_handle;
 
 #[test]
@@ -18,30 +17,7 @@ fn scoped_native_files_survive_generation_switch_and_hub_restart() {
     let other = workspace_handle(machine_id, &ids[1]);
     let (reader, writer, scoped_writer) = {
         let store = AccessStore::open_in(hub.home.path()).unwrap();
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_secs();
-        let issue = |name: &str, scope, write| {
-            store
-                .create_grant(
-                    GrantCreation {
-                        name: name.into(),
-                        scope,
-                        permissions: GrantPermissions {
-                            write,
-                            ..Default::default()
-                        },
-                        kind: CredentialKind::Token,
-                        ttl: None,
-                        allowed_origins: vec![],
-                    },
-                    now,
-                )
-                .unwrap()
-                .secret
-                .into_string()
-        };
+        let issue = |name, scope, write| issue_node_token(&store, name, scope, write);
         (
             issue(
                 "node-reader",

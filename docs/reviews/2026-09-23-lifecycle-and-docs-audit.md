@@ -6528,3 +6528,13 @@ macOS 隔离回归：77 个目标，1590 passed / 0 failed / 0 ignored；严格 
 macOS 隔离回归：77 个目标，1591 passed / 0 failed / 0 ignored；严格 Clippy 和格式检查通过。独立 Cargo 缓存与构建目录下单独重跑网络用例也通过。
 
 此次验证是同机独立进程，不是跨机部署。测试进程运行中断网、重连取回最终成功结果，以及 Windows 进程退出仍未在这条网络链上验收。
+
+## 165. 2026-11-29：不经 CCNM 改源码，断线后取回原测试结果
+
+在 macOS 上使用隔离的 Hub、节点和 Cargo 项目，定向运行时 PATH 中没有 `ccnm`。同一个 Selected 写 grant 从节点读取源码及其 `version`，用该版本作为前置条件将常量从 1 改为 2，然后启动一次离线 Cargo 测试。测试实际编译该源码并断言结果等于 2，不把启动成功当作测试通过。
+
+取得 `session_id`、确认测试正在运行后，断开 TLS 转发，等到活动连接为 0 且 Hub 报告项目离线，才放行测试完成。恢复网络前，节点的原运行记录已是 `exited`、退出码 0。原节点进程重连后，调用方只用断线前的 ID 读输出，取回指定用例通过和 `1 passed; 0 failed`。目标项目只留下 1 条启动标记和 1 个命令会话，连接同时活跃数最多是 1。
+
+可单独运行 `cargo test --locked -p gld --test native_nodes native_project_recovers_offline_test_result_without_replay`。这是同机独立进程间的真实网络断连；不覆盖节点进程重启、跨物理机部署，或启动回包本身丢失的情况。
+
+macOS 隔离全仓回归：77 个目标，1592 passed / 0 failed / 0 ignored；严格 Clippy 和格式检查通过。

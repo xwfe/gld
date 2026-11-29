@@ -18,6 +18,9 @@ mod onboarding_tests;
 mod ownership_tests;
 #[path = "native_nodes/pairing.rs"]
 mod pairing_tests;
+#[cfg(unix)]
+#[path = "native_nodes/project_workflow.rs"]
+mod project_workflow_tests;
 #[path = "native_nodes/proxy.rs"]
 mod proxy_tests;
 #[path = "native_nodes/sharing.rs"]
@@ -35,6 +38,7 @@ use common::env::{free_port, Env};
 use common::http::post_json;
 #[cfg(unix)]
 use common::service::Service;
+use gld_core::auth::{AccessStore, CredentialKind, GrantCreation, GrantPermissions, ProjectScope};
 use serde_json::{json, Value};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{oneshot, watch};
@@ -308,6 +312,31 @@ fn projects(env: &Env, machine: &str) -> Vec<String> {
         }
     }
     ids
+}
+
+fn issue_node_token(store: &AccessStore, name: &str, scope: ProjectScope, write: bool) -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    store
+        .create_grant(
+            GrantCreation {
+                name: name.into(),
+                scope,
+                permissions: GrantPermissions {
+                    write,
+                    ..Default::default()
+                },
+                kind: CredentialKind::Token,
+                ttl: None,
+                allowed_origins: vec![],
+            },
+            now,
+        )
+        .unwrap()
+        .secret
+        .into_string()
 }
 
 fn config(env: &Env, relay: &TlsRelay, registration: &Value, token: &str, ids: &[String]) -> Value {
