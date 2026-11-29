@@ -12,16 +12,21 @@ mod file_tests;
 #[path = "native_command_tests.rs"]
 mod command_tests;
 
-pub(super) fn profile_file_access(profile: &str) -> gld_protocol::node::FileAccess {
-    use gld_protocol::node::{FileAccess, APPLY_PATCH, PATCH_CHECK};
+pub(super) fn profile_project_access(profile: &str) -> gld_protocol::node::ProjectAccess {
+    use gld_protocol::node::{ProjectAccess, APPLY_PATCH, PATCH_CHECK};
     let tools = exposed_tool_names(profile);
-    if !tools.contains(&APPLY_PATCH) {
-        FileAccess::ReadOnly
+    let files = if !tools.contains(&APPLY_PATCH) {
+        ProjectAccess::ReadOnly
     } else if tools.contains(&PATCH_CHECK) {
-        FileAccess::FileWrite
+        ProjectAccess::FileWrite
     } else {
-        FileAccess::ApplyOnly
-    }
+        ProjectAccess::ApplyOnly
+    };
+    files.with_tests(
+        ["exec_command", "read_output", "kill_session"]
+            .iter()
+            .all(|name| tools.contains(name)),
+    )
 }
 
 impl Hub {
@@ -52,7 +57,11 @@ impl Hub {
         Ok(hub)
     }
 
-    pub(crate) fn node_file_catalog(&self) -> Result<gld_protocol::node::Catalog, String> {
+    pub(crate) fn node_project_catalog(
+        &self,
+        project_tests: bool,
+    ) -> Result<gld_protocol::node::Catalog, String> {
+        use gld_protocol::node::ProjectAccess;
         if !matches!(self.members, Members::Node { .. }) {
             return Err("Not a native node".into());
         }
@@ -65,9 +74,12 @@ impl Hub {
                         && exposed_tool_names(&p.runtime.tool_profile).contains(&"read_file") =>
                 {
                     let access = if self.node_project_read_only(&p) {
-                        gld_protocol::node::FileAccess::ReadOnly
+                        gld_protocol::node::ProjectAccess::ReadOnly
                     } else {
-                        profile_file_access(&p.runtime.tool_profile)
+                        profile_project_access(&p.runtime.tool_profile).intersection(
+                            ProjectAccess::FileWrite
+                                .with_tests(project_tests && self.node_project_runs_commands(&p)),
+                        )
                     };
                     let name = if gld_protocol::node::valid_project_name(&p.name) {
                         p.name
@@ -219,6 +231,53 @@ impl Hub {
         })
         .map_err(|error| error.to_string())
     }
+}
+
+/// 只接受目标项目的离线 Cargo 测试；显式固定根目录，避免沿用一次本地调用留下的默认 cwd。
+pub(super) fn run_project_test(
+    context: &SharedToolContext,
+    auth: &AuthContext,
+    args: &Value,
+) -> Value {
+    if args["argv"] != json!(["cargo", "test", "--locked", "--offline"])
+        || args.get("workdir").is_some_and(|dir| dir != ".")
+        || !args.as_object().is_some_and(|obj| {
+            obj.keys().all(|k| {
+                matches!(
+                    k.as_str(),
+                    "argv"
+                        | "workdir"
+                        | "timeout_ms"
+                        | "max_output_bytes"
+                        | "yield_time_ms"
+                        | "confirm"
+                )
+            })
+        })
+    {
+        return tool_err(WorkspaceError::Tool {
+            code: "NODE_TEST_COMMAND_REQUIRED",
+            message: "Use cargo test --locked --offline as argv at the project root. Shell, stdin and service options are not supported.".into(),
+            category: "permission", retryable: false,
+        });
+    }
+    for path in ["Cargo.toml", "Cargo.lock"] {
+        if !context
+            .workspace
+            .resolve_existing(path)
+            .is_ok_and(|p| p.path.is_file())
+        {
+            return tool_err(WorkspaceError::Tool {
+                code: "NODE_CARGO_PROJECT_REQUIRED",
+                message: format!("A shared Cargo project needs {path} at its root."),
+                category: "validation",
+                retryable: false,
+            });
+        }
+    }
+    let mut args = args.clone();
+    args["workdir"] = json!(".");
+    call_tool_as(context, auth, "exec_command", &args)
 }
 
 pub(super) fn commands_not_allowed(tool: &str, member: &WorkspaceProfile) -> Value {

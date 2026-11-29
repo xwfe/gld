@@ -10,7 +10,10 @@ use gld_core::nodes::identity::forwarded_meta;
 use gld_core::nodes::transport::{PeerError, HUB_CALL_TIMEOUT};
 #[cfg(test)]
 use gld_protocol::node::READ_FILE;
-use gld_protocol::node::{Catalog, FileAccess, Permission, Project, CAPABILITY, VERSION};
+use gld_protocol::node::{
+    Catalog, Permission, Project, ProjectAccess, CAPABILITY, PROJECT_TESTS, PROJECT_TESTS_VERSION,
+    VERSION,
+};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -124,7 +127,7 @@ impl Nodes {
                     online: advertised.is_some(),
                     revoked: machine.revoked,
                     tool_profile: advertised
-                        .map_or(FileAccess::ReadOnly, |p| p.access)
+                        .map_or(ProjectAccess::ReadOnly, |p| p.access)
                         .profile()
                         .into(),
                 });
@@ -143,10 +146,17 @@ impl Nodes {
         let Some(permission) = Permission::for_tool(name) else {
             return failure(
                 "NODE_TOOL_NOT_ALLOWED",
-                "This native protocol only permits project file operations; nothing was sent.",
+                "This tool is not supported by the native node protocol; nothing was sent.",
                 false,
             );
         };
+        if permission.requires_tests() && !member.project_access().permits_tests() {
+            return failure(
+                "NODE_TOOL_NOT_ALLOWED",
+                "This project does not advertise test sessions.",
+                false,
+            );
+        }
         let target = &member.remote_workspace_id;
         if workspace_handle(&member.machine_id, target) != member.id {
             return failure(
@@ -160,7 +170,7 @@ impl Nodes {
             Err(_) => {
                 return failure(
                     "NODE_AUTH_REQUIRED",
-                    "No grant authority for this file operation.",
+                    "No grant authority for this project operation.",
                     false,
                 )
             }
@@ -190,11 +200,11 @@ impl Nodes {
                     revoked: false,
                     tool_profile: project
                         .access
-                        .min(member.file_access())
-                        .min(if auth.may_write_project() {
-                            FileAccess::FileWrite
+                        .intersection(member.project_access())
+                        .intersection(if auth.may_write_project() {
+                            ProjectAccess::FileWrite.with_tests(entry.session_control)
                         } else {
-                            FileAccess::ReadOnly
+                            ProjectAccess::ReadOnly
                         })
                         .profile()
                         .into(),
@@ -231,10 +241,10 @@ impl Nodes {
                 ),
             };
         };
-        if !confirmed.file_access().tools().contains(&name) {
+        if !confirmed.project_access().tools().contains(&name) {
             return failure(
                 "NODE_TOOL_NOT_ALLOWED",
-                "The active node catalog does not permit this file operation.",
+                "The active node catalog does not permit this project operation.",
                 false,
             );
         }
@@ -254,6 +264,31 @@ impl Nodes {
                         "Cannot read the node registry.",
                         true,
                     ))
+                }
+            }
+            // 与回收 RPC 共用单连接串行点：排队时撤销的请求不能在回收之后创建进程。
+            if permission.requires_tests() {
+                let Ok(snapshot) = self.access.snapshot() else {
+                    return Ok(failure(
+                        "NODE_REGISTRY_UNAVAILABLE",
+                        "Cannot read the grant registry.",
+                        true,
+                    ));
+                };
+                if !auth
+                    .grant()
+                    .and_then(|g| snapshot.by_grant_id(&g.id))
+                    .is_some_and(|r| {
+                        r.grant.status == GrantStatus::Active
+                            && r.grant.permissions.write
+                            && r.grant.scope.allows(&member.id)
+                    })
+                {
+                    return Ok(failure(
+                        "NODE_AUTH_REQUIRED",
+                        "No current project test grant.",
+                        false,
+                    ));
                 }
             }
             peer.call_tool_with_meta(name, args, meta, HUB_CALL_TIMEOUT)
@@ -442,7 +477,7 @@ impl Nodes {
             .with_peer(|peer| {
                 peer.initialize_with_capabilities(
                     "gld-hub",
-                    json!({"experimental":{CAPABILITY:VERSION,gld_protocol::node::SESSION_CONTROL:gld_protocol::node::SESSION_CONTROL_VERSION}}),
+                    json!({"experimental":{CAPABILITY:VERSION,PROJECT_TESTS:PROJECT_TESTS_VERSION,gld_protocol::node::SESSION_CONTROL:gld_protocol::node::SESSION_CONTROL_VERSION}}),
                     HANDSHAKE,
                 )
             })
@@ -479,7 +514,7 @@ impl Nodes {
             .map(|p| config::NodeProject {
                 id: p.id.clone(),
                 name: p.name.clone(),
-                tool_profile: if p.access == FileAccess::ReadOnly {
+                tool_profile: if p.access == ProjectAccess::ReadOnly {
                     "read-only"
                 } else {
                     "file-write"
@@ -615,6 +650,16 @@ fn parse_file_catalog(result: &Value) -> Result<Vec<Project>, String> {
             .map_err(|_| "Missing or invalid native authorization protocol")?;
     if catalog.version != VERSION {
         return Err("Unsupported native authorization protocol".into());
+    }
+    let extensions = &result["capabilities"]["experimental"];
+    if catalog.projects.iter().any(|p| p.access.permits_tests())
+        && (extensions[PROJECT_TESTS] != PROJECT_TESTS_VERSION
+            || extensions[gld_protocol::node::SESSION_CONTROL]
+                != gld_protocol::node::SESSION_CONTROL_VERSION)
+    {
+        return Err(
+            "Node test sessions require negotiated project tests and session control".into(),
+        );
     }
     Ok(catalog.projects)
 }
@@ -792,6 +837,7 @@ mod tests {
             json!({"version":VERSION,"projects":[{"id":"p","name":"p"}]}),
             json!({"version":VERSION,"projects":[{"id":"p","name":"p","access":"commands"}]}),
             json!({"version":VERSION,"projects":[{"id":"p","name":"p","write":true}]}),
+            json!({"version":VERSION,"projects":[{"id":"p","name":"p","access":"file-write-tests"}]}),
         ] {
             assert!(parse_file_catalog(
                 &json!({"capabilities":{"experimental":{CAPABILITY:value}}})

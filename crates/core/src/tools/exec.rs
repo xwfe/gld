@@ -34,7 +34,19 @@ pub fn exec_command(
     sessions: &Arc<SessionStore>,
     args: &Value,
 ) -> Result<Value, WorkspaceError> {
-    gld_runtime::exec::exec_command(&execution(ctx), sessions, args)
+    exec_with_workspace_entry(ctx, sessions, args, true)
+}
+
+pub(super) fn exec_with_workspace_entry(
+    ctx: &ToolContext,
+    sessions: &Arc<SessionStore>,
+    args: &Value,
+    allow_workspace_entry: bool,
+) -> Result<Value, WorkspaceError> {
+    let mut run = execution(ctx);
+    // 节点测试要的是工具链；PATH 找不到 cargo 时，不回落到仓库里的同名文件。
+    run.executables.workspace_local_entries &= allow_workspace_entry;
+    gld_runtime::exec::exec_command(&run, sessions, args)
 }
 
 pub fn exec_health_check(

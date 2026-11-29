@@ -22,8 +22,8 @@ pub const MAX_FRAME_BYTES: usize = 64 * 1024 * 1024;
 
 /// 只编码网络主体；可信本机调用使用独立的 LocalTool 操作。
 pub fn auth_to_wire(auth: &AuthContext) -> Result<WireAuth, String> {
-    if auth.is_node_file_call() {
-        return Err("A node file projection cannot be forwarded again".into());
+    if auth.is_node_project_call() {
+        return Err("A node project projection cannot be forwarded again".into());
     }
     let entry = auth.scope().to_string();
     match auth.id().identity() {

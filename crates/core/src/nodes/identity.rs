@@ -22,9 +22,9 @@ pub fn forwarded_meta(
     permission: Permission,
 ) -> Result<Value, String> {
     let CallerIdentity::McpClient { grant_id, subject } = auth.identity() else {
-        return Err("Native files require a grant-bound MCP client".into());
+        return Err("Native projects require a grant-bound MCP client".into());
     };
-    if auth.is_node_file_call()
+    if auth.is_node_project_call()
         || auth.scope() != crate::hub::HUB_SCOPE
         || !auth.allows_project(handle)
         || !valid_id(target)
@@ -32,7 +32,7 @@ pub fn forwarded_meta(
         return Err("Native project is outside the authorized scope".into());
     }
     if permission.requires_write() && !auth.may_write_project() {
-        return Err("Native patch requires a project write grant".into());
+        return Err("This operation requires a project write grant".into());
     }
     Ok(json!({META_KEY: FileAuthority {
         version: VERSION, grant_id: grant_id.clone(), subject: subject_to_wire(subject),
@@ -47,17 +47,30 @@ pub fn auth_from_meta(
     shares: &[String],
     writable: &[String],
 ) -> Result<AuthContext, String> {
+    auth_from_project_meta(params, verified_hub, shares, writable, &[])
+}
+
+pub(super) fn auth_from_project_meta(
+    params: &Value,
+    verified_hub: &str,
+    shares: &[String],
+    writable: &[String],
+    runnable: &[String],
+) -> Result<AuthContext, String> {
     let meta: FileAuthority = FileAuthority::deserialize(&params["_meta"][META_KEY])
-        .map_err(|_| "Invalid native file authority")?;
+        .map_err(|_| "Invalid native project authority")?;
     if meta.version != VERSION
         || !valid_id(&meta.workspace)
         || params["name"].as_str().and_then(Permission::for_tool) != Some(meta.permission)
         || (meta.permission.requires_write() && !writable.contains(&meta.workspace))
+        || (meta.permission.requires_tests() && !runnable.contains(&meta.workspace))
         || params["arguments"]["workspace"] != meta.workspace
         || params["arguments"].get("_meta").is_some()
         || !shares.contains(&meta.workspace)
     {
-        return Err("Native file authority does not match this operation or shared project".into());
+        return Err(
+            "Native project authority does not match this operation or shared project".into(),
+        );
     }
     // grant 身份不变，只投影本次目标；整份 Hub 范围、服务能力和写权限不进节点。
     AuthContext::verified_node_file(
@@ -201,6 +214,19 @@ mod tests {
                 "patch_check"
             });
             assert!(auth_from_meta(&patch, HUB, &[PROJECT.into()], &[PROJECT.into()]).is_err());
+        }
+        for name in ["exec_command", "read_output", "kill_session"] {
+            let req = json!({"name":name, "arguments":{"workspace":PROJECT}, "_meta":
+                forwarded_meta(&writer, "n_target", PROJECT, Permission::for_tool(name).unwrap()).unwrap()});
+            let shares = [PROJECT.into()];
+            assert!(auth_from_project_meta(&req, HUB, &shares, &shares, &[OTHER.into()]).is_err());
+            assert!(auth_from_project_meta(&req, HUB, &shares, &[], &shares).is_err());
+            assert_eq!(
+                auth_from_project_meta(&req, HUB, &shares, &shares, &shares)
+                    .unwrap()
+                    .id(),
+                a.id()
+            );
         }
         let mut forged = params.clone();
         forged["_meta"][META_KEY]["hub_id"] = json!(OTHER);

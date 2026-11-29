@@ -11,6 +11,9 @@ pub const APPLY_PATCH: &str = "apply_patch";
 /// 独立协商管理 RPC；文件协议 2 不因为对方没有会话回收能力而获得命令权限。
 pub const SESSION_CONTROL: &str = "gld.node.session-control";
 pub const SESSION_CONTROL_VERSION: u32 = 1;
+/// 只有同时支持按 grant 回收的两端才交换含测试会话的目录；文件协议 2 保持兼容。
+pub const PROJECT_TESTS: &str = "gld.node.project-tests";
+pub const PROJECT_TESTS_VERSION: u32 = 1;
 pub const SESSION_GRANTS: &str = "gld/sessionGrants";
 pub const REVOKE_SESSIONS: &str = "gld/revokeGrantSessions";
 
@@ -51,7 +54,7 @@ pub fn valid_project_name(name: &str) -> bool {
 pub struct Project {
     pub id: String,
     pub name: String,
-    pub access: FileAccess,
+    pub access: ProjectAccess,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -71,6 +74,9 @@ pub enum Permission {
     ReadFile,
     PatchCheck,
     ApplyPatch,
+    ExecCommand,
+    ReadOutput,
+    KillSession,
 }
 
 impl Permission {
@@ -79,35 +85,70 @@ impl Permission {
             READ_FILE => Some(Self::ReadFile),
             PATCH_CHECK => Some(Self::PatchCheck),
             APPLY_PATCH => Some(Self::ApplyPatch),
+            "exec_command" => Some(Self::ExecCommand),
+            "read_output" => Some(Self::ReadOutput),
+            "kill_session" => Some(Self::KillSession),
             _ => None,
         }
     }
     pub fn requires_write(self) -> bool {
         self != Self::ReadFile
     }
+    pub fn requires_tests(self) -> bool {
+        matches!(
+            self,
+            Self::ExecCommand | Self::ReadOutput | Self::KillSession
+        )
+    }
 }
 
-/// core 工具档有 apply_patch 而没有 patch_check，不能只用一个 writable 位代表整张工具表。顺序按工具集合包含关系排列，取较小值即为交集。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+/// 补丁预检与测试权限独立；两个目录取交集不能简单按档位排序。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-pub enum FileAccess {
+pub enum ProjectAccess {
     ReadOnly,
     ApplyOnly,
     FileWrite,
+    ApplyOnlyTests,
+    FileWriteTests,
 }
 
-impl FileAccess {
+impl ProjectAccess {
+    pub fn permits_tests(self) -> bool {
+        matches!(self, Self::ApplyOnlyTests | Self::FileWriteTests)
+    }
+    pub fn with_tests(self, enabled: bool) -> Self {
+        match self {
+            Self::ReadOnly => Self::ReadOnly,
+            Self::ApplyOnly | Self::ApplyOnlyTests if enabled => Self::ApplyOnlyTests,
+            Self::ApplyOnly | Self::ApplyOnlyTests => Self::ApplyOnly,
+            _ if enabled => Self::FileWriteTests,
+            _ => Self::FileWrite,
+        }
+    }
+    pub fn intersection(self, other: Self) -> Self {
+        let files = match (self.with_tests(false), other.with_tests(false)) {
+            (Self::ReadOnly, _) | (_, Self::ReadOnly) => Self::ReadOnly,
+            (Self::ApplyOnly, _) | (_, Self::ApplyOnly) => Self::ApplyOnly,
+            _ => Self::FileWrite,
+        };
+        files.with_tests(self.permits_tests() && other.permits_tests())
+    }
     pub fn profile(self) -> &'static str {
         match self {
             Self::ReadOnly => "read-only",
             Self::ApplyOnly => "apply-only",
             Self::FileWrite => "file-write",
+            Self::ApplyOnlyTests => "apply-only-tests",
+            Self::FileWriteTests => "file-write-tests",
         }
     }
     pub fn from_catalog_profile(profile: &str) -> Self {
         match profile {
             "file-write" => Self::FileWrite,
             "apply-only" => Self::ApplyOnly,
+            "apply-only-tests" => Self::ApplyOnlyTests,
+            "file-write-tests" => Self::FileWriteTests,
             _ => Self::ReadOnly,
         }
     }
@@ -116,6 +157,21 @@ impl FileAccess {
             Self::ReadOnly => &[READ_FILE],
             Self::ApplyOnly => &[READ_FILE, APPLY_PATCH],
             Self::FileWrite => &[READ_FILE, PATCH_CHECK, APPLY_PATCH],
+            Self::ApplyOnlyTests => &[
+                READ_FILE,
+                APPLY_PATCH,
+                "exec_command",
+                "read_output",
+                "kill_session",
+            ],
+            Self::FileWriteTests => &[
+                READ_FILE,
+                PATCH_CHECK,
+                APPLY_PATCH,
+                "exec_command",
+                "read_output",
+                "kill_session",
+            ],
         }
     }
 }
@@ -123,6 +179,30 @@ impl FileAccess {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn project_profiles_intersect_exactly_the_advertised_tools() {
+        use ProjectAccess::*;
+        let profiles = [
+            ReadOnly,
+            ApplyOnly,
+            FileWrite,
+            ApplyOnlyTests,
+            FileWriteTests,
+        ];
+        for left in profiles {
+            assert_eq!(ProjectAccess::from_catalog_profile(left.profile()), left);
+            for right in profiles {
+                let expected: Vec<_> = left
+                    .tools()
+                    .iter()
+                    .copied()
+                    .filter(|t| right.tools().contains(t))
+                    .collect();
+                assert_eq!(left.intersection(right).tools(), expected);
+            }
+        }
+    }
+
     #[test]
     fn catalog_names_are_bounded_in_bytes() {
         assert!(valid_project_name(&"x".repeat(256)));
