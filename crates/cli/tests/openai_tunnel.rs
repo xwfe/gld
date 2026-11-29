@@ -22,7 +22,7 @@ fn fake_tunnel_client(seen: &std::path::Path, probe_mcp: bool) -> String {
     format!(
         r#"#!/usr/bin/env python3
 print("fixture: interpreter started", flush=True)
-import json, os, sys, http.server, urllib.request, urllib.error
+import json, os, sys, http.server, socketserver, urllib.request, urllib.error
 args = sys.argv[1:]
 def flag(name):
     return [args[i + 1] for i, a in enumerate(args) if a == name and i + 1 < len(args)]
@@ -67,9 +67,12 @@ class Health(http.server.BaseHTTPRequestHandler):
         self.wfile.write(reply)
     def log_message(self, *_):
         pass
-server = http.server.HTTPServer((host, int(port)), Health)
-print("fixture: serving readiness", flush=True)
-server.serve_forever()
+# HTTPServer.server_bind 查 FQDN。这个纯回环夹具不需要主机名，也不应等 DNS 才能就绪。
+class LoopbackServer(socketserver.TCPServer):
+    allow_reuse_address = True
+with LoopbackServer((host, int(port)), Health) as server:
+    print("fixture: serving readiness", flush=True)
+    server.serve_forever()
 "#,
         seen = seen.display().to_string(),
         probe_mcp = if probe_mcp { "True" } else { "False" },
