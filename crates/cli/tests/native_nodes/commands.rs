@@ -2,8 +2,7 @@
 
 use super::*;
 
-/// 无第三方依赖；标记来自实际运行的测试子进程，而不是 Hub 的停止计数。
-pub(super) fn prepare_cargo_test(machine: &Env) {
+pub(super) fn prepare_cargo_project(machine: &Env, lib: &str) {
     machine.write(
         "api/Cargo.toml",
         "[package]\nname='node-test-fixture'\nversion='0.1.0'\nedition='2021'\n[workspace]\n",
@@ -12,8 +11,13 @@ pub(super) fn prepare_cargo_test(machine: &Env) {
         "api/Cargo.lock",
         "version = 3\n[[package]]\nname='node-test-fixture'\nversion='0.1.0'\n",
     );
-    machine.write(
-        "api/src/lib.rs",
+    machine.write("api/src/lib.rs", lib);
+}
+
+/// 标记来自实际运行的测试子进程，而不是 Hub 的停止计数。
+pub(super) fn prepare_cargo_test(machine: &Env) {
+    prepare_cargo_project(
+        machine,
         r#"#[test] fn waits_for_stop() {
         std::fs::write("test-process", std::process::id().to_string()).unwrap();
         std::thread::sleep(std::time::Duration::from_secs(90));
