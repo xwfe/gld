@@ -8,6 +8,30 @@ pub const VERSION_HEADER: &str = "x-gld-node-protocol";
 pub const CAPABILITY: &str = "gld.node";
 pub const PATCH_CHECK: &str = "patch_check";
 pub const APPLY_PATCH: &str = "apply_patch";
+/// 独立协商管理 RPC；文件协议 2 不因为对方没有会话回收能力而获得命令权限。
+pub const SESSION_CONTROL: &str = "gld.node.session-control";
+pub const SESSION_CONTROL_VERSION: u32 = 1;
+pub const SESSION_GRANTS: &str = "gld/sessionGrants";
+pub const REVOKE_SESSIONS: &str = "gld/revokeGrantSessions";
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionRevocation {
+    pub grant_id: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionInventory {
+    pub grants: std::collections::BTreeSet<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StoppedSessions {
+    pub stopped: usize,
+}
+
 pub const READ_FILE: &str = "read_file";
 
 #[derive(Serialize, Deserialize)]

@@ -478,3 +478,201 @@ async fn eof_during_http_upgrade_is_a_transient_connection_failure() {
     ));
     assert_eq!(Failure::websocket(error).retry, reconnect::Retry::Transient);
 }
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn signed_session_control_cleans_one_issuers_grant_without_opening_exec() {
+    use super::super::hub_key::{generate_private_key, HubKey, MessageSigner};
+    use crate::auth::{
+        AuthContext, CredentialKind, Grant, GrantPermissions, GrantStatus, McpSubject, ProjectScope,
+    };
+    use gld_protocol::node::{
+        CAPABILITY, REVOKE_SESSIONS, SESSION_CONTROL, SESSION_CONTROL_VERSION, SESSION_GRANTS,
+        VERSION,
+    };
+    let root = tempfile::tempdir().unwrap();
+    let harness = tempfile::tempdir().unwrap();
+    let hub_id = "a".repeat(32);
+    let other_hub = "f".repeat(32);
+    let owner = |issuer: &str, id: &str, client: &str| {
+        AuthContext::verified_mcp(
+            super::super::identity::issuer_scope(issuer).unwrap(),
+            Grant {
+                id: id.into(),
+                name: id.into(),
+                scope: ProjectScope::AllProjects,
+                permissions: GrantPermissions {
+                    write: true,
+                    ..Default::default()
+                },
+                status: GrantStatus::Active,
+            },
+            CredentialKind::OAuth,
+            McpSubject::OAuth {
+                client_id: client.into(),
+            },
+        )
+        .unwrap()
+    };
+    let callers = [
+        owner(&hub_id, "session-control-a", "one"),
+        owner(&hub_id, "session-control-a", "two"),
+        owner(&hub_id, "session-control-b", "one"),
+        owner(&other_hub, "session-control-a", "one"),
+        AuthContext::local_operator(),
+    ];
+    let (ctx, callers) = tokio::task::spawn_blocking({
+        let path = root.path().to_owned();
+        let state = harness.path().to_owned();
+        move || {
+            let mut ctx = crate::tools::ToolContext::for_test(path, state).unwrap();
+            ctx.policy.allowed_commands.insert("sleep".into());
+            for auth in &callers {
+                let run = crate::tools::call_tool_as(
+                    &ctx,
+                    auth,
+                    "exec_command",
+                    &json!({"argv":["sleep","45"],"yield_time_ms":0,"timeout_ms":45000}),
+                );
+                assert_eq!(run["ok"], true, "{run}");
+            }
+            (ctx, callers)
+        }
+    })
+    .await
+    .unwrap();
+    for negotiate in [false, true] {
+        let key = Arc::new(HubKey::from_stored(&generate_private_key().unwrap()).unwrap());
+        let project = "d".repeat(32);
+        let config = NodeConfig {
+            hub_url: "https://example.invalid/hub".into(),
+            hub_id: hub_id.clone(),
+            hub_public_key: key.public_key(),
+            machine_id: "b".repeat(32),
+            credential: "c".repeat(64),
+            workspaces: vec![project.clone()],
+            writable_workspaces: vec![],
+            runnable_workspaces: vec![],
+            ca_certificate: None,
+        };
+        let binding = Binding::new(&hub_id, &config.machine_id, &new_nonce().unwrap()).unwrap();
+        let verifier = MessageVerifier::new(&config.hub_public_key, binding.clone());
+        let mut signer = MessageSigner::new(key, binding);
+        let hub = Arc::new(Hub::for_node_tests(&hub_id, vec![project]));
+        let (node, mut relay) = sockets().await;
+        let serving = tokio::spawn(async move {
+            serve_until(
+                node,
+                hub,
+                &config,
+                verifier,
+                &mut std::future::pending(),
+                &mut Stability::new(),
+            )
+            .await
+        });
+        async fn rpc(
+            relay: &mut WebSocketStream<DuplexStream>,
+            signer: &mut MessageSigner,
+            method: &str,
+            params: Value,
+        ) -> Value {
+            let body = json!({"jsonrpc":"2.0","id":1,"method":method,"params":params});
+            relay
+                .send(Message::Text(
+                    signer
+                        .sign(&body.to_string(), MAX_MESSAGE_BYTES)
+                        .unwrap()
+                        .into(),
+                ))
+                .await
+                .unwrap();
+            next_json(relay).await
+        }
+        let mut capabilities = json!({"experimental":{CAPABILITY:VERSION}});
+        if negotiate {
+            capabilities["experimental"][SESSION_CONTROL] = json!(SESSION_CONTROL_VERSION);
+        }
+        let init = rpc(
+            &mut relay,
+            &mut signer,
+            "initialize",
+            json!({"protocolVersion":PROTOCOL_VERSION,"capabilities":capabilities}),
+        )
+        .await;
+        if !negotiate {
+            assert!(init["result"]["capabilities"]["experimental"]
+                .get(SESSION_CONTROL)
+                .is_none());
+            let refused = rpc(
+                &mut relay,
+                &mut signer,
+                REVOKE_SESSIONS,
+                json!({"grant_id":"session-control-a"}),
+            )
+            .await;
+            assert_eq!(refused["error"]["code"], -32601);
+            relay.close(None).await.unwrap();
+            let _ = serving.await.unwrap();
+            continue;
+        }
+        let tool = rpc(
+            &mut relay,
+            &mut signer,
+            "tools/call",
+            json!({"name":REVOKE_SESSIONS,"arguments":{"grant_id":"session-control-a"}}),
+        )
+        .await;
+        assert_eq!(tool["error"]["code"], -32602);
+        assert_eq!(
+            init["result"]["capabilities"]["experimental"][SESSION_CONTROL],
+            SESSION_CONTROL_VERSION
+        );
+        let inventory = rpc(&mut relay, &mut signer, SESSION_GRANTS, json!({})).await;
+        assert_eq!(
+            inventory["result"]["grants"],
+            json!(["session-control-a", "session-control-b"])
+        );
+        let wrong = rpc(
+            &mut relay,
+            &mut signer,
+            REVOKE_SESSIONS,
+            json!({"grant_id":"session-control-a","hub_id":other_hub}),
+        )
+        .await;
+        assert_eq!(wrong["error"]["code"], -32602);
+        for expected in [2, 0] {
+            let revoked = rpc(
+                &mut relay,
+                &mut signer,
+                REVOKE_SESSIONS,
+                json!({"grant_id":"session-control-a"}),
+            )
+            .await;
+            assert_eq!(revoked["result"]["stopped"], expected);
+        }
+        let inventory = rpc(&mut relay, &mut signer, SESSION_GRANTS, json!({})).await;
+        assert_eq!(inventory["result"]["grants"], json!(["session-control-b"]));
+        relay.close(None).await.unwrap();
+        let _ = serving.await.unwrap();
+    }
+    tokio::task::spawn_blocking(move || {
+        for (i, auth) in callers.iter().enumerate() {
+            assert_eq!(
+                ctx.runtime.sessions_for(auth.id()).running().len(),
+                usize::from(i >= 2)
+            );
+        }
+        assert_eq!(
+            crate::tools::workspace_runtime::interrupt_scope_sessions(
+                &super::super::identity::issuer_scope(&hub_id).unwrap()
+            ),
+            1
+        );
+        assert_eq!(ctx.runtime.sessions_for(callers[3].id()).running().len(), 1);
+        assert_eq!(ctx.runtime.sessions_for(callers[4].id()).running().len(), 1);
+        ctx.runtime.terminate_all_sessions();
+    })
+    .await
+    .unwrap();
+}

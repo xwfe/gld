@@ -488,6 +488,37 @@ where
         .map_err(Failure::websocket)
 }
 
+fn session_control_reply(body: &Value, scope: &str) -> Value {
+    use crate::tools::workspace_runtime::{
+        running_grants_in_scope, terminate_scoped_grant_sessions,
+    };
+    use gld_protocol::node::{SessionRevocation, REVOKE_SESSIONS, SESSION_GRANTS};
+    use serde::Deserialize;
+    if body["id"].is_null() {
+        return rpc_error(body, -32600, "Session control requires a request ID");
+    }
+    let result = match body["method"].as_str() {
+        Some(SESSION_GRANTS) if body["params"] == json!({}) => {
+            json!(gld_protocol::node::SessionInventory {
+                grants: running_grants_in_scope(scope)
+            })
+        }
+        Some(REVOKE_SESSIONS) => {
+            let Ok(request) = SessionRevocation::deserialize(&body["params"]) else {
+                return rpc_error(body, -32602, "Expected only grant_id");
+            };
+            if request.grant_id.trim().is_empty() {
+                return rpc_error(body, -32602, "Missing grant ID");
+            }
+            json!(gld_protocol::node::StoppedSessions {
+                stopped: terminate_scoped_grant_sessions(scope, &request.grant_id)
+            })
+        }
+        _ => return rpc_error(body, -32602, "Invalid session control request"),
+    };
+    json!({"jsonrpc":"2.0","id":body["id"],"result":result})
+}
+
 fn rpc_error(body: &Value, code: i64, message: &str) -> Value {
     json!({ "jsonrpc": "2.0", "id": body.get("id").cloned().unwrap_or(Value::Null),
         "error": { "code": code, "message": message } })
@@ -578,7 +609,15 @@ where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     F: Future<Output = ()> + Unpin,
 {
+    if hub.session_scope()
+        != super::identity::issuer_scope(&config.hub_id).map_err(Failure::permanent)?
+    {
+        return Err(Failure::permanent(
+            "Node runtime does not belong to the paired Hub",
+        ));
+    }
     let mut initialized = false;
+    let mut session_control = false;
     loop {
         let message = tokio::select! {
             biased;
@@ -635,7 +674,9 @@ where
         }
         let method = body.get("method").and_then(Value::as_str).unwrap_or("");
         if method == "initialize" {
-            use gld_protocol::node::{CAPABILITY, VERSION};
+            use gld_protocol::node::{
+                CAPABILITY, SESSION_CONTROL, SESSION_CONTROL_VERSION, VERSION,
+            };
             if initialized
                 || body["params"]["protocolVersion"] != PROTOCOL_VERSION
                 || body["params"]["capabilities"]["experimental"][CAPABILITY] != VERSION
@@ -649,9 +690,15 @@ where
                 .await
                 .map_err(|_| Failure::permanent("Node inventory worker failed"))?
                 .map_err(Failure::permanent)?;
+            session_control = body["params"]["capabilities"]["experimental"][SESSION_CONTROL]
+                == SESSION_CONTROL_VERSION;
+            let mut capabilities = json!({"experimental":{CAPABILITY:catalog}});
+            if session_control {
+                capabilities["experimental"][SESSION_CONTROL] = json!(SESSION_CONTROL_VERSION);
+            }
             send_response(&mut socket, json!({"jsonrpc":"2.0","id":body["id"],"result":{
                 "protocolVersion": PROTOCOL_VERSION, "serverInfo":{"name":"gld-node","version":crate::VERSION},
-                "capabilities":{"experimental":{CAPABILITY:catalog}}
+                "capabilities":capabilities
             }})).await?;
             initialized = true;
             continue;
@@ -667,6 +714,21 @@ where
             ));
         }
         if method == "notifications/initialized" {
+            continue;
+        }
+        if session_control
+            && matches!(
+                method,
+                gld_protocol::node::SESSION_GRANTS | gld_protocol::node::REVOKE_SESSIONS
+            )
+        {
+            let scope = hub.session_scope().to_owned();
+            let response =
+                tokio::task::spawn_blocking(move || session_control_reply(&body, &scope));
+            match wait_response(&mut socket, response, shutdown, stability).await? {
+                CallOutcome::Response(reply) => send_result(&mut socket, reply, false).await?,
+                CallOutcome::End(end) => return Ok(end),
+            }
             continue;
         }
         if method != "tools/call" {

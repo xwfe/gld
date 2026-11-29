@@ -12,10 +12,11 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 use tokio::runtime::Handle;
 
+use crate::nodes::registry::Nodes;
 use gld_core::auth::AuthContext;
 use gld_core::generation::wire::{auth_to_wire, Op, WireNative};
 use gld_core::generation::{current_build_identity, CallError, McpReply};
-use gld_core::hub::{known_owner_keys, node_bridge_failure, NodeBridge};
+use gld_core::hub::{known_owner_keys, node_bridge_failure};
 use gld_core::nodes::NativeMember;
 use gld_core::settings::HubConfig;
 use gld_protocol::generation::{ExecutionRoute, GENERATION_PROTOCOL, STATE_FORMAT};
@@ -91,7 +92,7 @@ pub struct Router {
     handle: Handle,
     me: Weak<Router>,
     on_generations_changed: Box<dyn Fn(&Router) + Send + Sync>,
-    nodes: Mutex<Option<Arc<dyn NodeBridge>>>,
+    nodes: Mutex<Option<Arc<Nodes>>>,
     started: Instant,
 }
 
@@ -381,7 +382,12 @@ impl Router {
 
     /// 排空中的旧代也可能持有该 grant 的命令、Agent 或 CCNM 写会话。
     pub fn revoke_grant(&self, grant_id: &str) -> (usize, usize) {
-        let mut totals = (0, 0);
+        let native = self.nodes().map(|nodes| {
+            let id = grant_id.to_owned();
+            self.handle
+                .spawn(async move { nodes.revoke_grant(&id).await })
+        });
+        let mut totals = (0usize, 0usize);
         for link in self.routable() {
             let op = Op::RevokeGrant {
                 grant_id: grant_id.to_string(),
@@ -392,6 +398,12 @@ impl Router {
                     totals.1 += reply["stopped_agent_tasks"].as_u64().unwrap_or(0) as usize;
                 }
                 Err(error) => eprintln!("g{} 未确认该 grant 的资源回收：{error}", link.id),
+            }
+        }
+        if let Some(native) = native {
+            match self.handle.block_on(native) {
+                Ok(count) => totals.0 = totals.0.saturating_add(count),
+                Err(_) => eprintln!("原生节点会话回收未完成"),
             }
         }
         totals
@@ -468,14 +480,14 @@ impl Router {
 
     // ---- Hub 生命周期 ----
 
-    fn set_nodes(&self, nodes: Option<Arc<dyn NodeBridge>>) {
+    fn set_nodes(&self, nodes: Option<Arc<Nodes>>) {
         *self
             .nodes
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = nodes;
     }
 
-    fn nodes(&self) -> Option<Arc<dyn NodeBridge>> {
+    fn nodes(&self) -> Option<Arc<Nodes>> {
         self.nodes
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -1219,7 +1231,7 @@ impl Router {
 }
 
 impl Router {
-    pub(crate) fn hub_started(&self, config: &HubConfig, nodes: Arc<dyn NodeBridge>) {
+    pub(crate) fn hub_started(&self, config: &HubConfig, nodes: Arc<Nodes>) {
         self.set_nodes(Some(nodes));
         self.hub_configure(config);
     }

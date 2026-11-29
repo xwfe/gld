@@ -246,9 +246,27 @@ fn scoped_native_files_survive_generation_switch_and_hub_restart() {
     hub.ok(&["hub", "start"]);
     wait_read();
     assert_eq!(std::fs::read(&direct_path).unwrap(), saved);
+    // 节点在线时走真实 grant rm 回调。文件调用不创建命令会话，不能虚报停止数。
+    let removed = hub.json(&["--json", "grant", "rm", "node-reader"]);
+    assert_eq!(removed["stoppedCommands"], 0, "{removed}");
+    let refused = post_json(
+        service.port,
+        "/mcp",
+        &json!({"jsonrpc":"2.0","id":10,"method":"tools/list"}).to_string(),
+        Some(&reader),
+    );
+    assert_eq!(refused.status, 401);
+    let surviving_read = || {
+        call(
+            &writer,
+            "read_file",
+            json!({"workspace":selected,"path":"README.md"}),
+        )
+    };
+    assert!(surviving_read().to_string().contains("staying/api"));
     node.stop();
     wait_until("offline node not reported", || {
-        read()["structuredContent"]["error"]["code"] == "MACHINE_OFFLINE"
+        surviving_read()["structuredContent"]["error"]["code"] == "MACHINE_OFFLINE"
     });
     assert_no_daemon(&machine);
 }

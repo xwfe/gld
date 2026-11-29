@@ -333,7 +333,8 @@ impl<T: Transport> Peer<T> {
     }
 
     /// 发一条请求并等回复。
-    fn request(
+    /// 发送调用侧已协商的 JSON-RPC 方法；不重放，也不代替调用侧授权。
+    pub fn request(
         &mut self,
         method: &str,
         params: Value,

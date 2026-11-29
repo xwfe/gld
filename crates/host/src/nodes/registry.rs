@@ -30,6 +30,7 @@ struct Entry {
     authenticated: AuthenticatedMachine,
     connection: Option<Arc<Connection>>,
     file_projects: Option<Vec<Project>>,
+    session_control: bool,
     retired: bool,
 }
 
@@ -79,6 +80,7 @@ impl Nodes {
                 authenticated,
                 connection: None,
                 file_projects: None,
+                session_control: false,
                 retired: false,
             },
         );
@@ -266,6 +268,42 @@ impl Nodes {
         }
     }
 
+    /// 先询问该发行方仍有进程的 grant，只向命中的在线节点发送撤销 ID。
+    pub(crate) async fn revoke_grant(&self, grant_id: &str) -> usize {
+        let peers: Vec<_> = self
+            .entries
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .values()
+            .filter(|entry| !entry.retired && entry.session_control)
+            .filter_map(|entry| Some((entry.connection.clone()?, entry.authenticated.clone())))
+            .collect();
+        let mut jobs = tokio::task::JoinSet::new();
+        for (connection, machine) in peers {
+            let grant_id = grant_id.to_owned();
+            jobs.spawn_blocking(move || {
+                connection.with_peer(|peer| {
+                    revoke_reported_grant(&grant_id, |method, params, timeout| {
+                        if !config::is_current(&machine).unwrap_or(false) {
+                            return Err(PeerError::Handshake(
+                                "Node credential no longer current".into(),
+                            ));
+                        }
+                        peer.request(method, params, timeout)
+                    })
+                })
+            });
+        }
+        let mut stopped: usize = 0;
+        while let Some(done) = jobs.join_next().await {
+            match done {
+                Ok(Ok(count)) => stopped = stopped.saturating_add(count),
+                _ => eprintln!("原生节点会话回收未得到确认；不计入停止数"),
+            }
+        }
+        stopped
+    }
+
     /// 持久凭据变更后收回失效连接。锁内读当前代次，避免较早的清理误关新连接。
     pub fn close_stale(&self, machine_id: &str) -> Result<(), String> {
         let connection = {
@@ -392,7 +430,7 @@ impl Nodes {
             .with_peer(|peer| {
                 peer.initialize_with_capabilities(
                     "gld-hub",
-                    json!({"experimental":{CAPABILITY:VERSION}}),
+                    json!({"experimental":{CAPABILITY:VERSION,gld_protocol::node::SESSION_CONTROL:gld_protocol::node::SESSION_CONTROL_VERSION}}),
                     HANDSHAKE,
                 )
             })
@@ -420,6 +458,9 @@ impl Nodes {
             .get_mut(machine_id)
             .filter(|e| !e.retired && e.generation == generation)
             .ok_or("NODE_CONNECTION_REPLACED")?;
+        entry.session_control = result["capabilities"]["experimental"]
+            [gld_protocol::node::SESSION_CONTROL]
+            == gld_protocol::node::SESSION_CONTROL_VERSION;
         entry.file_projects = Some(catalog);
         Ok(())
     }
@@ -437,6 +478,36 @@ impl Drop for Reservation {
             }
         }
     }
+}
+
+fn revoke_reported_grant(
+    grant_id: &str,
+    mut request: impl FnMut(&str, Value, Duration) -> Result<Value, PeerError>,
+) -> Result<usize, PeerError> {
+    use gld_protocol::node::{
+        SessionInventory, SessionRevocation, StoppedSessions, REVOKE_SESSIONS, SESSION_GRANTS,
+    };
+    let reply = request(SESSION_GRANTS, json!({}), HANDSHAKE)?;
+    let reported = SessionInventory::deserialize(&reply).map_err(|_| PeerError::Malformed {
+        method: SESSION_GRANTS.into(),
+        detail: "invalid grant inventory".into(),
+    })?;
+    if !reported.grants.contains(grant_id) {
+        return Ok(0);
+    }
+    let reply = request(
+        REVOKE_SESSIONS,
+        json!(SessionRevocation {
+            grant_id: grant_id.into()
+        }),
+        Duration::from_secs(30),
+    )?;
+    StoppedSessions::deserialize(&reply)
+        .map(|result| result.stopped)
+        .map_err(|_| PeerError::Malformed {
+            method: REVOKE_SESSIONS.into(),
+            detail: "invalid stopped count".into(),
+        })
 }
 
 fn parse_file_catalog(result: &Value) -> Result<Vec<Project>, String> {
@@ -518,6 +589,34 @@ mod tests {
         ProjectScope,
     };
     use serde_json::json;
+
+    #[test]
+    fn native_revocation_only_names_a_grant_reported_by_this_node() {
+        use gld_protocol::node::{REVOKE_SESSIONS, SESSION_GRANTS};
+        for (inventory, expected) in [
+            (json!({"grants":["grant-extra"]}), Some(0)),
+            (json!({"grants":["grant"]}), Some(2)),
+            (json!({"grants":null}), None),
+        ] {
+            let mut calls = vec![];
+            let count = revoke_reported_grant("grant", |name, params, _| {
+                calls.push(name.to_string());
+                match name {
+                    SESSION_GRANTS => {
+                        assert_eq!(params, json!({}));
+                        Ok(inventory.clone())
+                    }
+                    REVOKE_SESSIONS => {
+                        assert_eq!(params, json!({"grant_id":"grant"}));
+                        Ok(json!({"stopped":2}))
+                    }
+                    _ => unreachable!(),
+                }
+            });
+            assert_eq!(count.ok(), expected);
+            assert_eq!(calls.len(), if expected == Some(2) { 2 } else { 1 });
+        }
+    }
 
     #[test]
     fn an_old_or_ambiguous_catalog_cannot_grant_file_write_access() {
