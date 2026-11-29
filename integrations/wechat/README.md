@@ -30,8 +30,19 @@ Agent 名单和任务查询也要求 GLD 授权提供 `agent_manage`；只读 to
 
 - **专用 API token 是接入前置。**使用匹配协议 20 的源码 CLI / daemon，通过 `gld grant add <名称> [项目...] [--write]` 创建；旧运行服务需先按既有升级与 D18 切换安排处理。[完整步骤](../../docs/connect-wechat.md)区分查询权限和桥接执行开关。
 - `login` 展示官方登录链接，按[接入步骤](../../docs/connect-wechat.md)在本人手机确认；登录材料只保存在本机。
-- 当前范围、异常恢复和真实账号验收步骤均在[使用文档](../../docs/connect-wechat.md)；自动化测试使用隔离数据与模拟 HTTP，不代表手机端已收到消息。
+- 当前范围、异常恢复和真实账号验收步骤均在[使用文档](../../docs/connect-wechat.md)；自动化测试的微信侧使用模拟响应，不代表手机端已收到消息。
+
+## 验证 / Verification
+
+默认套件使用隔离状态和模拟服务，不连接真实微信或在用 GLD：
 
 ```bash
 npm test --prefix integrations/wechat
+```
+
+另有真实 GLD 集成测试，显式使用当前源码构建的二进制。测试自行创建临时 GLD_HOME、项目和独立回环端口，通过正常 CLI 签发、轮换和撤销测试 token；微信侧仍为模拟服务，不调用真实 Agent：
+
+```bash
+cargo build --locked
+GLD_TEST_BIN="$PWD/target/debug/gld" npm run test:gld --prefix integrations/wechat
 ```
