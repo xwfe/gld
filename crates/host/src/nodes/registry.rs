@@ -286,7 +286,7 @@ impl Nodes {
         for (connection, machine) in peers {
             let grant_id = grant_id.to_owned();
             jobs.spawn_blocking(move || {
-                connection.with_peer(|peer| {
+                connection.with_revoke_peer(|peer| {
                     revoke_reported_grant(&grant_id, |method, params, timeout| {
                         if !config::is_current(&machine).unwrap_or(false) {
                             return Err(PeerError::Handshake(
@@ -299,10 +299,18 @@ impl Nodes {
             });
         }
         let mut stopped: usize = 0;
-        while let Some(done) = jobs.join_next().await {
-            match done {
-                Ok(Ok(count)) => stopped = stopped.saturating_add(count),
-                _ => eprintln!("原生节点会话回收未得到确认；不计入停止数"),
+        // 慢节点不拖过本机 CLI 的请求期限；后台仍按顺序执行，未及时确认的不虚报。
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            match tokio::time::timeout_at(deadline, jobs.join_next()).await {
+                Ok(Some(Ok(Ok(count)))) => stopped = stopped.saturating_add(count),
+                Ok(Some(_)) => eprintln!("原生节点会话回收未得到确认；不计入停止数"),
+                Ok(None) => break,
+                Err(_) => {
+                    jobs.detach_all();
+                    eprintln!("原生节点会话回收仍在后台等待；不计入本次停止数");
+                    break;
+                }
             }
         }
         stopped
