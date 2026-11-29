@@ -34,7 +34,7 @@ enum Authority {
 pub struct AuthContext {
     caller_id: CallerId,
     authority: Authority,
-    node_file_only: bool,
+    node_project_only: bool,
 }
 
 impl AuthContext {
@@ -42,7 +42,7 @@ impl AuthContext {
     pub fn local_operator() -> Self {
         Self {
             caller_id: CallerId::local_operator(),
-            node_file_only: false,
+            node_project_only: false,
             authority: Authority::Operator,
         }
     }
@@ -85,7 +85,7 @@ impl AuthContext {
             },
         )?;
         Ok(Self {
-            node_file_only: false,
+            node_project_only: false,
             caller_id,
             authority: Authority::Mcp {
                 grant,
@@ -94,7 +94,7 @@ impl AuthContext {
         })
     }
 
-    /// Only the paired node verifier may construct a single-project file projection.
+    /// Only the paired node verifier may project an operation onto a single project.
     pub fn verified_node_file(
         entry: String,
         grant_id: String,
@@ -114,12 +114,17 @@ impl AuthContext {
             },
         };
         let mut auth = Self::verified_mcp(entry, grant, kind, subject)?;
-        auth.node_file_only = true;
+        auth.node_project_only = true;
         Ok(auth)
     }
 
+    pub fn is_node_project_call(&self) -> bool {
+        self.node_project_only
+    }
+
+    /// Legacy name for the non-forwardable node projection.
     pub fn is_node_file_call(&self) -> bool {
-        self.node_file_only
+        self.is_node_project_call()
     }
 
     /// Actions authorization is explicit and confined to its configured workspace.
@@ -141,7 +146,7 @@ impl AuthContext {
             },
         )?;
         Ok(Self {
-            node_file_only: false,
+            node_project_only: false,
             caller_id,
             authority: Authority::Actions {
                 workspace_id,
@@ -260,7 +265,7 @@ impl AuthContext {
                 grant,
                 credential_kind,
             } => {
-                !self.node_file_only
+                !self.node_project_only
                     && grant.permissions.write
                     && *credential_kind != CredentialKind::Url
             }

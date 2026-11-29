@@ -194,6 +194,9 @@ struct NodeProcess(Option<Child>);
 impl NodeProcess {
     fn start(env: &Env, config: &Path) -> Self {
         let child = command(env)
+            // 嵌套的 Cargo 测试不得占用外层构建的 target 或用户包缓存。
+            .env("CARGO_HOME", env.home.path().join("cargo-home"))
+            .env("CARGO_TARGET_DIR", env.home.path().join("cargo-target"))
             .args(["node", "run", "--config"])
             .arg(config)
             .spawn()

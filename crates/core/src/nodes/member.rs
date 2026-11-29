@@ -12,17 +12,17 @@ pub struct NativeMember {
     pub tool_profile: String,
 }
 
-use gld_protocol::node::FileAccess;
+use gld_protocol::node::ProjectAccess;
 
 impl NativeMember {
-    pub fn file_access(&self) -> FileAccess {
-        FileAccess::from_catalog_profile(&self.tool_profile)
+    pub fn project_access(&self) -> ProjectAccess {
+        ProjectAccess::from_catalog_profile(&self.tool_profile)
     }
-    pub fn limit_files(&mut self, ceiling: FileAccess) {
-        self.tool_profile = self.file_access().min(ceiling).profile().into();
+    pub fn limit_access(&mut self, ceiling: ProjectAccess) {
+        self.tool_profile = self.project_access().intersection(ceiling).profile().into();
     }
     pub fn read_only(&self) -> bool {
-        self.file_access() == FileAccess::ReadOnly
+        self.project_access() == ProjectAccess::ReadOnly
     }
 
     pub fn listed(&self) -> Value {
@@ -31,8 +31,8 @@ impl NativeMember {
             "machine_id": self.machine_id, "online": self.online, "revoked": self.revoked,
             "tool_profile": self.tool_profile,
             "read_only": self.read_only(),
-            "commands": false,
-            "tools": self.file_access().tools(),
+            "commands": self.project_access().permits_tests(),
+            "tools": self.project_access().tools(),
         })
     }
 }

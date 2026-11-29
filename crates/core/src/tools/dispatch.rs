@@ -729,9 +729,12 @@ fn dispatch_tool(
         "apply_patch" => patch::apply_patch(ctx, caller, &effective_args),
         // 这四个认 `session_id`，所以都得先问"你是谁"：会话表按目录 + 主体
         // 分，别人的 id 在这张表里查无此人。
-        "exec_command" => {
-            exec::exec_command(ctx, &ctx.runtime.sessions_for(caller.id()), &effective_args)
-        }
+        "exec_command" => exec::exec_with_workspace_entry(
+            ctx,
+            &ctx.runtime.sessions_for(caller.id()),
+            &effective_args,
+            !caller.is_node_project_call(),
+        ),
         "read_output" => {
             session::read_output(&ctx.runtime.sessions_for(caller.id()), &effective_args)
         }

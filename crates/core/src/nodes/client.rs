@@ -20,7 +20,7 @@ use super::config::NodeConfig;
 use super::hub_key::{
     new_nonce, verify_handshake, Binding, MessageVerifier, NONCE_HEADER, PROOF_HEADER,
 };
-use super::identity::auth_from_meta;
+use super::identity::auth_from_project_meta;
 use super::proxy::{self, Proxy, ProxyError};
 use super::transport::{socket_config, MAX_MESSAGE_BYTES, MESSAGE_WRITE_TIMEOUT};
 
@@ -618,6 +618,7 @@ where
     }
     let mut initialized = false;
     let mut session_control = false;
+    let mut project_tests = false;
     loop {
         let message = tokio::select! {
             biased;
@@ -675,7 +676,8 @@ where
         let method = body.get("method").and_then(Value::as_str).unwrap_or("");
         if method == "initialize" {
             use gld_protocol::node::{
-                CAPABILITY, SESSION_CONTROL, SESSION_CONTROL_VERSION, VERSION,
+                CAPABILITY, PROJECT_TESTS, PROJECT_TESTS_VERSION, SESSION_CONTROL,
+                SESSION_CONTROL_VERSION, VERSION,
             };
             if initialized
                 || body["params"]["protocolVersion"] != PROTOCOL_VERSION
@@ -685,14 +687,19 @@ where
                 send_response(&mut socket, rpc_error(&body, -32602, reason)).await?;
                 return Err(Failure::permanent(reason));
             }
+            let offered = &body["params"]["capabilities"]["experimental"];
+            session_control = offered[SESSION_CONTROL] == SESSION_CONTROL_VERSION;
+            project_tests = session_control && offered[PROJECT_TESTS] == PROJECT_TESTS_VERSION;
             let handler = hub.clone();
-            let catalog = tokio::task::spawn_blocking(move || handler.node_file_catalog())
-                .await
-                .map_err(|_| Failure::permanent("Node inventory worker failed"))?
-                .map_err(Failure::permanent)?;
-            session_control = body["params"]["capabilities"]["experimental"][SESSION_CONTROL]
-                == SESSION_CONTROL_VERSION;
+            let catalog =
+                tokio::task::spawn_blocking(move || handler.node_project_catalog(project_tests))
+                    .await
+                    .map_err(|_| Failure::permanent("Node inventory worker failed"))?
+                    .map_err(Failure::permanent)?;
             let mut capabilities = json!({"experimental":{CAPABILITY:catalog}});
+            if project_tests {
+                capabilities["experimental"][PROJECT_TESTS] = json!(PROJECT_TESTS_VERSION);
+            }
             if session_control {
                 capabilities["experimental"][SESSION_CONTROL] = json!(SESSION_CONTROL_VERSION);
             }
@@ -739,11 +746,16 @@ where
             .await?;
             continue;
         }
-        let auth = match auth_from_meta(
+        let auth = match auth_from_project_meta(
             &body["params"],
             &config.hub_id,
             &config.workspaces,
             &config.writable_workspaces,
+            if project_tests {
+                &config.runnable_workspaces
+            } else {
+                &[]
+            },
         ) {
             Ok(auth) => auth,
             Err(reason) => {

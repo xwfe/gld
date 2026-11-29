@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use axum::extract::ws::{self, WebSocket};
 use futures_util::{Sink, Stream};
-use tokio::sync::Notify;
+use tokio::sync::{Notify, Semaphore};
 use tokio_tungstenite::tungstenite::protocol::{CloseFrame, Message};
 
 use gld_core::nodes::hub_key::MessageSigner;
@@ -116,17 +116,10 @@ impl std::error::Error for ConnectionError {}
 
 pub struct Connection {
     peer: Mutex<Peer<AxumTransport>>,
-    in_flight: AtomicBool,
+    rpc_slot: Semaphore,
     closing: AtomicBool,
     closed: AtomicBool,
     cancel: Arc<Notify>,
-}
-
-struct InFlight<'a>(&'a AtomicBool);
-impl Drop for InFlight<'_> {
-    fn drop(&mut self) {
-        self.0.store(false, Ordering::Release);
-    }
 }
 
 impl Connection {
@@ -140,7 +133,7 @@ impl Connection {
                 signer,
                 cancel.clone(),
             ))),
-            in_flight: AtomicBool::new(false),
+            rpc_slot: Semaphore::new(1),
             closing: AtomicBool::new(false),
             closed: AtomicBool::new(false),
             cancel,
@@ -153,24 +146,35 @@ impl Connection {
         &self,
         call: impl FnOnce(&mut Peer<AxumTransport>) -> Result<R, PeerError>,
     ) -> Result<R, ConnectionError> {
+        self.use_peer(Some(BUSY_WAIT), call)
+    }
+
+    /// 撤销已落盘，不因一次长调用丢掉回收。与普通调用共用先进先出的许可，关闭连接会唤醒等候者。
+    pub(super) fn with_revoke_peer<R>(
+        &self,
+        call: impl FnOnce(&mut Peer<AxumTransport>) -> Result<R, PeerError>,
+    ) -> Result<R, ConnectionError> {
+        self.use_peer(None, call)
+    }
+
+    fn use_peer<R>(
+        &self,
+        wait: Option<Duration>,
+        call: impl FnOnce(&mut Peer<AxumTransport>) -> Result<R, PeerError>,
+    ) -> Result<R, ConnectionError> {
         if self.closing.load(Ordering::Acquire) || self.is_closed() {
             return Err(ConnectionError::Closed);
         }
-        let deadline = Instant::now() + BUSY_WAIT;
-        while self
-            .in_flight
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_err()
-        {
-            if self.closing.load(Ordering::Acquire) || self.is_closed() {
-                return Err(ConnectionError::Closed);
+        let _slot = gld_core::async_rt::block_on(async {
+            let slot = self.rpc_slot.acquire();
+            match wait {
+                Some(limit) => tokio::time::timeout(limit, slot)
+                    .await
+                    .map_err(|_| ConnectionError::Busy)?,
+                None => slot.await,
             }
-            if Instant::now() >= deadline {
-                return Err(ConnectionError::Busy);
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        let _in_flight = InFlight(&self.in_flight);
+            .map_err(|_| ConnectionError::Closed)
+        })?;
         let mut peer = self.peer.lock().unwrap_or_else(|e| e.into_inner());
         if self.closing.load(Ordering::Acquire) || !peer.transport_mut().is_open() {
             peer.shutdown(Duration::from_millis(50));
@@ -199,8 +203,9 @@ impl Connection {
     /// 在阻塞线程中调用；在途调用收尾或被切断、实际 socket 关闭后，才释放机器名额。
     pub fn close(&self) {
         self.closing.store(true, Ordering::Release);
+        self.rpc_slot.close();
         let deadline = Instant::now() + CLOSE_GRACE;
-        while self.in_flight.load(Ordering::Acquire) && Instant::now() < deadline {
+        while self.rpc_slot.available_permits() == 0 && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(20));
         }
         self.cancel.notify_one();
@@ -210,7 +215,7 @@ impl Connection {
     }
 
     fn poll_idle(&self) {
-        if self.in_flight.load(Ordering::Acquire) {
+        if self.rpc_slot.available_permits() == 0 {
             return;
         }
         let Ok(mut peer) = self.peer.try_lock() else {

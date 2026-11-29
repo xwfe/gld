@@ -259,7 +259,7 @@ Windows 启动变量，不继承用户 API 密钥或现有执行器配置，并�
 
 > D18 源码已支持原生节点文件读取、补丁预检和提交。Hub 和节点均需支持节点授权协议 2，不需要 CCNM、SSH 或其他执行工具；旧节点不能按“缺字段等于只读”接入。
 
-目标机主动连回 Hub。目标机配置的可写和可执行名单是权限上限；本版不转发命令，即使目标机已经配置了可执行名单。
+目标机主动连回 Hub。文件协议 2 继续可用；两端另外协商了项目测试和会话回收时，写 grant 才能在目标机明确 `--run` 的项目上[跑 Cargo 测试](#让目标机跑命令)。
 已有预置凭据也可继续使用。设计见 [RFC-0013](rfc/0013-native-machines-and-desktop.md)。
 
 #### 接入一台新机器
@@ -419,31 +419,30 @@ export HTTPS_PROXY=http://proxy.example.com:8080
 
 #### 让目标机跑命令
 
-以下是目标机的本地授权配置；当前 D18 节点协议尚不转发命令。要配置就在目标机点名项目，`gld join` 和 `gld node shares` 都用 `--run`：
+先在目标机点名允许跑测试的项目。`gld join` 和 `gld node shares` 都用 `--run`：
 
 ```bash
 gld node shares --config node.json --share api --share web --run api
 gld node run --config node.json
 ```
 
-这样为 `api` 配置的上限是写文件和跑命令，`web` 只读；这不表示当前网络协议已开放写入。`--run` 自带文件写入，不用再写 `--write`：能跑命令就能改任何文件，
+这样 `api` 可以写文件和跑项目测试，`web` 只读。`--run` 自带文件写入，不用再写 `--write`：能跑命令就能改任何文件，
 没有“能跑不能写”这一档。注意和 `gld grant` 不一样，那边 `--write` 就包含跑命令；节点这边 `--write` 不开放命令工具
 （有一种例外，见 [security.md](security.md#原生节点目标机认-hub-靠钉住的公钥不只靠证书)）。
 
-**开之前想清楚：命令以这个账号的身份跑，不是沙箱。** 能调用这个 Hub 的人等于拿到这个账号，
-包括读到同账号下的 `node.json` 和 `GLD_HOME` 里的凭据。想隔离就给节点单独开一个系统账号。
+**只对信任的项目和写 grant 开 `--run`。** 测试和构建脚本以目标机账号运行；`--offline` 约束 Cargo 获取依赖，不限制脚本联网或访问账号文件。需要隔离时，给节点单独的系统账号。
 
-- **能用的工具：**`exec_command`、`write_stdin`、`kill_session`，加上本来就有的 `read_output`、`list_runs`。
-  用法和本机项目一样。其他工具（比如任务收尾、委派、配置管理）仍然不开放。
+- **跑一次测试：**在 `list_workspaces` 找到项目的稳定 `id`，确认 `tools` 里有 `exec_command`。向它传 `{"workspace":"<id>","argv":["cargo","test","--locked","--offline"],"yield_time_ms":0}`。当前只支持这组参数在项目根运行；目标机须装好 Rust 工具链，项目根须有 `Cargo.toml` 和 `Cargo.lock`，依赖必须已缓存。不能传 shell、stdin、服务端口或自选命令。
+- **看输出或停止：**保存返回的 `session_id`，用同一 grant、项目和主体调用 `read_output` 或 `kill_session`。目前没有网络 `write_stdin`、`list_runs` 或委派入口。
 - **目标机说了算：**本机项目的 `command-policy` 和工具档照样管用，默认 guarded 下不在白名单的命令报 `POLICY_REJECTED`；
   目标机把项目工具档改成只读后立刻生效，不用重启节点。
-- **只有自己看得到：**命令按 Hub 上的调用方分开，别人拿着 `session_id` 也只会收到 `SESSION_NOT_FOUND`，`list_runs` 里也没有。
+- **只有自己看得到：**命令按 Hub 上的调用方分开，别人拿着 `session_id` 也只会收到 `SESSION_NOT_FOUND`。
   同一 grant 下不同 OAuth client_id 分开；共用同一 token 或 URL 凭据的客户端算同一个调用方。
-  要分开就分别签发 grant，或使用不同的 OAuth 客户端。C 必须用新转发协议验证这项归属。
-- **断线不重跑：**连接断了命令继续跑，重连后用 `read_output` 或 `list_runs` 看结果。
-  调用时断线会收到 `NODE_OUTCOME_UNKNOWN`，这时命令可能已经起来了，先 `list_runs` 查，别直接再发一次。
+  要分开就分别签发 grant，或使用不同的 OAuth 客户端。
+- **断线不重跑：**连接断了命令继续跑，拿到过会话 ID 就在重连后用 `read_output` 看结果。
+  调用时断线会收到 `NODE_OUTCOME_UNKNOWN`，这时命令可能已经起来了；没有会话 ID 就请目标机操作员核实，别再启动一次。
 - **节点退出命令就停：**按 Ctrl-C、系统发 SIGTERM、关终端或 SSH 断开（SIGHUP，用 `nohup` 起的不算）、
-  机器被 `gld node revoke` 撤销（前台节点退出，自启动的节点不退出但一样停命令），它起的命令都会被停掉，`list_runs` 里记 `interrupted`。
+  机器被 `gld node revoke` 撤销（前台节点退出，自启动的节点不退出但一样停命令），它起的命令都会被停掉，本机运行记录记 `interrupted`。
   项目从目标机移除后，它上面的命令也会停。节点进程被 `kill -9` 或崩溃时没人收，命令会继续跑（`timeout_ms` 也是节点在管，节点没了就不生效），
   得到目标机上手动停；节点再起来后记录显示 `unknown`。systemd 管着的节点例外：它按 cgroup 把命令一起收了。
 - **等命令时机器是忙的：**`exec_command` 的 `yield_time_ms` 等多久，这台机器的连接就占多久（最多 30 秒），
@@ -560,11 +559,11 @@ gld node run --config node.json
 
 先在 Hub 调 `list_workspaces`，找到 `kind: node` 的项目，用它的 `id` 调 `read_file`，例如 `{"workspace":"<节点项目句柄>","path":"README.md"}`。不要传目标机的路径或本地项目 ID。完整的 `n_` 节点句柄不按名称匹配；就算本机项目恰好同名，也须用那个项目自己的 ID 访问。本地显示名为空白、含控制字符或超过 256 字节时，节点只在对外目录中用项目 ID 代替该名称，不改本地登记。节点句柄由机器和项目的稳定 ID 决定，同名项目不能互换；离线后仍可识别，但不会改在 Hub 本机或经 CCNM 读取。
 
-先看该成员的 `tools`。只读 grant 或只读成员只有 `read_file`。项目在 grant 范围内、grant 允许写入、目标机已用 `--write` 或 `--run` 放行，且两侧工具档允许时，才可用 `patch_check` 和 `apply_patch`。工具档支持提交但不提供独立预检时，目录显示 `apply-only`：可以用 `apply_patch` 的 `dry_run: true` 预检。离线目录不授予写入权；在线目录是握手时的上限，目标机每次调用还要核对当前项目配置。
+先看该成员的 `tools`。只读 grant 或只读成员只有 `read_file`。项目在 grant 范围内、grant 允许写入、目标机已用 `--write` 或 `--run` 放行，且两侧工具档允许时，才可用 `patch_check` 和 `apply_patch`。工具档支持提交但不提供独立预检时，目录显示 `apply-only` 或 `apply-only-tests`：可以用 `apply_patch` 的 `dry_run: true` 预检。离线目录不授予写入权；在线目录是握手时的上限，目标机每次调用还要核对当前项目配置。
 
 先预检并保存回包里的 `observed_versions`，再用同一补丁提交，将这张表原样传为 `expected_versions`。预检不会落盘；若有外部修改导致 `FILE_VERSION_CONFLICT`，先读回目标文件，再决定如何改。同批其他文件也不会因这次冲突被部分修改。版本条件沿用[文件版本规则](#文件版本别让补丁盖掉别人的改动)，不传并不等于已检查预检之后的外部修改。
 
-签名只授权本次操作和单个项目，预检签名不能拿来提交。客户端传的 `_meta` 不作为身份。回包的 `_meta["gld/workspace"]` 标明实际节点项目；命令、会话和 Agent 委派不在本版开放。
+签名只授权本次操作和单个项目，预检签名不能拿来提交。客户端传的 `_meta` 不作为身份。回包的 `_meta["gld/workspace"]` 标明实际节点项目。要运行[项目测试](#让目标机跑命令)，需另外取得执行权限；文件写入不能授权测试或 Agent 委派。
 
 | 返回代码 | 含义与处理 |
 | --- | --- |
@@ -573,6 +572,8 @@ gld node run --config node.json
 | `MACHINE_ALREADY_CONNECTED`（HTTP 409） | 这台机器已有连接，先关闭原节点；不会把原连接挤掉 |
 | `MACHINE_OFFLINE` | 没有可用连接，本次未发送；不会改用 Hub 本机或另一个同名项目 |
 | `MACHINE_REVOKED` | 该机器的专用凭据已撤销，本次未发送；须由操作员轮换为新凭据后恢复 |
+| `NODE_TEST_COMMAND_REQUIRED` | 当前只支持[项目测试](#让目标机跑命令)的固定 argv；没有启动命令 |
+| `NODE_CARGO_PROJECT_REQUIRED` | 共享项目根缺少可访问的 `Cargo.toml` 或 `Cargo.lock`；没有启动命令 |
 | `MACHINE_BUSY` | 这台机器的连接忙了 5 秒还没空出来，本次未发送；稍后显式再调 |
 | `NODE_REQUEST_TOO_LARGE` | 请求超出节点消息上限，在写入网络前拒绝 |
 | `NODE_RESPONSE_TOO_LARGE` | 读结果超过 8 MiB，连接保留；减小读取范围再试 |
@@ -590,7 +591,7 @@ Hub 等一次回包最多 60 秒（工具自己最多等 30 秒，回包在路�
 
 初始化、读写、消息大小与单次工具等待均有上限；空闲期处理标准 WebSocket Ping/Pong 和关闭，
 旧连接确认关闭后才释放名额。一个机器的等待不占全局连接表锁，其他机器可独立处理请求。
-原生链路后续再接命令与会话。已有 CCNM 的 `remote_*` 是可选的另一条链路。
+已有 CCNM 的 `remote_*` 是可选的另一条链路，不参与原生测试会话。
 
 ### 成员还可以在别的机器上
 
@@ -907,7 +908,9 @@ token 默认 30 天，显式 `none` 表示不限期；URL 默认 8 小时、最�
 执行代收到撤销后，该 grant 下所有客户端的写句柄立即失效；正在握手的会话不会发出句柄。已经发往远端的单次调用可以收尾，连接关闭时远端会停掉依附它的后台命令。
 其他 grant 的原句柄和后台命令不受影响。同名重建使用新的 ID，旧 ID 不复活。
 
-对于已协商会话回收能力的在线原生节点，Hub 先询问自己名下仍有进程的 GrantId；只有命中才发送该 ID 的签名撤销请求。节点按配对的 HubId 和 GrantId 精确停止会话。不在线、未协商或没有回包的节点不能算作确认停止。`stoppedCommands` 只累加已确认的停止数，不把连接条数当命令数。这条管理路径不提供启动命令的权限。
+对于已协商会话回收能力的在线原生节点，Hub 先询问自己名下仍有进程的 GrantId；只有命中才发送该 ID 的签名撤销请求。节点按配对的 HubId 和 GrantId 精确停止会话。不在线、未协商或没有回包的节点不能算作确认停止。忙碌节点的回收排在连接上已有的请求之后，不打断其他 grant 的调用。超过本次等待期限仍在后台处理；`stoppedCommands` 只累加已确认的停止数，不把排队或连接条数当命令数。这条管理路径不提供启动命令的权限。
+
+这类节点重连时，Hub 在允许项目调用之前再查一次会话清单。已撤销的 grant 要先回收，并从复查清单中消失；仅轮换或凭据到期，不会因此杀掉已接受的命令。清单仍有已撤销或无法识别的 ID、控制请求失败，节点就保持离线。未协商会话控制的旧节点仍只走原文件协议。
 
 稳定身份不等于固定权限：token 的 core 验证入口每次取得已提交的当前权限。
 权限收紧后，下一次调用的项目列表、上下文和实际操作同步受限；改名、轮换和重开存储仍使用原 CallerId。

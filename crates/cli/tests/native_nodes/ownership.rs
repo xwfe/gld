@@ -9,6 +9,8 @@ fn scoped_native_files_survive_generation_switch_and_hub_restart() {
     hub.write("README.md", "hub-only\n");
     let machine = Env::new();
     let ids = projects(&machine, "staying");
+    #[cfg(unix)]
+    command_tests::prepare_cargo_test(&machine);
     machine.ok(&["set", "web", &format!("name={}", "长".repeat(90))]);
     let registered = register(&hub, "staying", TOKEN_A);
     let machine_id = registered["machine_id"].as_str().unwrap();
@@ -113,6 +115,15 @@ fn scoped_native_files_survive_generation_switch_and_hub_restart() {
     {
         let _node = NodeProcess::start(&machine, &gateway_path);
         wait_read();
+        let denied = call(
+            &scoped_writer,
+            "exec_command",
+            json!({"workspace":selected,"argv":["cargo","test","--locked","--offline"]}),
+        );
+        assert_eq!(
+            denied["structuredContent"]["error"]["code"], "NODE_TOOL_NOT_ALLOWED",
+            "{denied}"
+        );
         // 只放行文件写入，不需要 --run。
         let add = call(
             &scoped_writer,
@@ -187,14 +198,17 @@ fn scoped_native_files_survive_generation_switch_and_hub_restart() {
         forbidden["error"]["data"]["reason"], "unknown_tool",
         "{forbidden}"
     );
-    for name in ["exec_command", "write_stdin"] {
+    for (name, expected) in [
+        ("exec_command", "NODE_TEST_COMMAND_REQUIRED"),
+        ("write_stdin", "NODE_TOOL_NOT_ALLOWED"),
+    ] {
         let denied = call(
             &writer,
             name,
             json!({"workspace":selected,"patch":"unused","cmd":["unused"]}),
         );
         assert_eq!(
-            denied["structuredContent"]["error"]["code"], "NODE_TOOL_NOT_ALLOWED",
+            denied["structuredContent"]["error"]["code"], expected,
             "{denied}"
         );
     }
@@ -273,6 +287,8 @@ fn scoped_native_files_survive_generation_switch_and_hub_restart() {
         )
     };
     assert!(surviving_read().to_string().contains("staying/api"));
+    #[cfg(unix)]
+    command_tests::exercise_test_sessions(&hub, &machine, &selected, &scoped_writer, &writer, call);
     node.stop();
     wait_until("offline node not reported", || {
         surviving_read()["structuredContent"]["error"]["code"] == "MACHINE_OFFLINE"
@@ -294,10 +310,17 @@ fn exercise_signed_patches(
     let b = projects.iter().find(|p| p["id"] == other).unwrap();
     assert_eq!(
         a["tools"],
-        json!(["read_file", "patch_check", "apply_patch"])
+        json!([
+            "read_file",
+            "patch_check",
+            "apply_patch",
+            "exec_command",
+            "read_output",
+            "kill_session"
+        ])
     );
     assert_eq!(b["tools"], json!(["read_file"]));
-    assert_eq!(a["commands"], false);
+    assert_eq!(a["commands"], true);
     for tool in ["patch_check", "apply_patch"] {
         let refused = call(
             tool,

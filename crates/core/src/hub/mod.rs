@@ -875,7 +875,7 @@ impl Hub {
                         category: "validation", retryable: false,
                     })));
                 }
-                if !native.file_access().tools().contains(&canonical) {
+                if !native.project_access().tools().contains(&canonical) {
                     return Ok(plain_result(tool_err(WorkspaceError::Tool {
                         code:"NODE_TOOL_NOT_ALLOWED",message:"This tool is not permitted for this caller on the selected native project.".into(),
                         category:"permission",retryable:false,
@@ -981,10 +981,15 @@ impl Hub {
             })
         } else if canonical == WORKSPACE_CONTEXT {
             self.workspace_context(member, &context, auth)
-        } else if native::runs_commands(canonical) && !self.node_project_runs_commands(member) {
+        } else if (native::runs_commands(canonical)
+            || (auth.is_node_project_call() && canonical == "read_output"))
+            && !self.node_project_runs_commands(member)
+        {
             native::commands_not_allowed(canonical, member)
         } else if !exposed_tool_names(&context.tool_profile).contains(&canonical) {
             tool_not_in_workspace(canonical, member, &context.tool_profile)
+        } else if canonical == "exec_command" && auth.is_node_project_call() {
+            native::run_project_test(&context, auth, args)
         } else if canonical == "server_info" {
             let mut info = call_tool_as(&context, auth, canonical, args);
             // 成员的 server_info 按项目工具集报 tools；只读 grant 调不了其中写和执行的那些，
@@ -1437,11 +1442,11 @@ fn visible_for(members: Vec<Member>, auth: &AuthContext, hub_profile: &str) -> V
         })
         .map(|mut member| {
             if let Member::Native(node) = &mut member {
-                node.limit_files(*native_ceiling.get_or_insert_with(|| {
+                node.limit_access(*native_ceiling.get_or_insert_with(|| {
                     if auth.grant().is_some() && auth.may_write_project() {
-                        native::profile_file_access(hub_profile)
+                        native::profile_project_access(hub_profile)
                     } else {
-                        gld_protocol::node::FileAccess::ReadOnly
+                        gld_protocol::node::ProjectAccess::ReadOnly
                     }
                 }));
             }
