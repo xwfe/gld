@@ -63,7 +63,7 @@ pub async fn start(
     if let Some(previous) = guard.take() {
         stop_runtime(previous).await;
     }
-    let nodes = Arc::new(Nodes::new());
+    let nodes = Arc::new(Nodes::new(access.clone()));
     let hub = Arc::new(Hub::new(config, nodes.clone()));
     // 有执行代时工具在那边跑：监听器开始收请求之前，那边的 Hub 要先建好。
     if let Some(router) = router.clone() {

@@ -1979,7 +1979,7 @@ mod tests {
     const TUNNEL_KEY: &str = "tunnel-key-0123456789abcdef";
 
     fn hub_state(access: AccessReader, tunnel_id: &str, key: Option<&str>) -> ListenerState {
-        let nodes = Arc::new(crate::nodes::registry::Nodes::new());
+        let nodes = Arc::new(crate::nodes::registry::Nodes::new(access.clone()));
         let hub = Arc::new(gld_core::hub::Hub::new(
             &gld_core::settings::HubConfig::default(),
             nodes.clone(),

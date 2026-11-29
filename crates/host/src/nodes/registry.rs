@@ -1,10 +1,10 @@
 //! 每台机器只保留一条已认证连接，项目句柄绑定机器与目标项目。
 //! 网络等待不持有登记表的锁；断线后不重放调用。
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gld_core::nodes::identity::forwarded_meta;
 use gld_core::nodes::transport::{PeerError, HUB_CALL_TIMEOUT};
@@ -14,7 +14,7 @@ use gld_protocol::node::{Catalog, FileAccess, Permission, Project, CAPABILITY, V
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use gld_core::auth::AuthContext;
+use gld_core::auth::{AccessReader, AuthContext, GrantStatus};
 use gld_core::hub::NodeBridge;
 use gld_core::nodes::config::{self, AuthenticatedMachine};
 use gld_core::nodes::hub_key::MessageSigner;
@@ -34,8 +34,8 @@ struct Entry {
     retired: bool,
 }
 
-#[derive(Default)]
 pub struct Nodes {
+    access: AccessReader,
     entries: Mutex<HashMap<String, Entry>>,
     stopped: AtomicBool,
 }
@@ -48,8 +48,12 @@ pub struct Reservation {
 }
 
 impl Nodes {
-    pub fn new() -> Self {
-        Self::default()
+    pub fn new(access: AccessReader) -> Self {
+        Self {
+            access,
+            entries: Mutex::default(),
+            stopped: AtomicBool::new(false),
+        }
     }
 
     pub fn reserve(
@@ -436,6 +440,29 @@ impl Nodes {
             })
             .map_err(|_| "Native node initialization failed")?;
         let catalog = parse_file_catalog(&result)?;
+        let session_control = result["capabilities"]["experimental"]
+            [gld_protocol::node::SESSION_CONTROL]
+            == gld_protocol::node::SESSION_CONTROL_VERSION;
+        let remaining = if session_control {
+            let deadline = Instant::now() + HUB_CALL_TIMEOUT;
+            connection
+                .with_peer(|peer| {
+                    reconcile_reported_sessions(&self.access, |method, params, timeout| {
+                        self.validate_reservation(machine_id, generation)
+                            .map_err(PeerError::Handshake)?;
+                        let left = deadline.saturating_duration_since(Instant::now());
+                        if left.is_zero() {
+                            return Err(PeerError::Handshake(
+                                "Node session reconciliation timed out".into(),
+                            ));
+                        }
+                        peer.request(method, params, timeout.min(left))
+                    })
+                })
+                .map_err(|_| "Node session reconciliation failed")?
+        } else {
+            BTreeSet::new()
+        };
         // 数据层在写锁内复核凭据代次；目录落盘不占用其他节点的连接表。
         let authenticated = self.validate_reservation(machine_id, generation)?;
         // 落盘只保存既有的共享级别；权限以本次连接协商的逐工具目录为准。
@@ -458,9 +485,9 @@ impl Nodes {
             .get_mut(machine_id)
             .filter(|e| !e.retired && e.generation == generation)
             .ok_or("NODE_CONNECTION_REPLACED")?;
-        entry.session_control = result["capabilities"]["experimental"]
-            [gld_protocol::node::SESSION_CONTROL]
-            == gld_protocol::node::SESSION_CONTROL_VERSION;
+        // 与在线撤销取连接名单使用同一把锁：更早提交的撤销在这里可见，更晚的能找到该连接。
+        require_active_sessions(&self.access, &remaining)?;
+        entry.session_control = session_control;
         entry.file_projects = Some(catalog);
         Ok(())
     }
@@ -484,17 +511,29 @@ fn revoke_reported_grant(
     grant_id: &str,
     mut request: impl FnMut(&str, Value, Duration) -> Result<Value, PeerError>,
 ) -> Result<usize, PeerError> {
-    use gld_protocol::node::{
-        SessionInventory, SessionRevocation, StoppedSessions, REVOKE_SESSIONS, SESSION_GRANTS,
-    };
+    if !session_inventory(&mut request)?.contains(grant_id) {
+        return Ok(0);
+    }
+    revoke_sessions(grant_id, &mut request)
+}
+
+fn session_inventory(
+    request: &mut impl FnMut(&str, Value, Duration) -> Result<Value, PeerError>,
+) -> Result<BTreeSet<String>, PeerError> {
+    use gld_protocol::node::{SessionInventory, SESSION_GRANTS};
     let reply = request(SESSION_GRANTS, json!({}), HANDSHAKE)?;
     let reported = SessionInventory::deserialize(&reply).map_err(|_| PeerError::Malformed {
         method: SESSION_GRANTS.into(),
         detail: "invalid grant inventory".into(),
     })?;
-    if !reported.grants.contains(grant_id) {
-        return Ok(0);
-    }
+    Ok(reported.grants)
+}
+
+fn revoke_sessions(
+    grant_id: &str,
+    request: &mut impl FnMut(&str, Value, Duration) -> Result<Value, PeerError>,
+) -> Result<usize, PeerError> {
+    use gld_protocol::node::{SessionRevocation, StoppedSessions, REVOKE_SESSIONS};
     let reply = request(
         REVOKE_SESSIONS,
         json!(SessionRevocation {
@@ -508,6 +547,58 @@ fn revoke_reported_grant(
             method: REVOKE_SESSIONS.into(),
             detail: "invalid stopped count".into(),
         })
+}
+
+fn reconcile_reported_sessions(
+    access: &AccessReader,
+    mut request: impl FnMut(&str, Value, Duration) -> Result<Value, PeerError>,
+) -> Result<BTreeSet<String>, PeerError> {
+    let reported = session_inventory(&mut request)?;
+    if reported.is_empty() {
+        return Ok(reported);
+    }
+    let snapshot = access
+        .snapshot()
+        .map_err(|_| PeerError::Handshake("Cannot read grant snapshot".into()))?;
+    let mut revoked = false;
+    for id in &reported {
+        // 轮换和凭据到期只阻止新请求，不停止已接受的命令；未知 ID 也不是撤销证据。
+        if snapshot
+            .by_grant_id(id)
+            .is_some_and(|r| r.grant.status == GrantStatus::Revoked)
+        {
+            revoke_sessions(id, &mut request)?;
+            revoked = true;
+        }
+    }
+    let remaining = if revoked {
+        session_inventory(&mut request)?
+    } else {
+        reported
+    };
+    require_active_sessions(access, &remaining).map_err(PeerError::Handshake)?;
+    Ok(remaining)
+}
+
+fn require_active_sessions(
+    access: &AccessReader,
+    remaining: &BTreeSet<String>,
+) -> Result<(), String> {
+    if remaining.is_empty() {
+        return Ok(());
+    }
+    let snapshot = access
+        .snapshot()
+        .map_err(|_| "Cannot read grant snapshot")?;
+    if remaining.iter().all(|id| {
+        snapshot
+            .by_grant_id(id)
+            .is_some_and(|r| r.grant.status == GrantStatus::Active)
+    }) {
+        Ok(())
+    } else {
+        Err("Node still reports a revoked or unknown session grant".into())
+    }
 }
 
 fn parse_file_catalog(result: &Value) -> Result<Vec<Project>, String> {
@@ -589,6 +680,72 @@ mod tests {
         ProjectScope,
     };
     use serde_json::json;
+
+    fn isolated_access() -> (tempfile::TempDir, gld_core::auth::AccessStore) {
+        let home = tempfile::tempdir().unwrap();
+        let store = gld_core::auth::AccessStore::open_in(home.path()).unwrap();
+        (home, store)
+    }
+
+    #[test]
+    fn reconnect_cleans_tombstones_and_only_publishes_current_survivors() {
+        use gld_core::auth::GrantCreation;
+        use gld_protocol::node::{REVOKE_SESSIONS, SESSION_GRANTS};
+        let (_home, store) = isolated_access();
+        let issue = |name: &str| {
+            store
+                .create_grant(
+                    GrantCreation {
+                        name: name.into(),
+                        scope: ProjectScope::AllProjects,
+                        permissions: GrantPermissions::default(),
+                        kind: CredentialKind::Token,
+                        ttl: None,
+                        allowed_origins: vec![],
+                    },
+                    1,
+                )
+                .unwrap()
+                .record
+                .grant
+                .id
+        };
+        let old = issue("retire");
+        let keep = issue("keep");
+        store.revoke(&old).unwrap();
+        store.rotate_grant("keep", None, 2).unwrap();
+        let current = store.reader();
+        let exchange = |confirm: bool| {
+            let mut sent = vec![];
+            let remaining =
+                reconcile_reported_sessions(&current, |method, params, _| match method {
+                    SESSION_GRANTS if sent.is_empty() || !confirm => {
+                        Ok(json!({"grants":[old,keep]}))
+                    }
+                    SESSION_GRANTS => Ok(json!({"grants":[keep]})),
+                    REVOKE_SESSIONS => {
+                        sent.push(params);
+                        Ok(json!({"stopped":1}))
+                    }
+                    _ => unreachable!(),
+                });
+            assert_eq!(sent, vec![json!({"grant_id":old})]);
+            remaining
+        };
+        assert!(exchange(false).is_err(), "不能只凭 stopped 数宣布上线");
+        let remaining = exchange(true).unwrap();
+        assert_eq!(remaining, BTreeSet::from([keep.clone()]));
+        assert!(reconcile_reported_sessions(&current, |method, _, _| {
+            assert_eq!(method, SESSION_GRANTS, "未知 ID 不应当作撤销依据");
+            Ok(json!({"grants":["unknown"]}))
+        })
+        .is_err());
+        store.revoke(&keep).unwrap();
+        assert!(
+            require_active_sessions(&current, &remaining).is_err(),
+            "握手期间新提交的撤销不能漏过"
+        );
+    }
 
     #[test]
     fn native_revocation_only_names_a_grant_reported_by_this_node() {
@@ -676,7 +833,8 @@ mod tests {
             revoked: false,
             tool_profile: "commands".into(),
         };
-        let nodes = Nodes::new();
+        let (_home, store) = isolated_access();
+        let nodes = Nodes::new(store.reader());
         assert_eq!(
             nodes.call(&auth, &other, READ_FILE, json!({}))["structuredContent"]["error"]["code"],
             "NODE_TARGET_MISMATCH"
@@ -690,7 +848,8 @@ mod tests {
 
     #[test]
     fn no_identity_can_send_an_exec_request_over_the_file_protocol() {
-        let nodes = Nodes::new();
+        let (_home, store) = isolated_access();
+        let nodes = Nodes::new(store.reader());
         let member = NativeMember {
             id: "n_project".into(),
             name: "node/project".into(),
@@ -751,7 +910,8 @@ mod tests {
                 let first_token = "synthetic-node-credential-0000000000000001";
                 let second_token = "synthetic-node-credential-0000000000000002";
                 config::register_machine("test-node", Some(machine), first_token).unwrap();
-                let nodes = Arc::new(Nodes::new());
+                let (_home, store) = isolated_access();
+                let nodes = Arc::new(Nodes::new(store.reader()));
                 let first = nodes
                     .reserve(config::authenticate(machine, first_token).unwrap())
                     .unwrap();

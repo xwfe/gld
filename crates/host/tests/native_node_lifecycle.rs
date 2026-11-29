@@ -48,7 +48,9 @@ fn stale_pending_reservations_cannot_survive_credential_changes() {
         tool_profile: "read-only".into(),
     }];
     config::update_projects(&old_auth, &original_projects).unwrap();
-    let nodes = Arc::new(Nodes::new());
+    let nodes = Arc::new(Nodes::new(
+        gld_core::auth::AccessStore::open().unwrap().reader(),
+    ));
     let old_reservation = nodes.reserve(old_auth.clone()).unwrap();
     let original_handle = nodes.members().unwrap()[0].id.clone();
 
