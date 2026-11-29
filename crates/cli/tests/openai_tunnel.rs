@@ -254,6 +254,15 @@ fn a_tunnel_whose_probe_is_refused_is_reported_and_the_service_keeps_running() {
         stderr.contains("503") && stderr.contains("tunnel-client"),
         "{stderr}"
     );
+    // 一个 grant 都没建过时，报错要说清差的是 grant 和绑定，而不是只说没就绪。
+    for needle in [
+        "还没有建过任何 grant",
+        "AUTH_NOT_READY",
+        "绑定命令还没有提供",
+        "本地服务不受影响",
+    ] {
+        assert!(stderr.contains(needle), "缺少「{needle}」：{stderr}");
+    }
     assert!(!String::from_utf8_lossy(&output.stdout).contains("fixture-from-env"));
     assert!(!stderr.contains("fixture-from-env"), "凭据泄露：{stderr}");
     // Runtime Key 取自环境变量 CONTROL_PLANE_API_KEY 并存下了。

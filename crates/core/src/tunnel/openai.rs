@@ -182,13 +182,26 @@ const NOT_BOUND_HINT: &str = "服务认出了隧道密钥，但这条 OpenAI 隧
 请求会被 403 TUNNEL_NOT_BOUND 拒绝。隧道要先绑定一个 token 类型的 grant 才能用；绑定命令还没有提供，\
 会随统一的 grant 命令一起加入，在那之前 OpenAI 隧道接不通。本地服务不受影响";
 
+/// 这台机器一个 grant 都还没建过时给用户的话：这时服务回的是 503，不是 403。
+const NO_GRANT_HINT: &str =
+    "这台机器还没有建过任何 grant，带隧道密钥的请求会被 503 AUTH_NOT_READY 拒绝。\
+OpenAI 隧道要先绑定一个 token 类型的 grant 才能用；绑定命令还没有提供，\
+会随统一的 grant 命令一起加入，在那之前 OpenAI 隧道接不通。本地服务不受影响";
+
 /// 用 tunnel-client 会带的那把请求头自己探一次本机服务，看是不是因为隧道没绑定 grant。
 ///
 /// tunnel-client v0.0.18 的启动探测遇到 403 不重试（`pkg/mcpclient/fxmodule_test.go` 的
 /// `TestRunStartupProbeDefaultDoesNotRetryPermanentErrors`），`/readyz` 回 503，正文是
 /// "mcp probe failed: " 加 MCP SDK 的报错原文（`pkg/runtimehealth/health.go`）。那段原文
 /// 带不带回包里的错误码没核过，所以不去猜它的字样，直接问服务。
-async fn tunnel_is_not_bound(client: &reqwest::Client, port: u16, tunnel_key: &str) -> bool {
+///
+/// 两种情况都不会自己好：隧道没绑定（403），或者授权文件还没建、一个 grant 都没有（503）。
+/// 返回对应的那句提示；别的回包返回 `None`，照旧等到超时。
+async fn tunnel_refusal_hint(
+    client: &reqwest::Client,
+    port: u16,
+    tunnel_key: &str,
+) -> Option<&'static str> {
     let body = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"gld-tunnel-check","version":"0"}}}"#;
     let Ok(response) = client
         .post(format!("http://127.0.0.1:{port}/mcp"))
@@ -198,13 +211,18 @@ async fn tunnel_is_not_bound(client: &reqwest::Client, port: u16, tunnel_key: &s
         .send()
         .await
     else {
-        return false;
+        return None;
     };
-    response.status() == reqwest::StatusCode::FORBIDDEN
-        && response
-            .text()
-            .await
-            .is_ok_and(|text| text.contains("TUNNEL_NOT_BOUND"))
+    let status = response.status();
+    let text = response.text().await.ok()?;
+    if status == reqwest::StatusCode::FORBIDDEN && text.contains("TUNNEL_NOT_BOUND") {
+        Some(NOT_BOUND_HINT)
+    } else if status == reqwest::StatusCode::SERVICE_UNAVAILABLE && text.contains("AUTH_NOT_READY")
+    {
+        Some(NO_GRANT_HINT)
+    } else {
+        None
+    }
 }
 
 async fn wait_until_ready(
@@ -240,11 +258,11 @@ async fn wait_until_ready(
                 return Ok(());
             }
             last = format!("{} {}", status.as_u16(), body.trim());
-            // 探测已经失败：没绑定不会自己好，tunnel-client 也不重试 403，不用等到超时。
-            if body.contains("mcp probe failed")
-                && tunnel_is_not_bound(&client, port, tunnel_key).await
-            {
-                return Err(format!("{NOT_BOUND_HINT}（/readyz：{last}）"));
+            // 探测已经失败：没绑定、没建过 grant 都不会自己好，不用等到超时。
+            if body.contains("mcp probe failed") {
+                if let Some(hint) = tunnel_refusal_hint(&client, port, tunnel_key).await {
+                    return Err(format!("{hint}（/readyz：{last}）"));
+                }
             }
         }
         if Instant::now() >= deadline {
