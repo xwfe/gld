@@ -21,6 +21,7 @@ const TUNNEL_ID: &str = "tunnel_0123456789abcdef0123456789abcdef";
 fn fake_tunnel_client(seen: &std::path::Path, probe_mcp: bool) -> String {
     format!(
         r#"#!/usr/bin/env python3
+print("fixture: interpreter started", flush=True)
 import json, os, sys, http.server, urllib.request, urllib.error
 args = sys.argv[1:]
 def flag(name):
@@ -42,6 +43,7 @@ if {probe_mcp}:
     probe = urllib.request.Request(flag("--mcp.server-url")[0], data=body, headers=headers)
 else:
     probe = urllib.request.Request(flag("--mcp.server-url")[0], headers=headers)
+print("fixture: probing local listener", flush=True)
 opener = urllib.request.build_opener(urllib.request.ProxyHandler({{}}))
 try:
     with opener.open(probe, timeout=5) as response:
@@ -54,6 +56,7 @@ except urllib.error.HTTPError as error:
     status = "ready (mcp initialize requires auth: %d)" % error.code if error.code == 401 else "mcp probe failed: %d" % error.code
 with open({seen:?}, "w") as f:
     json.dump(observed, f)
+print("fixture: starting health listener", flush=True)
 host, port = flag("--health.listen-addr")[0].rsplit(":", 1)
 class Health(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
@@ -64,7 +67,9 @@ class Health(http.server.BaseHTTPRequestHandler):
         self.wfile.write(reply)
     def log_message(self, *_):
         pass
-http.server.HTTPServer((host, int(port)), Health).serve_forever()
+server = http.server.HTTPServer((host, int(port)), Health)
+print("fixture: serving readiness", flush=True)
+server.serve_forever()
 "#,
         seen = seen.display().to_string(),
         probe_mcp = if probe_mcp { "True" } else { "False" },
