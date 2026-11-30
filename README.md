@@ -122,6 +122,7 @@ gld ls --reveal               # 公网地址，和授权页要填的"授权口�
 | AI 能碰什么、怎么收紧 | [security.md](docs/security.md) |
 | 每个功能具体怎么用 | [concepts.md](docs/concepts.md) |
 | 拿它从需求做到上线，哪些靠得住、哪些还得人管 | [project-lifecycle.md](docs/project-lifecycle.md) |
+| 每个待办的目标、要求和验收标准 | [goals.md](docs/goals.md) |
 | 每个命令的全部参数 | [cli.md](docs/cli.md)，或 `gld <命令> --help` |
 | 每一版改了什么、升级后要不要动 ChatGPT | [docs/releases/](docs/releases/) |
 | 以前用桌面版 | [migrate-from-desktop.md](docs/migrate-from-desktop.md) |
