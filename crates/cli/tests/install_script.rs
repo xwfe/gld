@@ -68,6 +68,7 @@ impl Release {
                 "(command -v sha256sum >/dev/null && sha256sum gld-* || shasum -a 256 gld-*) > SHA256SUMS",
             ],
         );
+        std::fs::copy(script(), release.dir.path().join("install.sh")).unwrap();
         release
     }
 
@@ -264,4 +265,85 @@ fn the_scripts_avoid_the_encoding_traps_of_their_shells() {
             }
         }
     }
+}
+
+struct UpdateFixture {
+    home: tempfile::TempDir,
+    bindir: tempfile::TempDir,
+    release: Release,
+    gld: PathBuf,
+}
+
+fn update_fixture(release: Release) -> UpdateFixture {
+    let home = tempfile::tempdir().unwrap();
+    let bindir = tempfile::tempdir().unwrap();
+    let gld = bindir.path().join("gld");
+    std::fs::copy(env!("CARGO_BIN_EXE_gld"), &gld).unwrap();
+    std::fs::set_permissions(&gld, std::fs::Permissions::from_mode(0o755)).unwrap();
+    UpdateFixture {
+        home,
+        bindir,
+        release,
+        gld,
+    }
+}
+
+fn run_update(fixture: &UpdateFixture, args: &[&str]) -> Output {
+    let base = format!("file://{}", fixture.release.dir.path().display());
+    Command::new(&fixture.gld)
+        .args(args)
+        .env("GLD_HOME", fixture.home.path())
+        .env("GLD_BASE_URL", base)
+        .env("NO_COLOR", "1")
+        .current_dir(fixture.bindir.path())
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn gld_update_check_and_same_version_change_nothing() {
+    let fixture = update_fixture(Release::new());
+    let before = std::fs::read(&fixture.gld).unwrap();
+    let output = run_update(&fixture, &["update", "--check", "--version", "v9.9.9"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("v9.9.9"));
+
+    let current = format!("v{}", env!("CARGO_PKG_VERSION"));
+    let output = run_update(&fixture, &["update", "--version", &current]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("已是最新"));
+    assert_eq!(std::fs::read(&fixture.gld).unwrap(), before);
+}
+
+#[test]
+fn gld_update_replaces_only_the_temp_binary() {
+    let fixture = update_fixture(Release::new());
+    let output = run_update(&fixture, &["update", "--version", "v9.9.9", "--no-restart"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let version = Command::new(&fixture.gld)
+        .arg("--version")
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&version.stdout).contains("gld 9.9.9"));
+}
+
+#[test]
+fn gld_update_bad_checksum_leaves_the_binary_byte_identical() {
+    let release = Release::new();
+    let sums = release.dir.path().join("SHA256SUMS");
+    let text = std::fs::read_to_string(&sums).unwrap();
+    let tampered: String = text
+        .lines()
+        .map(|line| {
+            let (_, name) = line.split_once("  ").unwrap();
+            format!("{}  {name}\n", "0".repeat(64))
+        })
+        .collect();
+    std::fs::write(&sums, tampered).unwrap();
+    let fixture = update_fixture(release);
+    let before = std::fs::read(&fixture.gld).unwrap();
+    let output = run_update(&fixture, &["update", "--version", "v9.9.9", "--no-restart"]);
+    assert!(!output.status.success());
+    assert!(stderr(&output).contains("没换"), "{}", stderr(&output));
+    assert_eq!(std::fs::read(&fixture.gld).unwrap(), before);
 }

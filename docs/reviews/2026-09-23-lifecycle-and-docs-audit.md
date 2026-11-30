@@ -6731,3 +6731,23 @@ D18 统一授权切换（RFC-0015）合并后，旧 bearer / oauth_password 的�
 
 - concepts.md「托管空间要求 grant 带 `managed_workspaces` 服务能力和 write」已对码核实：判定在 `crates/policy/src/context.rs` 的 `may_manage_workspaces`（`may_write_project()` 且 MCP 授予的 `service.managed_workspaces`，Operator 恒真、Actions 恒否），入口检查在 `crates/core/src/hub/work_sessions.rs` 的 `check_work_access`；write 确实必需，原文保留。
  (docs: 按预审意见再校正四处接入表述)
+
+## 177. 2026-11-30：一键安装默认最新版本，`gld update` 换版
+
+安装文档和两个安装脚本的头注释改成默认追 `releases/latest`：Unix 用
+`curl -fsSL https://github.com/xwfe/gld/releases/latest/download/install.sh | sh`，Windows 用
+`irm https://github.com/xwfe/gld/releases/latest/download/install.ps1 | iex`；固定版本写法保留为第二行，
+并注明脚本从 v0.10.0 起才随 Release 上传。`release.yml` 确认把两个脚本拷进 `dist/`，由 `gh release create` 一起上传。
+
+新增 `gld update [--version vX.Y.Z] [--check] [--no-restart] [--force]`。它不自己下载包：目标版本的安装脚本负责
+查 `SHA256SUMS`、试跑和原子替换，`GLD_BASE_URL` 可指到镜像或测试目录（此时必须带 `--version`）。装完后每一步都用
+预先算好的新二进制路径起子进程：有命令在跑就复用 `refuse_while_commands_run` 拦下重启；launchd / systemd 管着时
+分别用 `launchctl kickstart` / `systemctl --user restart`，否则 `daemon restart`；节点自启动仍在就用新二进制再 enable
+一次；最后比较换前换后的工具表指纹，变了提示到连接器点一次 Refresh，macOS 上提示截图功能要重跑 `gld desktop authorize`。
+没有改 daemon `Request` / `Response`，协议号不变。
+
+验证：隔离 `GLD_HOME` 与临时目录里用假 Release（`GLD_BASE_URL=file://…`，包是打印 `gld 9.9.9` 的 stub）跑了
+`--check` 不动二进制、`--version v9.9.9 --no-restart` 只换临时目录里的 gld、坏 `SHA256SUMS` 原字节不动且非零退出、
+目标等于当前版本报「已是最新」。重放到微信合入后的 main 后，全仓 `cargo test --workspace --all-targets --locked`
+78 个目标、1612 passed / 0 failed；严格 Clippy、`cargo fmt --all -- --check`、`git diff --check` 通过，
+`npm test --prefix integrations/wechat`（Node 24.9.0）66 passed / 0 failed / 0 skipped。Linux 上完整测试需要 PATH 里有 `node`；没有换本机 gld，也没有重启本机守护进程。

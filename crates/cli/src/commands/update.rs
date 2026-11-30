@@ -1,0 +1,452 @@
+//! `gld update`：换二进制并按需重启守护进程。下载、校验和原子替换都交给对应版本的安装脚本。
+
+use std::cmp::Ordering;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use gld_daemon::lifecycle::{self, DaemonPaths, DaemonProbe};
+use serde_json::Value;
+
+use super::daemon::{refuse_while_commands_run, Pending};
+use crate::cli::UpdateArgs;
+use crate::error::{CliError, CliResult};
+use crate::output::Output;
+
+const LATEST_RELEASE: &str = "https://github.com/xwfe/gld/releases/latest";
+const RELEASE_DOWNLOAD: &str = "https://github.com/xwfe/gld/releases/download";
+
+struct Target {
+    version: String,
+    base: String,
+    script: String,
+}
+
+#[allow(dead_code)] // launchd 分支只在 macOS 构造。
+enum DaemonManager {
+    Launchd(String),
+    Systemd,
+    Direct,
+}
+
+pub async fn run(args: &UpdateArgs, out: Output) -> CliResult {
+    let target = resolve_target(args)?;
+    let current = format!("v{}", bare_version(gld_core::VERSION));
+    if args.check {
+        if out.json {
+            out.line(
+                serde_json::json!({
+                    "current": current,
+                    "latest": target.version,
+                    "changed": compare_versions(&current, &target.version) != Ordering::Equal,
+                })
+                .to_string(),
+            );
+        } else {
+            out.line(format!("当前 {current}，最新 {}", target.version));
+        }
+        return Ok(());
+    }
+    if compare_versions(&current, &target.version) == Ordering::Equal && !args.force {
+        out.line(format!("已是最新 {}", target.version));
+        return Ok(());
+    }
+
+    let exe = crate::backend::current_executable()?;
+    let exe = exe.canonicalize().unwrap_or(exe);
+    let (install_dir, new_exe) = install_paths(&exe)?;
+    let paths = DaemonPaths::resolve()?;
+    let running = matches!(lifecycle::probe(&paths).await, DaemonProbe::Running(_));
+    let before = running.then(|| fingerprint_with_binary(&exe)).flatten();
+    warn_if_cargo_bin(&install_dir, out);
+
+    run_install_script(&target, &install_dir, out)?;
+    if args.no_restart {
+        out.line(format!(
+            "已把 gld 从 {current} 换成 {}；这次没重启守护进程。",
+            target.version
+        ));
+        print_release_notes(&target.version, out);
+        return Ok(());
+    }
+
+    if running {
+        refuse_while_commands_run(&paths, out, Pending::Update).await?;
+        restart_daemon(&new_exe)?;
+    }
+    refresh_node_autostart(&new_exe, out)?;
+    if running {
+        let after = fingerprint_with_binary(&new_exe);
+        report_fingerprint(before.as_deref(), after.as_deref(), out);
+    }
+    out.line(format!("已把 gld 从 {current} 更新到 {}。", target.version));
+    print_release_notes(&target.version, out);
+    Ok(())
+}
+
+fn resolve_target(args: &UpdateArgs) -> CliResult<Target> {
+    let mirrored = std::env::var("GLD_BASE_URL")
+        .ok()
+        .filter(|value| !value.is_empty());
+    let version = match (&args.version, mirrored.is_some()) {
+        (Some(version), _) => normalize_version(version)?,
+        (None, true) => {
+            return Err(CliError::new(
+                "GLD_BASE_URL 指向镜像时没有 latest 跳转可查；用 --version 指定要装的版本。",
+            ));
+        }
+        (None, false) => resolve_latest()?,
+    };
+    let base = mirrored.unwrap_or_else(|| format!("{RELEASE_DOWNLOAD}/{version}"));
+    let base = base.trim_end_matches('/').to_string();
+    let script = if cfg!(windows) {
+        format!("{base}/install.ps1")
+    } else {
+        format!("{base}/install.sh")
+    };
+    Ok(Target {
+        version,
+        base,
+        script,
+    })
+}
+
+fn normalize_version(raw: &str) -> CliResult<String> {
+    let raw = raw.trim();
+    let bare = raw.strip_prefix('v').unwrap_or(raw);
+    let mut parts = bare.split('.');
+    let valid = (0..3).all(|_| {
+        parts
+            .next()
+            .is_some_and(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+    }) && parts.next().is_none();
+    if !valid {
+        return Err(CliError::new(format!("版本号要像 v0.11.0：{raw}")));
+    }
+    Ok(format!("v{bare}"))
+}
+
+fn bare_version(version: &str) -> &str {
+    version.strip_prefix('v').unwrap_or(version)
+}
+
+fn compare_versions(a: &str, b: &str) -> Ordering {
+    let key = |version: &str| -> [u64; 3] {
+        let mut parts = bare_version(version).split('.');
+        std::array::from_fn(|_| parts.next().and_then(|part| part.parse().ok()).unwrap_or(0))
+    };
+    key(a).cmp(&key(b))
+}
+
+fn tag_from_latest_url(url: &str) -> CliResult<String> {
+    let path = url.split(['?', '#']).next().unwrap_or(url);
+    let tag = path.rsplit('/').next().unwrap_or("");
+    if tag.is_empty() {
+        return Err(CliError::new(format!(
+            "最新版本跳转不像 Release 地址：{url}"
+        )));
+    }
+    normalize_version(tag)
+}
+
+fn resolve_latest() -> CliResult<String> {
+    let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
+    let output = Command::new("curl")
+        .args([
+            "-fsSLI",
+            "-o",
+            null,
+            "-w",
+            "%{url_effective}",
+            LATEST_RELEASE,
+        ])
+        .output()
+        .map_err(|error| CliError::new(format!("运行 curl 查最新版本失败：{error}")))?;
+    if !output.status.success() {
+        return Err(CliError::new(
+            "查不到最新版本，网络能访问 GitHub 吗？也可以用 --version 指定版本。",
+        ));
+    }
+    tag_from_latest_url(&String::from_utf8_lossy(&output.stdout))
+}
+
+fn install_paths(exe: &Path) -> CliResult<(PathBuf, PathBuf)> {
+    let dir = exe
+        .parent()
+        .ok_or_else(|| CliError::new("当前 gld 路径没有父目录"))?
+        .to_path_buf();
+    let name = if cfg!(windows) { "gld.exe" } else { "gld" };
+    Ok((dir.clone(), dir.join(name)))
+}
+
+fn warn_if_cargo_bin(install_dir: &Path, out: Output) {
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from);
+    let Some(home) = home else { return };
+    let cargo = home.join(".cargo").join("bin");
+    let cargo = cargo.canonicalize().unwrap_or(cargo);
+    let dir = install_dir
+        .canonicalize()
+        .unwrap_or_else(|_| install_dir.to_path_buf());
+    if dir == cargo {
+        out.note("当前 gld 在 ~/.cargo/bin；发布版会直接覆盖它，cargo install 的开发版会被换掉。");
+    }
+}
+
+fn run_install_script(target: &Target, install_dir: &Path, out: Output) -> CliResult {
+    let mut command = if cfg!(windows) {
+        let url = target.script.replace('\'', "''");
+        let mut command = Command::new("powershell");
+        command
+            .args([
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+                &format!("irm '{url}' | iex"),
+            ])
+            .env("GLD_VERSION", &target.version)
+            .env("GLD_INSTALL_DIR", install_dir)
+            .env("GLD_BASE_URL", &target.base);
+        command
+    } else {
+        let mut command = Command::new("sh");
+        command
+            .arg("-c")
+            .arg("curl -fsSL \"$1\" | sh")
+            .arg("sh")
+            .arg(&target.script)
+            .env("GLD_VERSION", &target.version)
+            .env("GLD_INSTALL_DIR", install_dir)
+            .env("GLD_BASE_URL", &target.base);
+        command
+    };
+    let output = command.output().map_err(|error| {
+        CliError::new(format!(
+            "运行安装脚本失败：{error}；没换，原来的 gld 还在。"
+        ))
+    })?;
+    if !output.status.success() {
+        let details = if output.stderr.is_empty() {
+            &output.stdout
+        } else {
+            &output.stderr
+        };
+        return Err(CliError::new(format!(
+            "安装脚本失败，没换，原来的 gld 还在。\n{}",
+            String::from_utf8_lossy(details).trim()
+        )));
+    }
+    if !out.json {
+        use std::io::Write;
+        let _ = std::io::stdout().write_all(&output.stdout);
+        let _ = std::io::stderr().write_all(&output.stderr);
+    }
+    Ok(())
+}
+
+fn restart_daemon(new_exe: &Path) -> CliResult {
+    let manager = daemon_manager();
+    for argv in restart_plan(&manager, new_exe) {
+        let mut parts = argv.iter();
+        let program = parts.next().expect("restart argv");
+        let status = Command::new(program)
+            .args(parts)
+            .status()
+            .map_err(|error| CliError::new(format!("运行 {program} 失败：{error}")))?;
+        if !status.success() {
+            return Err(CliError::new(format!(
+                "{program} 没能把守护进程切到新版本；新二进制已装好，稍后跑 gld daemon restart。"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn daemon_manager() -> DaemonManager {
+    #[cfg(target_os = "macos")]
+    {
+        let uid = unsafe { libc::getuid() };
+        let target = format!("gui/{uid}/dev.gld.daemon");
+        if Command::new("launchctl")
+            .args(["print", &target])
+            .status()
+            .is_ok_and(|status| status.success())
+        {
+            return DaemonManager::Launchd(target);
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if Command::new("systemctl")
+            .args(["--user", "is-active", "--quiet", "gld.service"])
+            .status()
+            .is_ok_and(|status| status.success())
+        {
+            return DaemonManager::Systemd;
+        }
+    }
+    DaemonManager::Direct
+}
+
+fn restart_plan(manager: &DaemonManager, new_exe: &Path) -> Vec<Vec<String>> {
+    let exe = new_exe.display().to_string();
+    match manager {
+        DaemonManager::Launchd(target) => vec![
+            vec![exe.clone(), "daemon".into(), "stop".into()],
+            vec!["launchctl".into(), "kickstart".into(), target.clone()],
+        ],
+        DaemonManager::Systemd => vec![vec![
+            "systemctl".into(),
+            "--user".into(),
+            "restart".into(),
+            "gld.service".into(),
+        ]],
+        DaemonManager::Direct => vec![vec![exe, "daemon".into(), "restart".into()]],
+    }
+}
+
+fn refresh_node_autostart(new_exe: &Path, out: Output) -> CliResult {
+    let Ok(config) = gld_core::nodes::local_config::find(None) else {
+        return Ok(());
+    };
+    let Ok(status) = gld_core::nodes::autostart::status(&config) else {
+        return Ok(());
+    };
+    if !status.installed {
+        return Ok(());
+    }
+    let status = Command::new(new_exe)
+        .args(["node", "autostart", "enable", "--config"])
+        .arg(&config)
+        .status()
+        .map_err(|error| CliError::new(format!("运行节点自启动刷新失败：{error}")))?;
+    if !status.success() {
+        return Err(CliError::new(
+            "节点自启动没换上新版；新二进制已装好，可稍后跑 gld node autostart enable。",
+        ));
+    }
+    if !out.json {
+        out.note("节点自启动已改用新二进制。");
+    }
+    Ok(())
+}
+
+fn fingerprint_with_binary(exe: &Path) -> Option<String> {
+    let output = Command::new(exe)
+        .args(["--no-autostart", "--json", "tool", "list", "--served"])
+        .env_remove("GLD_WORKSPACE")
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let value: Value = serde_json::from_slice(&output.stdout).ok()?;
+    let surface = &value["surface"];
+    let count = surface["tool_count"].as_u64()?;
+    let fingerprint = surface["tools_fingerprint"].as_str()?;
+    Some(format!("{count} {fingerprint}"))
+}
+
+fn report_fingerprint(before: Option<&str>, after: Option<&str>, out: Output) {
+    if out.json {
+        return;
+    }
+    match (before, after) {
+        (Some(before), Some(after)) if before == after => {
+            out.line("工具表指纹一致：ChatGPT 什么都不用做。");
+        }
+        (Some(_), Some(_)) => {
+            out.line("工具表指纹变了：到 ChatGPT 连接器设置里点一次 Refresh。");
+        }
+        _ => {
+            out.line("工具表指纹拿不到，不能判断 ChatGPT 要不要 Refresh；不确定就点一次 Refresh。");
+        }
+    }
+    #[cfg(target_os = "macos")]
+    out.note("macOS 上如果用截图功能，重启后跑一次 gld desktop authorize。");
+}
+
+fn print_release_notes(version: &str, out: Output) {
+    if !out.json {
+        out.line(format!(
+            "更新说明：https://github.com/xwfe/gld/releases/tag/{version}"
+        ));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn latest_redirect_yields_a_tag_with_v() {
+        assert_eq!(
+            tag_from_latest_url("https://github.com/xwfe/gld/releases/tag/v0.11.0")
+                .unwrap()
+                .as_str(),
+            "v0.11.0"
+        );
+        assert_eq!(
+            tag_from_latest_url("https://github.com/xwfe/gld/releases/tag/0.11.0?x=1")
+                .unwrap()
+                .as_str(),
+            "v0.11.0"
+        );
+    }
+
+    #[test]
+    fn versions_compare_by_number() {
+        assert_eq!(compare_versions("v0.10.1", "0.10.1"), Ordering::Equal);
+        assert_eq!(compare_versions("v0.10.1", "v0.10.2"), Ordering::Less);
+        assert_eq!(compare_versions("v0.10.10", "v0.10.9"), Ordering::Greater);
+        assert!(normalize_version("0.11.0").unwrap().starts_with('v'));
+        assert!(normalize_version("v0.11").is_err());
+    }
+
+    #[test]
+    fn install_dir_is_the_canonical_exe_parent() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("gld");
+        std::fs::write(&exe, "").unwrap();
+        let (install, new_exe) = install_paths(&exe.canonicalize().unwrap()).unwrap();
+        assert_eq!(install, exe.canonicalize().unwrap().parent().unwrap());
+        assert_eq!(new_exe.file_name().unwrap(), "gld");
+    }
+
+    #[test]
+    fn restart_commands_match_the_documented_managers() {
+        let exe = Path::new("/tmp/gld");
+        assert_eq!(
+            restart_plan(
+                &DaemonManager::Launchd("gui/501/dev.gld.daemon".into()),
+                exe
+            ),
+            vec![
+                vec!["/tmp/gld".to_string(), "daemon".into(), "stop".into()],
+                vec![
+                    "launchctl".into(),
+                    "kickstart".into(),
+                    "gui/501/dev.gld.daemon".into()
+                ],
+            ]
+        );
+        assert_eq!(
+            restart_plan(&DaemonManager::Systemd, exe),
+            vec![vec![
+                String::from("systemctl"),
+                String::from("--user"),
+                String::from("restart"),
+                String::from("gld.service"),
+            ]]
+        );
+        assert_eq!(
+            restart_plan(&DaemonManager::Direct, exe),
+            vec![vec![
+                "/tmp/gld".to_string(),
+                "daemon".into(),
+                "restart".into()
+            ]]
+        );
+    }
+}

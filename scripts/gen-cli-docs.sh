@@ -42,7 +42,7 @@ unset GLD_HOME GLD_WORKSPACE
 # 命令树：一行一个，子命令用空格分隔。
 COMMANDS=(
   ""
-  "start" "stop" "restart" "status" "list" "add" "remove" "prune" "set" "fields" "share" "upgrade"
+  "start" "stop" "restart" "status" "list" "add" "remove" "prune" "set" "fields" "share" "upgrade" "update"
   "remote" "remote add" "remote remove"
   "join"
   "node" "node invite" "node register" "node revoke" "node remove" "node rotate-credential" "node shares" "node run" "node doctor" "node autostart" "node autostart enable" "node autostart disable" "node autostart status"

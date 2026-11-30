@@ -164,6 +164,28 @@ gld --version
 本机从 0.6.0 起每次升级都逐项比对过口令、签名密钥、Client ID、ChatGPT 注册的客户端、公网地址、项目表的指纹，
 全部一致，ChatGPT 用原来注册的客户端直接连上（每次的记录在[审查](reviews/2026-09-23-lifecycle-and-docs-audit.md)里）。
 
+### 一键升级
+
+`gld update` 把下面这些步骤合成一条命令：查最新 Release（或 `--version` 指定），下载**那个版本自己的**
+`install.sh` / `install.ps1`，由脚本核对 `SHA256SUMS`、试跑、原子替换；装完如果守护进程在跑且没有命令在跑，
+就用新二进制重启（launchd / systemd 管着时走对应管理器），刷新节点自启动，比较工具表指纹并告诉你 ChatGPT
+要不要 Refresh。任何一步失败都不动原来的 gld。
+
+```bash
+gld update                    # 装最新发布
+gld update --check            # 只看当前和最新版本
+gld update --version v0.11.0  # 装指定版本
+gld update --no-restart       # 只换二进制，守护进程稍后自己重启
+gld update --force            # 版本相同也重装
+```
+
+- 有命令在跑时它会把二进制换好但不重启，列出命令；跑完再 `gld daemon restart`，确定要停就 `gld daemon restart --force`。
+- 守护进程没在跑就只换二进制，不会替你拉起。
+- `GLD_BASE_URL` 指向镜像或测试目录时必须带 `--version`，脚本也从这个前缀取。
+- 装到 `~/.cargo/bin` 会先提示：发布版会直接覆盖 cargo install 的开发版。
+
+下面的手动步骤保留作 fallback 和核对：排查 `gld update`、从源码装、或者要看清每一步在碰什么时照它做。
+
 ### 不重启换工具实现
 
 `gld daemon upgrade` 让新版本的工具在旧服务旁边起来，端口、隧道、授权都不动，项目闲下来就搬到新版本。**它换不了服务本身的代码**，所以还不是零中断升级。第一次用这个搬项目的功能，要先重启换上带它的版本（0.10.1 和更早的没有）：
@@ -278,7 +300,7 @@ Hub 连过开了 `--run` 的目标机之后，不能只换回不认识这一档�
 连本机项目的调用也一起报 `HUB_UNAVAILABLE`。这时要连数据目录一起回退。
 
 > 注意别和 `gld upgrade` 搞混：那条命令改的是**服务和项目的配置**（端口、认证、公网入口、
-> 项目目录），不升级 gld 自己。升级 gld 只有"换二进制 + `gld daemon restart`"这一条路。
+> 项目目录），不升级 gld 自己。升级 gld 用 `gld update`；`gld upgrade --help` 也会指过来。
 
 ### 从 0.3.0 之前升级：数据目录搬了家
 

@@ -277,11 +277,13 @@ async fn warn_if_screen_capture_broke(paths: &DaemonPaths, out: Output) {
 
 /// 被在跑的命令拦下的是哪个动作，只影响提示的措辞和 `--json` 里的键。
 #[derive(Clone, Copy)]
-enum Pending {
+pub(crate) enum Pending {
     Restart,
     /// `gld daemon stop --if-idle`：launchd / systemd 管着守护进程时，升级是先停、再让它们拉起，
     /// 走不到 `restart` 的检查。
     Stop,
+    /// `gld update`：二进制已经换好，只是不能在命令跑完前重启。
+    Update,
 }
 
 /// 守护进程起的命令还在跑就不重启：重启会把它们（包括开着的 dev server）一起停掉。
@@ -289,7 +291,7 @@ enum Pending {
 /// 以前这一步靠人记着先查，忘了就把正跑着的测试、服务停了。看的是盘上的运行记录，不问
 /// 守护进程：换完二进制、重启之前，守护进程还是旧版，新命令行跟它的协议不一定对得上。
 /// 守护进程不在、不响应时不拦：前者没东西可停，后者本来就要靠重启救。
-async fn refuse_while_commands_run(
+pub(crate) async fn refuse_while_commands_run(
     paths: &DaemonPaths,
     out: Output,
     pending: Pending,
@@ -367,6 +369,11 @@ async fn refuse_while_commands_run(
             "stopped",
             "等命令跑完再停；确定要连命令一起停掉就去掉 --if-idle：gld daemon stop",
         ),
+        Pending::Update => (
+            "重启",
+            "restarted",
+            "新版本已装好；命令跑完后再 gld daemon restart",
+        ),
     };
     let json_rows: Vec<_> = rows.iter().map(|row| row.4.clone()).collect();
     if out.json_or(&json!({ key: false, "running_commands": json_rows })) {
@@ -375,10 +382,14 @@ async fn refuse_while_commands_run(
             rows.len()
         )));
     }
-    let mut message = format!(
-        "有 {} 条命令在跑，{verb}会连命令一起停掉，这次没{verb}：",
-        rows.len()
-    );
+    let mut message = if matches!(pending, Pending::Update) {
+        format!("新版本已装好，但有 {} 条命令在跑，这次没重启：", rows.len())
+    } else {
+        format!(
+            "有 {} 条命令在跑，{verb}会连命令一起停掉，这次没{verb}：",
+            rows.len()
+        )
+    };
     for (name, what, secs, pid, _) in &rows {
         let pid = pid.map(|pid| format!("，pid {pid}")).unwrap_or_default();
         message.push_str(&format!(

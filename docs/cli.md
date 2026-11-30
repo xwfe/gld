@@ -21,6 +21,7 @@ RFC-0004 之前的命令（`ws`、`destroy`、`hub`、`ps`、`tunnel`、`gateway
 - [gld fields](#gld-fields)
 - [gld share](#gld-share)
 - [gld upgrade](#gld-upgrade)
+- [gld update](#gld-update)
 - [gld remote](#gld-remote)
 - [gld remote add](#gld-remote-add)
 - [gld remote remove](#gld-remote-remove)
@@ -126,6 +127,7 @@ Commands:
   fields       列出 set 支持的项目字段及取值（--all 连 GPT Actions 那条线路一起列）
   share        给服务拿一个公网 HTTPS 地址（ChatGPT 只能连公网，127.0.0.1 填进去连不上）
   upgrade      改服务配置（端口 / 认证 / 工具集 / 公网入口），改完自动重启；也能改项目的目录和名称
+  update       换 gld 版本：下载对应 Release 的安装脚本，核对、替换，按需重启守护进程
   remote       远端项目：另一台机器上由 ccnm 管着的 workspace，经 ccnm mcp bridge 访问
   node         原生节点：登记机器，用一条出站连接共享指定项目（默认只读）
   join         用一次性邀请配对，生成目标机的私有节点配置
@@ -734,7 +736,7 @@ Options:
   gld upgrade --off                                 关掉公网入口
   gld upgrade api --path ~/code/api-v2              项目搬了目录
 
-项目的其余字段见 gld fields 与 gld set。
+项目的其余字段见 gld fields 与 gld set。换 gld 版本用 gld update。
 
 Usage: gld upgrade [OPTIONS] [PROJECT]
 
@@ -819,6 +821,58 @@ Options:
 
   -V, --version
           Print version
+```
+
+## gld update
+
+```text
+换 gld 版本：下载对应 Release 的安装脚本，核对、替换，按需重启守护进程
+
+  gld update                  装最新发布
+  gld update --version v0.11.0  装指定版本
+  gld update --check          只看当前和最新版本
+
+ChatGPT 连接器不用删，也不用重新授权；工具表变了才需要在连接器里点一次 Refresh。
+
+Usage: gld update [OPTIONS]
+
+Options:
+      --version <VERSION>
+          装这个版本（v0.11.0 或 0.11.0）；不写就查最新发布
+
+  -w, --workspace <WS>
+          目标项目：id、id 前缀（≥4 位）、名称或路径；省略时按当前目录推断
+
+          [env: GLD_WORKSPACE=]
+
+      --check
+          只打印当前和最新版本，不下载安装
+
+      --json
+          以 JSON 输出结果（脚本友好；提示信息仍走 stderr）
+
+      --no-autostart
+          守护进程未运行时不要自动拉起（需要它时以退出码 3 报错）
+
+      --no-restart
+          只换二进制，不重启守护进程
+
+      --force
+          版本相同也重新安装
+
+      --timeout <SECS>
+          等待守护进程响应的秒数（默认 30，启动服务 / 隧道类为 180）
+
+      --home <DIR>
+          数据目录（等价于环境变量 GLD_HOME，默认 ~/.config/gld）
+
+          [env: GLD_HOME=]
+
+      --no-color
+          关闭彩色输出（也可设置环境变量 NO_COLOR）
+
+  -h, --help
+          Print help (see a summary with '-h')
 ```
 
 ## gld remote

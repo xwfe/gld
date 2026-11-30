@@ -107,7 +107,7 @@ gld ls --reveal               # 公网地址，和授权页要填的"授权口�
 | 看地址和凭据 | `gld ls --reveal` |
 | 停服务 / 再起来 | `gld stop` / `gld start` |
 | 电脑重启后拉起来 | `gld daemon start`，想省掉这步就配[开机自启](docs/daemon.md#开机自启) |
-| 升级 gld | 换二进制再重启，连接器不用动，见[升级](docs/install.md#升级) |
+| 升级 gld | `gld update` 一条命令，连接器不用动，见[升级](docs/install.md#升级) |
 
 ## 出问题了
 
