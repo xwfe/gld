@@ -41,7 +41,6 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png",
 base64 = "0.22"
 percent-encoding = "2"
 sha2 = "0.10"
-shlex = "1"
 shell-words = "1"
 which = "7"
 # 读 Cargo.toml / .cargo/config.toml（list_project_commands）。toexec-skill 已经带进来同一版本，不新增下载。
