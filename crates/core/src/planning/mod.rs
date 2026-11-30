@@ -1,3 +1,4 @@
+pub(crate) mod completion;
 mod model;
 mod service;
 mod store;

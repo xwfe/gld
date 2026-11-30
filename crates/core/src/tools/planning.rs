@@ -1,19 +1,91 @@
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+use crate::planning::completion::{completion_report, CompletionTarget};
 use crate::planning::{
-    GoalStatus, PlanStatus, PlanStepStatus, PlanningService, PLANNING_RELATIVE_PATH,
+    GoalStatus, PlanStatus, PlanStepStatus, PlanningService, PlanningState, PLANNING_RELATIVE_PATH,
 };
 
 use super::context::ToolContext;
 use super::workspace::{tool_ok, WorkspaceError, WorkspaceResult};
 
-pub fn planning_state(ctx: &ToolContext, _args: &Value) -> WorkspaceResult<Value> {
+pub fn planning_state(ctx: &ToolContext, args: &Value) -> WorkspaceResult<Value> {
     let state = service(ctx).state().map_err(storage_error)?;
-    Ok(tool_ok(json!({
+    let completion = if args.get("goal_id").is_some() || args.get("plan_id").is_some() {
+        Some(completion_for(ctx, &state, args)?)
+    } else {
+        None
+    };
+    let mut value = json!({
         "storage_path": PLANNING_RELATIVE_PATH,
         "state": state
+    });
+    if let Some(completion) = completion {
+        value["completion"] = completion;
+    }
+    Ok(tool_ok(value))
+}
+
+pub fn planning_completion(ctx: &ToolContext, args: &Value) -> WorkspaceResult<Value> {
+    if args.as_object().is_some_and(|object| {
+        object
+            .keys()
+            .any(|key| !matches!(key.as_str(), "action" | "goal_id" | "plan_id"))
+    }) {
+        return Err(WorkspaceError::invalid_argument(
+            "completion only accepts goal_id or plan_id; it does not update planning state.",
+        ));
+    }
+    let state = service(ctx).state().map_err(storage_error)?;
+    Ok(tool_ok(json!({
+        "completion": completion_for(ctx, &state, args)?,
+        "storage_path": PLANNING_RELATIVE_PATH
     })))
+}
+
+fn completion_for(
+    ctx: &ToolContext,
+    state: &PlanningState,
+    args: &Value,
+) -> WorkspaceResult<Value> {
+    let (kind, id, target) = match (args.get("goal_id"), args.get("plan_id")) {
+        (Some(_), None) => {
+            let id = required_string(args, "goal_id")?;
+            (
+                "Goal",
+                id,
+                state
+                    .goals
+                    .iter()
+                    .find(|goal| goal.id == id)
+                    .map(CompletionTarget::Goal),
+            )
+        }
+        (None, Some(_)) => {
+            let id = required_string(args, "plan_id")?;
+            (
+                "Plan",
+                id,
+                state
+                    .plans
+                    .iter()
+                    .find(|plan| plan.id == id)
+                    .map(CompletionTarget::Plan),
+            )
+        }
+        _ => {
+            return Err(WorkspaceError::invalid_argument(
+                "completion requires exactly one explicit goal_id or plan_id.",
+            ))
+        }
+    };
+    let target = target.ok_or_else(|| WorkspaceError::Tool {
+        code: "PLANNING_TARGET_NOT_FOUND",
+        message: format!("{kind} {id} is not in this workspace's planning state."),
+        category: "validation",
+        retryable: false,
+    })?;
+    Ok(completion_report(state, target, &ctx.harness))
 }
 
 pub fn create_goal(ctx: &ToolContext, args: &Value) -> WorkspaceResult<Value> {

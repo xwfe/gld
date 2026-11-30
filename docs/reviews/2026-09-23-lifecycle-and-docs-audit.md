@@ -6613,3 +6613,15 @@ RFC-0017 将 D20-A1 拆为四个可验收切片，并新增 B1–B10 的入口�
 源码核对发现 Plan.task_ids 尚无正常关联入口、ExecutionLedger 仅保留最近任务，现有人工 request_review/accept 与 Harness finish 不足以直接当作自治完成门槛。因此首片选择 A1.1 只读结构和记录引用检查，不先创建调度服务或模型进程；完整关联、证据核验和正式完成接线留给 A1.2–A1.4。具体实现与最终门禁另行留证。
 
 文档相对文件链接和 diff 检查通过；无真实模型、微信、在用 grant、部署或推送操作。当前实施状态统一更新 task_plan。
+
+## 171. 2026-11-30：D20-A1.1 只读完成结构与记录引用检查
+
+在现有 planning 模块实现 completion report，并接入 planning_manage 的 completion 动作；原 planning_state 可用显式 goal_id / plan_id 附带同一报告，无目标保持旧回包。目标必须互斥且显式，不自动取聚焦 Goal；completion 不接受写操作参数。工具可见性、授权与 daemon 协议 20 保持，不新增服务、依赖或模型调用。
+
+检查覆盖 criteria、Goal→Plan 的显式关系、步骤、Plan.task_ids 以及任务身份、终态和 pending steps。只使用显式关联，不拿 ExecutionLedger 的最近任务补齐；每次最多读取 100 个任务记录，ID 非法、记录缺失或损坏、身份不符均阻塞。读取失败仅给固定错误码，避免返回其他项目内容或存储异常正文。
+
+返回固定声明 evaluation_only=true、state_changed=false；结构不满足时为 structure_blocked，结构通过也只为 evidence_not_assessed。latest_verification_id 仅作为引用；gaps 明确必需检查、豁免、当前快照、审查与产物尚未核验。没有新增“可完成”结论，也未接管人工 accept 或 Harness finish。docs/concepts 同步说明调用、权限和证据边界。
+
+定向验证：cargo test --locked --offline -p gld-core --lib completion 为 10 passed；既有 tools::manage::tests 为 7 passed，tools::registry::tests 为 8 passed；core fmt 与 diff 检查通过。均使用隔离 GLD_HOME 和临时 CARGO_INCREMENTAL=0。测试覆盖成功、参数错误、目标不存在及空 store 不写规划文件或执行账本；Hub 覆盖只读 grant、跨项目拒绝及 manager 仍不可见；结构测试覆盖旧证据不升级为当前完成证明。
+
+独立源码审查未发现本片新增阻断。另发现既有 planning_manage 缺失或非法 action 在返回 INVALID_ARGUMENT 后仍记执行账本；已对照本片前代码确认，另作独立修复，不将无效动作改为只读授权。全仓最终门禁在后续修复完成后统一运行并留证。本片没有真实微信、模型、部署、在用 grant 或推送操作。

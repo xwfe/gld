@@ -528,7 +528,7 @@ fn planning_manage_schema() -> Value {
     json!({
         "type": "object",
         "properties": {
-            "action": { "type": "string", "enum": ["state", "create_goal", "update_goal", "create_plan", "update_plan", "request_goal_review", "request_plan_review"] },
+            "action": { "type": "string", "enum": crate::tools::manage::PLANNING_ACTIONS, "description": "completion: read-only planning structure and record references; requires exactly one goal_id or plan_id and never completes the target." },
             "goal_id": { "type": "string", "minLength": 1 },
             "plan_id": { "type": "string", "minLength": 1 },
             "title": { "type": "string", "minLength": 1 },
@@ -1188,7 +1188,11 @@ pub fn input_schema(name: &str) -> Value {
         }),
         "planning_state" => json!({
             "type": "object",
-            "properties": {},
+            "properties": {
+                "goal_id": { "type": "string", "minLength": 1, "description": "Optional explicit Goal for a read-only completion structure report; mutually exclusive with plan_id. Evidence validity is not assessed." },
+                "plan_id": { "type": "string", "minLength": 1, "description": "Optional explicit Plan for the same read-only report; mutually exclusive with goal_id." }
+            },
+            "not": { "required": ["goal_id", "plan_id"] },
             "additionalProperties": false
         }),
         "create_goal" => json!({

@@ -1366,6 +1366,45 @@ gld planning goal reject <id> --feedback "兼容性没做"
 **没聚焦 Goal 就切到 goal 模式，AI 会一个字都写不了**并反复报
 `GOAL_CONTEXT_REQUIRED`——这是设计如此，但第一次遇到很容易以为是坏了。
 
+### 只读检查 Goal / Plan 的完成结构
+
+通过 MCP 查询一个明确的 Goal 或 Plan：
+
+```json
+{"action":"completion","goal_id":"<goal-id>"}
+```
+
+上例传给 `planning_manage`；检查 Plan 时将 `goal_id` 换成 `plan_id`。两者必须且只能提供
+一个，不自动选择聚焦 Goal，也不接受更新标题、步骤等写操作参数。目标不在当前项目时返回
+`PLANNING_TARGET_NOT_FOUND`。该查询不会更新规划 revision、执行账本或任务状态，也不会启动
+Agent 或模型。
+
+已有 `planning_state` 工具可见的调用方，也可以传 `{"goal_id":"<goal-id>"}` 或
+`{"plan_id":"<plan-id>"}`，在原回包中取得同一份 `completion`；不传目标时仍返回原来的
+`storage_path` 和 `state`。工具集与授权边界保持：只读 grant 通过它原本可见的
+`planning_state` 查询，不能因此调用整个 `planning_manage`；默认 compact 工具集没有新增
+`planning_state`。
+
+当前检查的是 **规划结构和已有记录引用**，不是最终完成证明：
+
+| 返回内容 | 含义 |
+| --- | --- |
+| `evaluation_only: true`、`state_changed: false` | 本次仅评估，不改变状态 |
+| `assessment: structure_blocked` | criteria、Goal→Plan 关联、步骤、任务关联或任务记录存在未满足项；具体原因见 `blockers` |
+| `assessment: evidence_not_assessed` | 上述结构检查未发现阻塞；当前快照、检查结果、审查和产物仍未核验 |
+| `tasks`、`evidence_assessment.verification_refs` | 显式关联任务的状态及已有验证记录 ID，仅供后续核验引用 |
+| `evidence_assessment.status: not_assessed`、`gaps` | 明示当前缺少的证据核验能力，不能当作“已完成”或“可自动验收” |
+
+Goal 检查验收条目及显式关联的 Plan；Plan 检查步骤及 `Plan.task_ids`，不会拿执行账本里的
+“最近任务”代替关联。读取任务前验证 ID 格式，读取后核对任务 ID 与 workspace ID；缺失、
+损坏、身份不符、未完成、`completed_unverified`、仍有待执行步骤或没有验证引用，都明确
+列为阻塞。一次评估最多读取 100 个任务记录，超出部分同样返回阻塞，不静默跳过。
+
+即使有 `latest_verification_id`，当前也只返回引用，不证明该记录对应最新代码。现有人工
+`request_review` / `accept` / Harness `finish` 行为保持；本能力是
+[RFC-0017 的 A1.1](rfc/0017-main-bot-and-channel-orchestration.md)，显式检查与豁免关联、
+当前快照证据核验和正式完成门槛分别由后续 A1.2–A1.4 交付。
+
 ---
 
 ## 历史会话档案与 history-context
