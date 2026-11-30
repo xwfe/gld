@@ -1,2 +1,4 @@
 # Archify receipts bind local paths and artifact bytes; regenerate them locally.
+# 生成物只在本地重建：交互 HTML 与 delivery 收据都不提交。
+*.html
 *.delivery.json

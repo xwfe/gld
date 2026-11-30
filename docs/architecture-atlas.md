@@ -1,6 +1,6 @@
 # GLD 架构图集
 
-先看运行架构，再按需要打开编译依赖、微信链路、数据归属或主控演进。文档直接展示 SVG；下载或在本机打开同名 HTML，可以缩放、查看组件说明和源码引用，并在相关图之间跳转。
+先看运行架构，再按需要打开编译依赖、微信链路、数据归属或主控演进。文档直接展示 SVG；同名 JSON 是可编辑源文件。需要交互页面时按文末命令在本地生成 HTML，不提交。
 
 本组图由 [Archify](https://archify.si/) 生成，源码证据固定在 GLD 提交 `adf5b507fe3783915ff518fab2d29c61d4d48a6b`（2026-11-30）。图描述该提交的代码和已记录的设计；运行服务的部署与验收进度统一见 [task_plan](../task_plan.md)。文字架构说明见[架构](architecture.md)。
 
@@ -18,7 +18,7 @@
 
 ## 1. 运行架构
 
-[打开交互图](diagrams/gld-architecture/runtime.html) · [查看可编辑源文件](diagrams/gld-architecture/runtime.json)
+[查看可编辑源文件](diagrams/gld-architecture/runtime.json)
 
 ![GLD 运行架构与项目路由](diagrams/gld-architecture/runtime.svg)
 
@@ -38,7 +38,7 @@ Agent 委派和机器 MCP relay 也有各自的授权与配置条件。网络调
 
 ## 2. Rust crate 依赖
 
-[打开交互图](diagrams/gld-architecture/crates.html) · [查看可编辑源文件](diagrams/gld-architecture/crates.json)
+[查看可编辑源文件](diagrams/gld-architecture/crates.json)
 
 ![GLD Rust crate 的直接依赖](diagrams/gld-architecture/crates.svg)
 
@@ -50,7 +50,7 @@ Agent 委派和机器 MCP relay 也有各自的授权与配置条件。网络调
 
 ## 3. 微信消息与授权
 
-[打开交互图](diagrams/gld-architecture/wechat.html) · [查看可编辑源文件](diagrams/gld-architecture/wechat.json)
+[查看可编辑源文件](diagrams/gld-architecture/wechat.json)
 
 ![微信命令、授权与结果回传](diagrams/gld-architecture/wechat.svg)
 
@@ -71,7 +71,7 @@ Agent 委派和机器 MCP relay 也有各自的授权与配置条件。网络调
 
 ## 4. 规划、任务、证据与恢复记录
 
-[打开交互图](diagrams/gld-architecture/records.html) · [查看可编辑源文件](diagrams/gld-architecture/records.json)
+[查看可编辑源文件](diagrams/gld-architecture/records.json)
 
 ![GLD 规划、执行和微信恢复数据的归属](diagrams/gld-architecture/records.svg)
 
@@ -93,7 +93,7 @@ A1.1 从 `Plan.task_ids` 读取的是 **Harness Task**，不是 AgentTask；它�
 
 ## 5. 主控 Bot 与多机目标架构
 
-[打开交互图](diagrams/gld-architecture/orchestration.html) · [查看可编辑源文件](diagrams/gld-architecture/orchestration.json)
+[查看可编辑源文件](diagrams/gld-architecture/orchestration.json)
 
 ![GLD 主控 Bot、多项目与多机的目标职责](diagrams/gld-architecture/orchestration.svg)
 
@@ -107,9 +107,9 @@ A1.1 从 `Plan.task_ids` 读取的是 **Harness Task**，不是 AgentTask；它�
 
 ## 维护与重新生成
 
-每张图保留三份产物：JSON 是可编辑输入，HTML 是自包含交互页面，SVG 用于 Markdown。更新事实时先改 JSON 的语义、源码引用和固定提交，再重新生成 HTML / SVG；不要直接修改导出文件。
+每张图保留两份提交产物：JSON 是可编辑输入，SVG 用于 Markdown。仓库只提交 JSON（可编辑输入）和 SVG（文档用图）；HTML 是生成的中间物和本地交互页面，按下面的命令在本地生成，不提交。更新事实时先改 JSON 的语义、源码引用和固定提交，再重新生成 HTML / SVG；不要直接修改导出文件。
 
-本次使用 Archify 3.3.2，生成器提交为 `fe63737a0e06dc59db4d4e0f11e44bd4c0ff6ffd`。官方 HTML / SVG 中的软件、字体和第三方许可原样保留。生成需要 Node、Git 和可用的 Chrome / Chromium / Edge；成品可离线打开，中文显示由系统字体补齐。
+本次使用 Archify 3.3.2，生成器提交为 `fe63737a0e06dc59db4d4e0f11e44bd4c0ff6ffd`。官方 HTML / SVG 中的软件、字体和第三方许可原样保留。生成需要 Node、Git 和可用的 Chrome / Chromium / Edge；生成的 HTML 可离线打开，中文显示由系统字体补齐。
 
 `meta.repository.link_mode: local-only` 保留仓库、提交、路径和行号，但不生成可能尚未推送的源码网页链接。源码引用仍须验证。使用 SSH 主机别名的开发副本，可另建独立的本地证据 clone，仅在副本设置规范公开 origin；不要修改开发仓库的 remote，也不要用共享 remote 配置的 worktree 代替。
 

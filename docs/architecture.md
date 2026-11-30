@@ -8,11 +8,11 @@
 ## 架构图集
 
 先看下面的常驻服务运行架构，再打开 [Archify 架构图集](architecture-atlas.md)，查看 Rust crate 依赖、微信消息与授权、数据归属以及主控 Bot / 多机演进。
-每张图都保留 SVG、可交互 HTML 和 JSON 源文件；图集固定源码提交，部署与实施进度仍以 task_plan 为准。
+每张图都保留 SVG 和 JSON 源文件（交互 HTML 在本地生成，不提交）；图集固定源码提交，部署与实施进度仍以 task_plan 为准。
 
 ![GLD 常驻服务运行架构](diagrams/gld-architecture/runtime.svg)
 
-[打开交互运行图](diagrams/gld-architecture/runtime.html) · [查看全部五个视图](architecture-atlas.md)
+[查看全部五个视图](architecture-atlas.md)
 
 ## 按信任边界组织 crate
 
