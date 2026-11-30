@@ -364,6 +364,7 @@ ChatGPT 里：Plugins → `+` → Add custom MCP server，**Connection 选 Tunne
 **当前源码：隧道要先绑定 grant，而绑定的命令还没有提供。**隧道密钥现在只证明请求来自这条隧道；
 能用哪些项目、能不能写，取决于隧道绑定的那个 token 类型 grant。没绑定时 `gld share` 会报
 "这条 OpenAI 隧道还没有绑定到 grant"（请求回的是 `403 / TUNNEL_NOT_BOUND`），本地服务照常运行。
+这台机器一个 grant 都还没建过时，报的是"这台机器还没有建过任何 grant"（请求回的是 `503 / AUTH_NOT_READY`），同样不用等到超时。
 绑定命令会随统一的 grant 命令一起提供，在那之前 OpenAI 隧道接不通。
 
 **官方限制：**单个请求从排队到回包最长 120 秒，请求或回包最大 10 MiB，每条隧道每分钟 600 次。

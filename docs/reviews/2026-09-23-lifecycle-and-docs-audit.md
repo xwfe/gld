@@ -6549,6 +6549,28 @@ macOS 隔离全仓回归：77 个目标，1592 passed / 0 failed / 0 ignored；�
 
 macOS 隔离全仓回归：77 个目标，1593 passed / 0 failed / 0 ignored；严格 Clippy 和格式检查通过。
 
+## 167. 2026-11-30：没建过 grant 时 OpenAI 隧道启动的报错
+
+PR #17（§152）合并后，自动审查指出一处漏报：这台机器一个 grant 都没建过时，带隧道密钥的请求回的是
+`503 / AUTH_NOT_READY`，而启动检查只认 `403 / TUNNEL_NOT_BOUND`。结果 `gld start --tunnel openai:…`
+等满 30 秒才报「没就绪」，报错里不提要先有 grant 和绑定。
+
+现在只要 `/readyz` 还没就绪，启动检查就自己探一次本机服务（不看 `/readyz` 的正文）：403 `TUNNEL_NOT_BOUND` 报没绑定，
+503 `AUTH_NOT_READY` 报「这台机器还没有建过任何 grant」，两句都说明绑定命令还没有提供、本地服务不受影响；
+别的回包照旧等到超时。服务端回包没有改。
+
+验证：`crates/cli/tests/openai_tunnel.rs` 的
+`a_tunnel_whose_probe_is_refused_is_reported_and_the_service_keeps_running` 断言这句提示如实出现。
+这个用例里的假 tunnel-client 照 v0.0.18 源码行事：`pkg/mcpclient/fxmodule.go` 的 `isRetryableStartupProbeHTTPError`
+对 429 和 5xx 一直重试，`/readyz` 停在 "mcp startup probe pending"，不会变成 "mcp probe failed"；
+最初只在 "mcp probe failed" 时才探，503 仍会等满 30 秒（PR #22 自动审查指出），所以去掉了对正文的判断。
+以上来自读源码，没有用真实的 tunnel-client 二进制实测。
+
+审查方预审后再改一处：每次启动检查只探一次本机服务，第一次没得到这两种拒绝就不再探。原先每轮（300 毫秒）都探，
+隧道已绑定而 tunnel-client 还在连 OpenAI 时，30 秒里会对本机 `/mcp` 发约 100 次带隧道密钥的 initialize；
+运行中没有绑定入口，这 30 秒里绑定和 grant 不会变，探一次就够。没有加新用例，现有用例覆盖。
+
+
 ## 167. 2026-11-29：微信官方 iLink 文本桥接
 
 用户要求按微信官方 ClawBot 的 iLink 接口接入收发消息。以腾讯官方 `Tencent/openclaw-weixin` 的协议、登录、API、消息类型和 channel 源码为依据，核对基线包版本为 `3.0.0-beta-1`，来源见 `docs/connect-wechat.md`。`integrations/wechat` 是独立 Node ESM 程序，没有 npm 依赖；只通过专用 v1 API token 调用 GLD HTTP MCP，不构造本机操作员身份，不创建第二份任务账本。
