@@ -28,7 +28,7 @@ async function freePort() {
   throw new Error('No isolated test port is available');
 }
 
-test('real GLD token issuance, readonly bridge, rotation and revocation', { timeout: 120000 }, async t => {
+test('real GLD dynamic AllProjects bridge, readonly enforcement, rotation and revocation', { timeout: 120000 }, async t => {
   const binary = process.env.GLD_TEST_BIN;
   assert.ok(typeof binary === 'string' && isAbsolute(binary),
     'GLD_TEST_BIN must explicitly name an absolute test binary; no running daemon is used by default');
@@ -36,6 +36,7 @@ test('real GLD token issuance, readonly bridge, rotation and revocation', { time
   const root = await mkdtemp(join(tmpdir(), 'gw-'));
   const home = join(root, 'h');
   const project = join(root, 'p');
+  const futureProject = join(root, 'p2');
   const bridgeHome = join(root, 'w');
   await Promise.all([mkdir(home), mkdir(project)]);
   const env = { ...process.env, GLD_HOME: home, NO_COLOR: '1' };
@@ -84,9 +85,11 @@ test('real GLD token issuance, readonly bridge, rotation and revocation', { time
   started = true;
   await cli(['start']);
 
-  const issued = await json(['grant', 'add', 'wechat-test-reader', 'wechat-fixture', '--ttl', '1h']);
+  const issued = await json(['grant', 'add', 'wechat-test-reader', '--ttl', '1h']);
   assert.ok(/^gld_token_v1\.[0-9a-f]{32}\.[A-Za-z0-9_-]{43}$/.test(issued.secret),
     'CLI did not issue an API token');
+  assert.deepEqual(issued.grant.scope, { kind: 'all_projects' },
+    'Omitting projects must issue a dynamic AllProjects grant');
   assert.equal(issued.grant.permissions.write, false, 'Fixture must use a readonly grant');
   const endpoint = 'http://127.0.0.1:' + port + '/mcp';
   const transport = [];
@@ -165,6 +168,61 @@ test('real GLD token issuance, readonly bridge, rotation and revocation', { time
   assert.ok(selectedReply.includes('wechat-fixture'));
   assert.equal(store.state.session.workspace.id, projectId);
   assert.ok(transport.some(row => row.tool === 'workspace_context' && row.workspace === projectId));
+
+  // 凭据和客户端保持不变；新增、移除与同名重加均通过正常 CLI 发布到同一个 Hub。
+  await mkdir(futureProject);
+  await writeFile(join(futureProject, 'marker.txt'), 'future-wechat-project\n');
+  await cli(['add', futureProject, '--name', 'wechat-added']);
+  const expanded = await original.callTool('list_workspaces', {});
+  assert.deepEqual(expanded.workspaces.map(item => item.name).sort(), ['wechat-added', 'wechat-fixture']);
+  const futureId = expanded.workspaces.find(item => item.name === 'wechat-added').id;
+  assert.ok(typeof futureId === 'string' && futureId.length > 0 && futureId !== projectId);
+  const expandedReply = await chat('/projects');
+  assert.ok(expandedReply.includes('wechat-added') && expandedReply.includes(futureId),
+    'The existing token and bridge must discover a project added after login');
+  assert.ok((await chat('/use wechat-added')).includes('wechat-added'));
+  assert.equal(store.state.session.workspace.id, futureId);
+  assert.ok((await chat('/use ' + futureId)).includes('wechat-added'));
+  assert.equal(store.state.session.workspace.id, futureId);
+  assert.ok(transport.some(row => row.tool === 'workspace_context' && row.workspace === futureId));
+
+  await cli(['rm', 'wechat-added', '-y']);
+  const removedReply = await chat('/projects');
+  assert.ok(removedReply.includes(projectId) && !removedReply.includes('wechat-added') && !removedReply.includes(futureId),
+    'Removed projects must disappear without restarting or rotating credentials');
+  assert.equal(await readFile(join(futureProject, 'marker.txt'), 'utf8'), 'future-wechat-project\n');
+  await chat('/use wechat-fixture');
+  const contextCallsBeforeMissing = transport.filter(row => row.tool === 'workspace_context').length;
+  for (const selector of ['wechat-added', futureId]) {
+    assert.ok((await chat('/use ' + selector)).includes('PROJECT_NOT_FOUND'));
+    assert.equal(store.state.session.workspace.id, projectId,
+      'A failed selection must not replace the current valid project');
+  }
+  assert.equal(transport.filter(row => row.tool === 'workspace_context').length, contextCallsBeforeMissing,
+    'Missing names and IDs must not be routed to another workspace');
+
+  await cli(['add', futureProject, '--name', 'wechat-added']);
+  const readded = await original.callTool('list_workspaces', {});
+  assert.deepEqual(readded.workspaces.map(item => item.name).sort(), ['wechat-added', 'wechat-fixture']);
+  const readdedId = readded.workspaces.find(item => item.name === 'wechat-added').id;
+  assert.ok(typeof readdedId === 'string' && readdedId.length > 0 && readdedId !== futureId,
+    'A replacement registration must have a new stable ID');
+  const readdedReply = await chat('/projects');
+  assert.ok(readdedReply.includes(readdedId) && !readdedReply.includes(futureId));
+  const contextCallsBeforeStale = transport.filter(row => row.tool === 'workspace_context').length;
+  assert.ok((await chat('/use ' + futureId)).includes('PROJECT_NOT_FOUND'));
+  assert.equal(store.state.session.workspace.id, projectId);
+  assert.equal(transport.filter(row => row.tool === 'workspace_context').length, contextCallsBeforeStale,
+    'A stale ID must not select a new registration that reused the old name');
+  assert.ok((await chat('/use wechat-added')).includes('wechat-added'));
+  assert.equal(store.state.session.workspace.id, readdedId);
+  assert.ok((await chat('/use ' + readdedId)).includes('wechat-added'));
+  assert.equal(store.state.session.workspace.id, readdedId);
+  assert.equal(transport.filter(row => row.method === 'initialize').length, 1,
+    'Project changes must work through the original initialized MCP client');
+  assert.ok(bridge.commands.client === original, 'Project changes must keep the existing MCP client');
+  await chat('/use wechat-fixture');
+
   const deniedReply = await chat('/run this readonly request must never start an Agent');
   assert.ok(deniedReply.includes('MCP_TOOL_UNAVAILABLE'),
     'allowRun cannot override the tools permitted by the real GLD grant');
@@ -192,6 +250,7 @@ test('real GLD token issuance, readonly bridge, rotation and revocation', { time
 
   const rotated = await json(['grant', 'rotate', 'wechat-test-reader', '--ttl', '1h']);
   assert.equal(rotated.grant.id, issued.grant.id, 'Rotation must preserve the grant identity');
+  assert.deepEqual(rotated.grant.scope, issued.grant.scope, 'Rotation must preserve AllProjects scope');
   assert.ok(typeof rotated.secret === 'string' && rotated.secret !== issued.secret,
     'Rotation must issue a new secret');
   await assert.rejects(original.callTool('list_workspaces', {}), { code: 'MCP_UNAUTHORIZED' });
@@ -200,7 +259,8 @@ test('real GLD token issuance, readonly bridge, rotation and revocation', { time
   await replacement.initialize();
   bridge.commands = new ChatCommands(replacement, { allowRun: true, agent: 'wechat-test-agent-never-installed' });
   const afterRotation = await chat('/projects');
-  assert.ok(afterRotation.includes(projectId), 'The rotated token must retain the same allowed project');
+  assert.ok(afterRotation.includes(projectId) && afterRotation.includes(readdedId) && !afterRotation.includes(futureId),
+    'The rotated token must retain the current dynamic project set');
 
   await cli(['grant', 'rm', 'wechat-test-reader']);
   await assert.rejects(replacement.callTool('list_workspaces', {}), { code: 'MCP_UNAUTHORIZED' });

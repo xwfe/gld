@@ -29,26 +29,31 @@ npm test --prefix integrations/wechat
 [升级说明](install.md#升级)和 [D18 计划](../task_plan.md#d18统一客户端授权与动态项目范围)处理。
 以下 `gld` 均指这份匹配版本的命令；尚未安装源码构建时，使用对应构建产物路径调用。
 
-按实际需要创建一份授权。仅列出和选择项目可使用默认只读 token：
+微信作为统一入口，默认连接 Hub 当前和以后登记的全部项目。用于派发任务时，创建一份专用写授权，
+**不在命令后填写项目名**：
+
+```bash
+gld grant add wechat --write --ttl 30d
+```
+
+这份 token 使用动态 AllProjects；之后在 GLD 登记或移除项目，微信侧自动跟随，
+不需要再发 token、重新登录或修改桥接配置。每个项目的工具、命令和 Agent 委派设置仍分别生效。
+只有主动要求固定范围时，才在 `grant add` 后点名项目；Selected 要求协议 20 的 Hub 已运行并登记这些项目。
+
+仅列出和选择项目时，可以省略 `--write`：
 
 ```bash
 gld grant add wechat-view --ttl 30d
 ```
 
 需要 Agent 名单、任务查询或委派时，当前 GLD 会要求工具列表包含 `agent_manage`；
-**只读 grant 会隐藏整个工具，连查询动作也不可用。**例如只开放已登记的 `my-project`：
-
-```bash
-gld grant add wechat-agent my-project --write --ttl 30d
-```
-
-点名项目要求协议 20 的 Hub 已运行并登记该项目。省略项目默认动态包含当前和以后登记的全部项目，
-省略 `--write` 为只读，服务能力默认为空；完整规则见[统一授权](concepts.md#统一授权gld-grant)。
+**只读 grant 会隐藏整个工具，连查询动作也不可用。**全部项目范围和写权限分别控制；
+服务能力默认为空，完整规则见[统一授权](concepts.md#统一授权gld-grant)。
 创建成功只显示一次秘密，把它提供给第 3 步的 `GLD_MCP_TOKEN`。`gld grant ls` 只显示元数据，不能找回秘密。
 需要更换时运行：
 
 ```bash
-gld grant rotate wechat-agent
+gld grant rotate wechat
 ```
 
 也可以用完整 Grant ID，或加 `--ttl 7d` 改期限；省略期限时沿用原有效时长，从轮换时重新计时。
@@ -93,19 +98,14 @@ node integrations/wechat/src/cli.mjs status --home ~/.config/gld-wechat-personal
 export GLD_MCP_URL='http://127.0.0.1:28764/mcp'
 read -r -s GLD_MCP_TOKEN
 export GLD_MCP_TOKEN
-node integrations/wechat/src/cli.mjs run
-```
-
-这是桥接的默认查询模式；它禁止派发和停止，但可查询哪些内容仍取决于 token 所能看到的工具。
-使用带 write 的专用 token 而不加 `--allow-run`，可以查询 Agent 任务，同时保持桥接的派发入口关闭。
-终端显示启动成功后，在微信与已绑定的 ClawBot 私聊中发送 `/help`。
-桥接通过出站 HTTPS 长轮询收消息，不需要为微信配置入站 webhook 或另开公网监听。
-
-准备从微信派发任务时，使用：
-
-```bash
 node integrations/wechat/src/cli.mjs run --allow-run --agent codex
 ```
+
+上面显式开启派发和停止。只查询时，使用 `node integrations/wechat/src/cli.mjs run`；
+查询范围仍取决于 token 所能看到的工具。带 write 的专用 token 配合不加 `--allow-run` 的启动方式，
+可以查询 Agent 任务，同时保持桥接的派发入口关闭。
+终端显示启动成功后，在微信与已绑定的 ClawBot 私聊中发送 `/help`。
+桥接通过出站 HTTPS 长轮询收消息，不需要为微信配置入站 webhook 或另开公网监听。
 
 `--agent` 默认是 `codex`，名称来自项目 `/agents` 返回的名单。
 `--allow-run` 开启桥接侧的派发与停止入口；GLD 的当前授权、项目策略和本机批准仍会逐次检查。
@@ -117,8 +117,8 @@ node integrations/wechat/src/cli.mjs run --allow-run --agent codex
 | 发送内容 | 用途 |
 | --- | --- |
 | `/help` | 查看命令 |
-| `/projects` | 查看当前 token 可访问的项目 |
-| `/use <完整项目名或 ID>` | 选择唯一匹配的项目；同名项目使用完整 ID |
+| `/projects` | 实时查看当前 token 可访问的项目；默认全部当前项目 |
+| `/use <完整项目名或 ID>` | 设置后续消息的默认目标，不改变授权范围；同名项目使用完整 ID |
 | `/agents` | 查看所选项目的 Agent 名单与安装探测提示；需当前授权提供 `agent_manage` |
 | `/tasks` | 查看所选项目中此调用方创建的任务；需当前授权提供 `agent_manage` |
 | `/status [任务 ID]` | 查看指定任务；省略 ID 时查看此会话最近选择的任务；需当前授权提供 `agent_manage` |
@@ -129,8 +129,24 @@ node integrations/wechat/src/cli.mjs run --allow-run --agent codex
 任务派发仅支持列表中 `kind=local` 的项目。原生节点和 CCNM 远端项目不会被静默转成本机任务。
 `/use` 会重新取得授权范围并读取项目上下文，每个后续项目调用都明确携带项目 ID。
 
-一个典型过程是：发送 `/projects`，用 `/use` 选项目，再发送
-`/run 检查这个项目当前失败的测试，给出原因和改动建议`，最后用返回的任务 ID 查询 `/status`。
+**一个微信绑定可以操作多个项目。**`/use` 是会话的默认目标，不是“一次只能运行一个项目”。
+例如先给项目甲派发任务，再切到项目乙继续派发；甲的任务仍运行，状态变化仍会回传：
+
+```text
+/projects
+/use 项目甲
+/run 检查当前失败的测试，给出原因和改动建议
+/use 项目乙
+/run 检查构建失败的原因
+```
+
+当前命令式入口的每条派发仍归属一个明确项目；切回相应项目后，使用 `/tasks` 或 `/status <任务 ID>` 查询。
+它没有把一条自然语言请求自动拆成跨项目计划的能力。多个任务能否同时实际执行，仍由 GLD 和 Agent 的并发策略决定。
+
+项目的增删统一在 GLD 完成。新增项目会出现在下一次 `/projects` 并可直接 `/use`；移除后从列表消失，
+旧项目 ID 不能继续派发。若移除的正是当前默认项目，再给后续任务指定一个仍存在的目标即可；
+不用修改 token、重新绑定微信或手动同步项目列表。这里的自动纳入指 GLD 已登记的项目，不扫描任意新建文件夹。
+
 若项目配置为 `agent-delegation=ask`，仍需在本机执行相应的 `gld agent approve`；
 桥接会保留“等待本机批准”状态。
 

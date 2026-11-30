@@ -9,7 +9,7 @@ An optional, dependency-free Node.js bridge between Weixin iLink and an explicit
 
 ## 场景 / Use cases
 
-在微信查看项目和任务；显式开启执行后，向选定的本机项目派发任务并接收状态变化。
+一份微信绑定操作 GLD 的动态全部项目，项目增删自动跟随；显式开启执行后，向本机项目派发任务并接收状态变化。
 文本私聊接入，完整范围见[使用文档](../../docs/connect-wechat.md)。
 
 ## 用法 / Usage
@@ -22,13 +22,13 @@ node integrations/wechat/src/cli.mjs login
 node integrations/wechat/src/cli.mjs run
 ```
 
-在微信发送 `/help`、`/projects`、`/use <完整项目名或 ID>`。
+在微信发送 `/help`、`/projects`、`/use <完整项目名或 ID>`；`/use` 只设置后续消息的默认目标，其他项目的任务继续运行。
 派发任务需 `run --allow-run`；默认仅查询，默认 Agent 为 `codex`。
 Agent 名单和任务查询也要求 GLD 授权提供 `agent_manage`；只读 token 可列项目和选择项目。
 
 ## 注意 / Notes
 
-- **专用 API token 是接入前置。**使用匹配协议 20 的源码 CLI / daemon，通过 `gld grant add <名称> [项目...] [--write]` 创建；旧运行服务需先按既有升级与 D18 切换安排处理。[完整步骤](../../docs/connect-wechat.md)区分查询权限和桥接执行开关。
+- **专用 API token 是接入前置。**使用匹配协议 20 的源码 CLI / daemon，通过 `gld grant add wechat --write --ttl 30d` 创建默认全部项目的任务授权；仅查项目可省略 `--write`。旧运行服务先按既有升级与 D18 切换安排处理，[完整步骤](../../docs/connect-wechat.md)说明权限和执行开关。
 - `login` 展示官方登录链接，按[接入步骤](../../docs/connect-wechat.md)在本人手机确认；登录材料只保存在本机。
 - 当前范围、异常恢复和真实账号验收步骤均在[使用文档](../../docs/connect-wechat.md)；自动化测试的微信侧使用模拟响应，不代表手机端已收到消息。
 

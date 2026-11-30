@@ -2,13 +2,14 @@ import { McpError } from './mcp.mjs';
 
 const HELP = [
   'GLD 微信桥接',
-  '/projects 查看可访问项目',
-  '/use <完整项目名或 ID> 选择项目',
+  '/projects 实时查看可访问项目',
+  '/use <完整项目名或 ID> 设置后续消息的默认项目',
   '/agents 查看本项目 Agent',
   '/tasks 查看本项目自己的任务',
   '/status [任务 ID] 查看任务结果',
   '/run <任务描述> 派发给配置的 Agent',
   '/stop <任务 ID> 停止指定任务',
+  '切换默认项目不改变授权范围，也不停止其他项目已派发的任务。',
   '派发和停止需本机开启 allowRun，且 GLD 授权与项目配置允许。',
 ].join('\n');
 

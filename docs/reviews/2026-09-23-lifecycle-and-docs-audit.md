@@ -6587,3 +6587,15 @@ Node 24.9.0 下 `npm test --prefix integrations/wechat` 为 **66 passed / 0 fail
 构建期间曾因磁盘耗尽报 OS error 28，属于编译输出空间不足。只清理本仓库可再生的 `target/debug/incremental`，并执行 `cargo clean -p gld -p gld-core --offline`；未删除业务数据、全局缓存或在用二进制。随后仅在验证子进程设置 `CARGO_INCREMENTAL=0`，使用临时 GLD_HOME 完成全仓检查；未改永久构建配置。
 
 当前源码接通和本机隔离证据已齐。真实服务升级、D18 客户端切换和本人微信登录／收发验收仍在 D21-C；本轮未安装运行版本、操作在用 grant、绑定微信、发送真实消息或推送。§167 所记 CI 工作流审批边界保持，工作流未改。
+
+## 169. 2026-11-30：微信默认全部项目与动态目录验收
+
+用户明确微信入口默认操作全部项目，新增和移除应无感知。核对确认统一授权已采用动态 AllProjects：省略项目名即覆盖 Hub 当前及以后登记的项目，每次工具请求读取当前目录；不需要再加桥接白名单或更改 Rust 授权模型。
+
+此前微信使用文档把指定单项目的写授权放在主要示例里，容易把 `/use` 理解为单项目授权。本次将正式派发流程统一为 `gld grant add wechat --write --ttl 30d`；仅查项目的只读形式保留为可选。微信帮助、概念和接入文档明确 `/use` 只设置后续消息的默认目标，其他项目已有任务继续由 GLD 管理。当前仍是每条任务一个明确目标，跨项目自然语言自动规划未实现；全部项目范围不改变项目能力和执行策略。
+
+扩展 `test-gld/authorized-bridge.test.mjs`，通过正常 CLI 签发省略项目参数的 token，断言 `all_projects`。在同一 token、同一个已初始化 McpClient 和 WechatBridge 中，验证新增项目即时可列出和选择；移除后名称与旧 UUID 选择失败且不调用项目上下文；同路径同名重加生成新 UUID，旧 UUID 不误选新登记，当前目录可以继续使用。全过程没有重新初始化 MCP 或为项目变化轮换凭据。此验收覆盖桥接选择与目录更新，不作为所有 Agent 历史任务存储隔离的证明。
+
+原用例的只读拒绝、直接 HTTP 调用仍被服务端拒绝、轮换／撤销后旧 token 401、回复不暴露秘密等断言保持；新用例为 **1 passed / 0 failed / 0 skipped**。默认 Node 套件 **66 passed / 0 failed / 0 skipped**；全仓 Rust **78 个目标 / 1597 passed / 0 failed / 0 ignored**，严格 Clippy、格式检查和 `git diff --check` 通过。运行时沿用隔离 GLD_HOME 和测试端口，Rust 验证仅在子进程关闭增量编译。
+
+本轮没有修改在用授权、绑定微信、发送真实消息、部署或推送。项目变化自动跟随指 GLD 已登记项目的增删；当前微信派发仍限于 `local`，真实微信收发验收仍在 D21-C。
