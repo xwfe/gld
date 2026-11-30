@@ -146,7 +146,7 @@ pub enum Command {
     ///
     ///   gld ls                  服务的地址、凭据（脱敏）和项目表
     ///   gld ls api              项目 api 的配置
-    ///   gld ls --reveal         凭据显示明文
+    ///   gld ls --reveal         凭据显示明文（旧服务凭据不再接入 MCP，揭示仅用于排查）
     #[command(verbatim_doc_comment, visible_alias = "ls")]
     List(ListArgs),
 
@@ -215,7 +215,7 @@ pub enum Command {
 
     /// 改服务配置（端口 / 认证 / 工具集 / 公网入口），改完自动重启；也能改项目的目录和名称
     ///
-    ///   gld upgrade --port 30001 --auth bearer            服务的端口和认证
+    ///   gld upgrade --port 30001                          服务的端口
     ///   gld upgrade --tunnel https://new.example.com/mcp  换公网地址
     ///   gld upgrade --off                                 关掉公网入口
     ///   gld upgrade api --path ~/code/api-v2              项目搬了目录
@@ -1062,7 +1062,7 @@ pub struct UpgradeArgs {
     #[arg(long, value_name = "PORT")]
     pub actions_port: Option<u16>,
 
-    /// 换服务的认证方式：oauth | bearer | noauth
+    /// 换 gld ls 列出的服务凭据项：oauth | bearer | noauth（统一授权下不再决定 MCP 入口怎么认客户端；noauth 已被拒绝）
     #[arg(long, value_name = "AUTH")]
     pub auth: Option<String>,
 
@@ -1380,7 +1380,7 @@ pub struct HubSetArgs {
     /// 本地端口（默认 28764）
     #[arg(long, value_name = "PORT")]
     pub port: Option<u16>,
-    /// 认证方式：oauth | bearer | noauth
+    /// gld ls 列出的服务凭据项：oauth | bearer | noauth（统一授权下不再决定 MCP 入口怎么认客户端；noauth 已被拒绝）
     #[arg(long, value_name = "TYPE")]
     pub auth: Option<String>,
     /// 列给客户端的工具集；成员自己的工具集照样生效，两边取交集
