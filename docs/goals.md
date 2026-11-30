@@ -77,9 +77,7 @@ cargo fmt --all -- --check
 git diff --check
 ```
 
-- `integrations/wechat` 目录存在时（WeChat iLink 合入 main 之后），再跑它的 Node 测试：
-  `cd integrations/wechat && npm test && npm run test:gld`（需 Node ≥ 22.13）。
-  在 wechat 分支上开发时这两条是硬门禁；在还没有这个目录的分支上如实写"不适用"。
+- `integrations/wechat` 的 Node 测试是门禁的一部分：`cd integrations/wechat && npm test && npm run test:gld`（需 Node ≥ 22.13）。
 - 改了命令行帮助的，先跑 `scripts/gen-cli-docs.sh` 再进门禁。
 - 只改文档的提交同样跑全门禁；测试数变了在报告里写新数。
 - 推前 `git fetch`，确认目标分支未动；动了则 rebase 到最新 main 后重跑上述门禁。
@@ -112,13 +110,14 @@ git diff --check
 
 #### A1. WeChat iLink 桥接（审查 §168–§174）
 
+- **状态**：已由 WeChat iLink PR 交付，合入 main 后生效；不再是待办，交付口径如下备查。
 - **目标**：微信 iLink 通道接入 gld，让本人私聊能驱动已授权的项目任务，任务结果回传到微信。
 - **要求**：按官方 iLink 接入文本协议；专用 token 的签发与轮换；消息回执与游标原子保存；
   经授权 MCP 路由项目任务；默认全部项目、动态增删按现有 grant 语义；私聊只认授权本人；
   `integrations/wechat` 是独立 Node 包（≥22.13），不引入 Rust 依赖。
 - **验收**：`integrations/wechat` 的 `npm test` 与 `npm run test:gld` 全过（含真实 GLD
-  授权往返）；未授权身份、越权项目、重复回执都有负测；文档（connect-wechat 等）与
-  task_plan.md、审查 §168–§174 在合并后写成最终状态；合入后按推送规则走一次窗口。
+  授权往返）；未授权身份、越权项目、重复回执都有负测。用法见 [connect-wechat.md](connect-wechat.md)，
+  证据与未验边界见审查 §168–§174。
 
 #### A2. D18 死代码与健康度清理（审查 §175）
 
