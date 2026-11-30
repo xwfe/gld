@@ -28,7 +28,7 @@
 
 工作区（在 gld 里叫项目）、密钥、FRP 配置、全局入口设置全部保留。**有一处不一样**：
 桌面版是一个工作区一个服务，gld 只有一个服务、项目都挂在它下面，所以客户端要改连
-服务的地址（`gld ls` 里那一行），凭据也换成服务的（`gld ls --reveal`）。
+服务的地址（`gld ls` 里那一行），凭据换成统一 grant 的（四种来源见 [connect-clients.md](connect-clients.md)；API token 用 `gld grant add` 签发，其余来源的签发命令随 D 阶段提供）。
 公网入口要重新配一次：`gld share --tunnel …`（见 [connect-clients.md](connect-clients.md)）。
 frpc / cloudflared 需要你自己装（`brew install frpc` / `brew install cloudflared`）。
 gld 不再代管这两个程序——只要它们在 PATH 里就会被自动认出来。

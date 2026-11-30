@@ -150,7 +150,7 @@ dead_code 这类问题能等价地检出来。msvc 目标在 Mac 上编不了：
 ```bash
 export GLD_HOME=$(mktemp -d)                    # 隔离
 gld start /path/to/some/project --port 28766    # 目录没登记过会自动登记
-gld upgrade --auth noauth                       # 省掉 curl 的鉴权头
+# 统一授权下 curl 要带一条 grant 的 API token：Authorization: Bearer <gld_token_v1.…>
 curl --noproxy '*' http://127.0.0.1:28766/mcp   # {"name":"gld-hub",...}
 curl --noproxy '*' -X POST http://127.0.0.1:28766/mcp -H 'content-type: application/json' \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"git_status","arguments":{"workspace":"project"}}}'
@@ -207,7 +207,7 @@ scripts/package.sh          构建 + 打包发布件（CI 也调它）
   重启照样把在跑的命令停掉。
 
 怎么验：本机按[安装 · 升级](install.md#升级)走一遍，比工具表指纹、`gld ls`、`hub.json` 的摘要，
-再让 ChatGPT 调一次，`gld logs` 里应该是原来那个 `auth=oauth:hub:dcr-…`、没有 401。
+再让 ChatGPT 调一次，`gld logs` 里应该是原来那个 `auth=caller-v1:…` 主体标记、没有 401。
 
 重启那零点几秒会断；有命令在跑时 `gld daemon restart` 先拒绝，加 `--force` 才连命令一起停掉。让在跑的命令和请求都不断的交接方案在 [RFC-0008](rfc/0008-continuous-upgrades.md)，还没实现。
 

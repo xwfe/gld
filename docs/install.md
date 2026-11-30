@@ -129,7 +129,16 @@ gld --version
 
 ## 升级
 
-**升级就是换二进制、重启守护进程。ChatGPT 连接器不用删，也不用重新授权。** 连接器靠的口令、令牌签名
+**升级就是换二进制、重启守护进程。ChatGPT 连接器不用删，也不用重新授权。**
+
+> **一次性例外：升到统一授权（D18）版本会断开所有已连接的客户端。**旧 `oauth_password`、旧 `bearer_token`
+> 和旧 `grant browser` 地址不绑任何 grant，升级后一律 401；授权文件未初始化时 `/mcp` 回 503。
+> 升到这个版本要：为每个客户端重建 grant 并重新签发凭据（OAuth 客户端在授权页填新确认口令，连接器不用删），
+> URL 地址换成 `/mcp/connect/<secret>`；API token 已能用 `gld grant add` / `rotate` 签发（协议 20），
+> OAuth 确认口令、URL 地址和隧道绑定的创建命令仍随 D 阶段提供，没接通前这几类无法恢复接入。
+> 这是一次性切换，之后的升级照旧无感；背景见 [RFC-0015](rfc/0015-unified-client-access.md)。
+
+连接器靠的口令、令牌签名
 密钥、ChatGPT 动态注册的客户端（`data/oauth-clients/hub.json`）、公网地址都在数据目录 `~/.config/gld`
 和服务配置里，换二进制碰不到它们。**唯一可能要做的是点一次 Refresh**：新版改了工具表时 ChatGPT 不会
 自己重拉。要不要点，比一下升级前后的工具表指纹就知道（下面第 2 步和"换完核对"）。
@@ -239,7 +248,7 @@ gld health                               # 本地、公网 /mcp，OAuth 元数�
 **`gld ls` 里的 Client ID 不是 ChatGPT 用的那个。** ChatGPT 建连接器时自己注册了一个 `dcr-…` 开头的
 客户端，记在 `data/oauth-clients/hub.json`，`gld ls` 不显示它。升级不碰这个文件；想确认就在第 2 步和换完后各跑一次
 `shasum -a 256 ~/.config/gld/data/oauth-clients/hub.json`，两次一样就是它没动。最直接的证据是 ChatGPT
-下一次调用：`gld logs` 里那一行带着原来的 `auth=oauth:hub:dcr-…`，没有 401。
+下一次调用：`gld logs` 里那一行带着这条连接器自己的 `auth=caller-v1:…` 主体标记，没有 401。
 
 **版本号没变时，命令行可能不提醒你重启。** 命令行只比版本号和协议号：两样都没变的新构建，换完二进制
 不重启，守护进程接着跑旧代码，**不报任何错**，只有新加的命令会报一句 `` unknown variant `…` ``
@@ -299,6 +308,6 @@ rm "$HOME/.local/bin/gld" # 按实际安装位置调整；源码安装可用 car
 rm -rf ~/.config/gld              # 配置和密钥，删了就找不回来了
 ```
 
-`~/.config/gld/data/profiles.json` 是所有密钥的唯一副本，删之前想清楚——
-细节见 [security.md](security.md#密钥存在哪丢了会怎样)。
+`~/.config/gld/data/profiles.json` 存着服务凭据和签名密钥，新授权存在 `access/v1/grants.json`，
+删之前想清楚——细节见 [security.md](security.md#密钥存在哪丢了会怎样)。
 项目目录里的 `.gld/` 和 `docs/history-session/` 属于项目本身，不在这里删。

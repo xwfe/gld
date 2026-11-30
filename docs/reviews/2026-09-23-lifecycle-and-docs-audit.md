@@ -6707,3 +6707,24 @@ D18 统一授权切换（RFC-0015）合并后，旧 bearer / oauth_password 的�
 推送前预审（审查会话审阅 bundle b71e617）补两处，均以新提交追加、未改已审阅的提交：本节首段的 PR 号更正——隧道绑定是 #17（§152），#22 是无 grant 启动提示（§167）；`verify_oauth_bearer_header` 不再用 expect 取已确认的 Authorization 头，改为 let-else，前置计数检查若日后被改坏也只回 401，不 panic。
 
 验证：rebase 后的头（main 3f4c221 之上），新隔离 `GLD_HOME` 下 `cargo test --workspace --all-targets --locked` 78 个目标、1605 passed / 0 failed / 0 ignored；`cargo clippy --workspace --all-targets --locked -- -D warnings`、`cargo fmt --all -- --check`、`git diff --check origin/main...HEAD` 均通过；`integrations/wechat` 的 `npm test` 66/66 通过，`npm run test:gld`（`GLD_TEST_BIN` 指向本次构建的 gld）1/1 通过。审查会话在 b71e617 的全量跑里，`tunnel::frp::client::tests::an_frpc_older_than_the_toml_format_is_rejected_with_the_reason` 偶发失败过一次（假 frpc 返回 Ok）；本分支不涉及 tunnel，单独重跑 5/5 通过，原因未查，按并发偶发处理，未改代码（已记 task_plan 待办）。未换本机二进制、未重启守护进程；推送按 xwfe 账号 3 小时节奏经 Poke 排期。
+||||||| parent of a4d09c2 (docs: 对账 D18-A/B 与 token 签发命令后的接入现状)
+
+
+## 176. 2026-12-01：文档对账统一授权（D18-A/B/D 部分）后的接入现状
+
+认领 D18 文档审计（24 处 + QA1/QA2），按当时源码逐条核实再改，一次文档 PR。
+
+- A1–6：concepts/security 的顶部横幅与「三种新凭据的客户端接入尚未完成」表改为按行如实：token/OAuth/URL 已接通验证、隧道按 B3.5 绑定、签发 CLI 属 D；token 的签发/轮换 CLI 已接通（协议 20）与「OAuth/URL/隧道签发未接通」分开写。
+- B7–9：URL 预检同时核对秘密和 Origin；错误 401 `AUTHENTICATION_FAILED` / 403 `ORIGIN_NOT_ALLOWED` / 400 `INVALID_ORIGIN`；路径 `/mcp/connect/<secret>`。
+- C10–16：connect-clients.md 全文重写，旧流程整段删掉，头部一句链接 v0.10.1 归档版；正文只有四种凭据来源、错误表；API token 写已可 `grant add`/`rotate` 签发（协议 20），OAuth/URL 签发与隧道绑定命令仍待 D，无凭据再明写 `gld ls --reveal` 只能用于排查。
+- 17 + QA2：`gld grant` 帮助已由 PR #23 改成专用 token 命令口径（add/rotate，无 --reveal、无旧口令说法）；本 PR 补齐 `--auth` 两处、`ls --reveal` 和 upgrade 示例的过期帮助，cli.md 用 `scripts/gen-cli-docs.sh` 重新生成。
+- 18：install.md 加一次性破坏性升级警示（重建 grant、重新授权，RFC-0015）。
+- 19/20：日志主体标记统一写 `auth=caller-v1:…`（源 `crates/policy/src/caller.rs`），授权文件写 `access/v1/grants.json`。
+- 22：503 `AUTH_NOT_READY` 只在授权文件未初始化时返回；建过又全部撤销是 401（源 `crates/host/src/mcp.rs`）。
+- 23：security.md 补单工作区 URL 越权 403 `PROJECT_ACCESS_DENIED`。
+- 节点错误表补写现已存在的 `NODE_RESULT_UNKNOWN`、`NODE_OUTCOME_UNKNOWN`、`NODE_TOOL_UNSUPPORTED`、`NODE_ARGUMENT_UNSUPPORTED`、`NODE_PROJECT_READ_ONLY`；task_plan 记 D18-C 节点错误契约收口和「单工作区 MCP 监听器没有 CLI 启动入口」两条待办。
+- QA1：对 hyper 0.14 的 httparse 1.10 源码核实，头部值前后空白在解析时被剥掉；security.md 写为「按 HTTP 头空白剥离后逐字符比较」。
+- PR #12 遗留：OAuth 发现一节补一句「换公网地址后要 `gateway start`（或重启隧道）才生效，中间发现链接已指向新地址」。
+
+对照过期的说法（「D18-A 网络 MCP 尚未开放 / HTTP 适配仍待接通」类）在 concepts.md、project-lifecycle.md、security.md、development.md、migrate-from-desktop.md、troubleshooting.md 同步改掉；仍属实的「未建 grant 时 503」「绑定命令还没有提供」保留。本地全量测试 / clippy / fmt 在提交前跑，数字见该 PR 描述。
+ (docs: 对账 D18-A/B 与 token 签发命令后的接入现状)

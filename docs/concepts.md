@@ -113,8 +113,8 @@ gld prune             # 列完问一次，确认后删（-y 不问）
 
 转换文件、整理临时资料等任务没有代码项目时，可以让 gld 创建专用执行目录，复用已有文件和命令工具。
 用户不用 `gld add`、新建 Git 仓库，也不用给每次任务单独配置连接器。
-**此能力默认关闭。D18-A 保留托管空间内核和配置，网络创建入口仍被 AUTH_NOT_READY 阻断；**
-下面描述内核已有行为，客户端接入须等新 grant 的服务能力与网络验证接通。配置仍由本机操作员管理：
+**此能力默认关闭。**网络创建入口已接通：它要求调用方的 grant 带 `managed_workspaces` 服务能力和 write，
+且服务开关打开；不满足就是普通的拒绝（未初始化授权时是 `503 / AUTH_NOT_READY`）。配置仍由本机操作员管理：
 
 ```bash
 gld upgrade --work-sessions true    # 由本机操作者开启；沿用现有 upgrade 配置与服务重启流程
@@ -580,6 +580,10 @@ gld node run --config node.json
 | `NODE_REQUEST_TOO_LARGE` | 请求超出节点消息上限，在写入网络前拒绝 |
 | `NODE_RESPONSE_TOO_LARGE` | 读结果超过 8 MiB，连接保留；减小读取范围再试 |
 | `NODE_OUTCOME_UNKNOWN` | 已进入发送/等待阶段，但未收到有效回复；本次结果未知，不自动补发 |
+| `NODE_RESULT_UNKNOWN` | Hub 经节点桥没有拿到结果（如服务没在跑）；调用可能已在节点上执行过，不自动重发 |
+| `NODE_TOOL_UNSUPPORTED` | 这个节点不提供该工具；未发送 |
+| `NODE_ARGUMENT_UNSUPPORTED` | 节点不接受所给的某个参数；未发送 |
+| `NODE_PROJECT_READ_ONLY` | 该节点项目只读（目标机只读共享或 grant 没有 write）；补丁未执行 |
 
 断线不会重放请求。如果提交补丁后得到 `NODE_OUTCOME_UNKNOWN`，它可能已经落盘；重连后先读回文件核实，不要直接重发。
 
@@ -713,7 +717,8 @@ coding 会话采用前述 2 分钟 / 挂后台命令 10 分钟的规则。
 另外四条：
 
 - **所有网络 MCP 调用都需要明确的 grant。** 单工作区、loopback 和隧道都没有“缺少 grant 就全权”的例外。
-  项目自己的 Actions 凭据不会变成 MCP 授权；尚未建立新授权时，MCP 返回 `AUTH_NOT_READY`。
+  项目自己的 Actions 凭据不会变成 MCP 授权；授权文件未初始化时 MCP 网络入口统一返回 `503 / AUTH_NOT_READY`，
+  初始化后缺 grant、凭据不对都是 401。
 - **不在服务里的项目，AI 看不见。** 填它的名字和填一个不存在的名字，报错一模一样，
   `list_workspaces` 里也没有它。
 - **日志各记各的。** 对 api 的请求记在 api 自己的请求日志里（带 `[hub]` 前缀，
@@ -832,7 +837,8 @@ pending 从注册时间算 24 小时，过期按不存在处理。授权码兑�
 401 里的发现链接、well-known 元数据、授权页和 token 端点的地址，每次请求都按当前配置重算：
 手填公网地址、FRP、命名 Cloudflare 和全局入口都以配置为准，`gld gateway start` 换了入口地址或关掉入口后，
 不用重启服务，发现链接就指向新地址（算不出来时按请求的 Host 生成，直连时是 127.0.0.1 加端口）。
-地址要等隧道起来才知道的（Cloudflare 临时隧道、OpenAI 隧道）例外，用启动时或隧道写回的运行时地址。
+注意顺序：`gateway set --public-url` 或 `frp update` 改完配置后要 `gateway start`（或重启隧道）新地址才对外可用，
+中间这段发现链接已经指向新地址。地址要等隧道起来才知道的（Cloudflare 临时隧道、OpenAI 隧道）例外，用启动时或隧道写回的运行时地址。
 
 每次 `/mcp` 请求和每次 refresh，宿主都重新核对签名、用途、受众、期限、client 是否仍已注册，
 并对照当前授权：grant 必须有效，修订号必须和 token 里的一致。任何一项不符就是 401（refresh 是 `invalid_grant`），
@@ -843,7 +849,7 @@ pending 从注册时间算 24 小时，过期按不存在处理。授权码兑�
 - **撤销了 grant**：下一个请求就是 401，refresh 和重新授权都不行；需要新建 grant。
 - **服务重启**：注册表和签名密钥都在磁盘上，已签发的 token 继续有效，不用重新授权。
 - **同一修订号内 refresh 可以重复使用**，直到 90 天到期；怀疑 refresh 泄露时轮换或撤销 grant。
-- 一条授权都没建过时，`/mcp` 和 URL 入口对所有来源返回 `503 / AUTH_NOT_READY`（隧道密钥不对时仍是 401，见下）。
+- 授权文件未初始化时（一台 grant 都没建过的机器），`/mcp` 和 URL 入口对所有来源返回 `503 / AUTH_NOT_READY`；建过又全部撤销后是 401。隧道密钥不对同样是 401，见下。
 
 OpenAI 隧道转发进来的请求带请求头 `X-Gld-Tunnel-Key`。这把隧道密钥只证明"请求是这条隧道转来的"，本身不带任何权限。
 隧道要先**绑定**到一个 token 用途的 grant，绑定记在同一份授权文件（`access/v1/grants.json` 的 `tunnel_bindings`）里：
@@ -1810,7 +1816,7 @@ arguments={"url":"http://127.0.0.1:5179/"}` → `browser_snapshot` 给出页面�
 - `--allowed-origins` 不是安全边界，Playwright 自己的说明写着它不管重定向；它防的是 AI 手滑打开外网。
 - `browser_evaluate` 还在：它在页面里跑 JavaScript，受浏览器自己的沙箱和上面的 origin 限制，不在 Playwright 进程里。
 - 这条 server 属于整台机器，不属于哪个项目；新授权要求显式 `machine_mcp` 服务能力，实际调用还要求 write。
-  默认 [grant](#统一授权gld-grant)、URL 和 Actions 均不获得它；D18-A 网络接入仍未开放。
+  默认 [grant](#统一授权gld-grant)、URL 和 Actions 均不获得它；带 `machine_mcp` 和 write 的 grant 可经网络调用。
   它拿到的是守护进程的全部环境变量，不像项目命令那样扣掉像密钥的。
 - 截图、快照存在 `cwd` 那个目录里，不在项目里，要留作证据得另存。截图不证明 console 没报错，要看 `browser_console_messages`。
 - `@latest` 每次起都会去 npm 查一次新版本（要联网）；想固定版本就写成 `@playwright/mcp@0.0.83` 这样。新版本可能加新的
