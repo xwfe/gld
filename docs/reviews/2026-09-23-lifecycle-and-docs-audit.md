@@ -6569,3 +6569,121 @@ PR #17（§152）合并后，自动审查指出一处漏报：这台机器一个
 审查方预审后再改一处：每次启动检查只探一次本机服务，第一次没得到这两种拒绝就不再探。原先每轮（300 毫秒）都探，
 隧道已绑定而 tunnel-client 还在连 OpenAI 时，30 秒里会对本机 `/mcp` 发约 100 次带隧道密钥的 initialize；
 运行中没有绑定入口，这 30 秒里绑定和 grant 不会变，探一次就够。没有加新用例，现有用例覆盖。
+
+
+## 168. 2026-11-29：微信官方 iLink 文本桥接
+
+用户要求按微信官方 ClawBot 的 iLink 接口接入收发消息。以腾讯官方 `Tencent/openclaw-weixin` 的协议、登录、API、消息类型和 channel 源码为依据，核对基线包版本为 `3.0.0-beta-1`，来源见 `docs/connect-wechat.md`。`integrations/wechat` 是独立 Node ESM 程序，没有 npm 依赖；只通过专用 v1 API token 调用 GLD HTTP MCP，不构造本机操作员身份，不创建第二份任务账本。
+
+协议覆盖 POST 自绑定、PIN、官方域路由、长轮询、无损 uint64 消息 ID、按上下文回复和失效处理。只接绑定者本人私聊；明确开启后才允许在本机项目派发或停止 Agent，已有本机审批与结果审核保持。原始消息和游标同次原子保存；执行、发送前落中间态，崩溃或回包丢失转为结果未知，不自动重放。未知记录不参加普通回执淘汰。
+
+独立审查发现并修复三点：补 `confirmed_but_need_verifycode` 状态；保留超过 256 条普通回执之后的未知记录，避免重投再次执行；Agent `installed` 仅是 PATH 探测提示，桥接只核对允许名单，不额外拒绝启动。相关回归均已加入。
+
+Node 24.9.0 下 `npm test --prefix integrations/wechat` 为 **66 passed / 0 failed / 0 skipped**。包括两个真实回环 HTTP 适配端之间的项目选择、一次委派、审核状态回传、同消息重投和撤权拒绝；服务端为合成 fixture，不是微信账号或在用 GLD 服务。测试状态目录与凭据均隔离；CLI 帮助及 `git diff --check` 通过。
+
+本轮工具摩擦：`exec_command` 的 `rg` 被白名单拒绝，改用 `list_files/search_text`；`task_manage action=status` 拒绝了 schema 里通用的 `max_bytes` 参数，后续按工具返回的无任务模式继续。包含 `.github/workflows/ci.yml` 的补丁因 `DANGEROUS_OPERATION_REQUIRES_CONFIRMATION` 整体被拒，确认无部分写入后，仅重做普通代码和文档部分；CI 工作流未修改。
+
+该记录只证明源码和隔离测试。专用 token 正常签发入口仍是接通前置，实际进度统一记入 D18-D / D21；没有绑定真实微信、发送真实消息、操作在用 grant、换装或推送。
+
+## 169. 2026-11-29：微信桥接的专用 token 入口与完整验证
+
+补齐 D21 接通所需的 D18-D 专用 API token 命令：`grant add` 默认动态 All、只读、不含 service-access、有效期 30 天；指定项目从运行中的真实 Hub 解析；`grant rotate` 保持 GrantId / CallerId，只替换凭据，省略期限时沿用原有效时长并从轮换时重新计时。成功创建／轮换只交付一次秘密，列表不返回秘密或摘要。无监听器时可先创建动态 All；Selected 明确要求先运行 Hub，不另建空目录或第二个授权存储。
+
+新增显式 token 创建／轮换 IPC，daemon 协议由 19 升到 **20**；generation / state 仍是 2 / 2。轮换检查凭据类型后按稳定 GrantId 提交，避免名称删除重用影响另一个 grant。OAuth/URL、service-access、隧道绑定命令和旧 DTO 清理仍待后续分片；这不是整个 D18-D 或生产切换完成。CLI 帮助与生成脚本包含 rotate，当前概念、架构、接入和 RFC 的阶段说明已对齐。
+
+新增 3 个正常 CLI / 真实 HTTP 测试，覆盖首次签发前 503、签发后同端口变为 200；默认只读与未来项目动态纳入；Selected、显式写入、期限和非法输入；在线轮换旧 token 401、新 token 仍可读取原命令会话；跨 grant 隔离、再次轮换和撤销。沿用真实守护进程、Hub 与授权存储，未直接写测试凭据绕过正常入口。
+
+新增桥接对真实 GLD 的独立集成测试入口 `npm run test:gld --prefix integrations/wechat`，必须显式指定 `GLD_TEST_BIN`，每次使用临时项目、GLD_HOME 和独立回环端口。微信侧仅为 iLink fixture；真实 GLD 侧通过正常 CLI 签发、轮换、撤销，验证项目查询／选择、服务端拒绝只读授权调用 `agent_manage`、旧 token 和撤销后 token 返回 401，以及回复不包含凭据。无真实 Agent 调用、微信账号或手机送达。
+
+最终构建下验证结果：
+
+| 检查 | 结果 |
+| --- | --- |
+| `cargo test --workspace --all-targets --locked` | 78 个目标，1597 passed / 0 failed / 0 ignored |
+| `cargo clippy --workspace --all-targets --locked -- -D warnings` | 通过 |
+| `cargo fmt --all -- --check` | 通过 |
+| `scripts/gen-cli-docs.sh` | 通过，`docs/cli.md` 已重新生成 |
+| `npm test --prefix integrations/wechat`（Node 24.9.0） | 66 passed / 0 failed / 0 skipped |
+| 独立 `test:gld`（最终构建） | 1 passed / 0 failed / 0 skipped |
+
+构建期间曾因磁盘耗尽报 OS error 28，属于编译输出空间不足。只清理本仓库可再生的 `target/debug/incremental`，并执行 `cargo clean -p gld -p gld-core --offline`；未删除业务数据、全局缓存或在用二进制。随后仅在验证子进程设置 `CARGO_INCREMENTAL=0`，使用临时 GLD_HOME 完成全仓检查；未改永久构建配置。
+
+当前源码接通和本机隔离证据已齐。真实服务升级、D18 客户端切换和本人微信登录／收发验收仍在 D21-C；本轮未安装运行版本、操作在用 grant、绑定微信、发送真实消息或推送。§168 所记 CI 工作流审批边界保持，工作流未改。
+
+## 170. 2026-11-30：微信默认全部项目与动态目录验收
+
+用户明确微信入口默认操作全部项目，新增和移除应无感知。核对确认统一授权已采用动态 AllProjects：省略项目名即覆盖 Hub 当前及以后登记的项目，每次工具请求读取当前目录；不需要再加桥接白名单或更改 Rust 授权模型。
+
+此前微信使用文档把指定单项目的写授权放在主要示例里，容易把 `/use` 理解为单项目授权。本次将正式派发流程统一为 `gld grant add wechat --write --ttl 30d`；仅查项目的只读形式保留为可选。微信帮助、概念和接入文档明确 `/use` 只设置后续消息的默认目标，其他项目已有任务继续由 GLD 管理。当前仍是每条任务一个明确目标，跨项目自然语言自动规划未实现；全部项目范围不改变项目能力和执行策略。
+
+扩展 `test-gld/authorized-bridge.test.mjs`，通过正常 CLI 签发省略项目参数的 token，断言 `all_projects`。在同一 token、同一个已初始化 McpClient 和 WechatBridge 中，验证新增项目即时可列出和选择；移除后名称与旧 UUID 选择失败且不调用项目上下文；同路径同名重加生成新 UUID，旧 UUID 不误选新登记，当前目录可以继续使用。全过程没有重新初始化 MCP 或为项目变化轮换凭据。此验收覆盖桥接选择与目录更新，不作为所有 Agent 历史任务存储隔离的证明。
+
+原用例的只读拒绝、直接 HTTP 调用仍被服务端拒绝、轮换／撤销后旧 token 401、回复不暴露秘密等断言保持；新用例为 **1 passed / 0 failed / 0 skipped**。默认 Node 套件 **66 passed / 0 failed / 0 skipped**；全仓 Rust **78 个目标 / 1597 passed / 0 failed / 0 ignored**，严格 Clippy、格式检查和 `git diff --check` 通过。运行时沿用隔离 GLD_HOME 和测试端口，Rust 验证仅在子进程关闭增量编译。
+
+本轮没有修改在用授权、绑定微信、发送真实消息、部署或推送。项目变化自动跟随指 GLD 已登记项目的增删；当前微信派发仍限于 `local`，真实微信收发验收仍在 D21-C。
+
+## 171. 2026-11-30：统一主控 Bot 的文档和实施拆分
+
+用户在核对微信消息流转后，要求落实可选主控 Bot 的方案、详细拆解任务并继续推进。沿用 RFC-0016 的 D20 归属，新增 RFC-0017：主控负责会话、自然语言提案、模型选择、多项目协调和推进；D21 保留微信收发与恢复；D19 保留执行节点与能力。模型和 provider 凭据放在允许访问模型服务的工作机，执行节点只得到限定输入。
+
+RFC-0017 将 D20-A1 拆为四个可验收切片，并新增 B1–B10 的入口到真实试点计划。每片列出依赖、改动和验收；A2–A6 的既有定义继续引用 RFC-0016，不重复造机器表或任务账本。默认动态 AllProjects、稳定调用方、逐请求权限、原项目任务引用和人工审批保持。特别明确 token 的 credential ID 不是稳定 GrantId，对话摘要也需在撤权后重新裁剪。
+
+独立审查指出 A3/A4 仍依赖完整 A1、B5 持久化协调依赖 A3。已将 A1.4 排在 A3 前，并明确 A3 之前只交付不落入协调账本的提案，避免实施顺序绕过原前置。
+
+微信接入文档补充当前直连命令模式的真实流转：查询本身不发起新的模型请求；任务需经过执行开关、授权和项目审批，实际模型调用由 Agent 决定。当前命令链路与目标主控模式分别描述，不将规划中的自然语言路由当作已上线功能。
+
+源码核对发现 Plan.task_ids 尚无正常关联入口、ExecutionLedger 仅保留最近任务，现有人工 request_review/accept 与 Harness finish 不足以直接当作自治完成门槛。因此首片选择 A1.1 只读结构和记录引用检查，不先创建调度服务或模型进程；完整关联、证据核验和正式完成接线留给 A1.2–A1.4。具体实现与最终门禁另行留证。
+
+文档相对文件链接和 diff 检查通过；无真实模型、微信、在用 grant、部署或推送操作。当前实施状态统一更新 task_plan。
+
+## 172. 2026-11-30：D20-A1.1 只读完成结构与记录引用检查
+
+在现有 planning 模块实现 completion report，并接入 planning_manage 的 completion 动作；原 planning_state 可用显式 goal_id / plan_id 附带同一报告，无目标保持旧回包。目标必须互斥且显式，不自动取聚焦 Goal；completion 不接受写操作参数。工具可见性、授权与 daemon 协议 20 保持，不新增服务、依赖或模型调用。
+
+检查覆盖 criteria、Goal→Plan 的显式关系、步骤、Plan.task_ids 以及任务身份、终态和 pending steps。只使用显式关联，不拿 ExecutionLedger 的最近任务补齐；每次最多读取 100 个任务记录，ID 非法、记录缺失或损坏、身份不符均阻塞。读取失败仅给固定错误码，避免返回其他项目内容或存储异常正文。
+
+返回固定声明 evaluation_only=true、state_changed=false；结构不满足时为 structure_blocked，结构通过也只为 evidence_not_assessed。latest_verification_id 仅作为引用；gaps 明确必需检查、豁免、当前快照、审查与产物尚未核验。没有新增“可完成”结论，也未接管人工 accept 或 Harness finish。docs/concepts 同步说明调用、权限和证据边界。
+
+定向验证：cargo test --locked --offline -p gld-core --lib completion 为 10 passed；既有 tools::manage::tests 为 7 passed，tools::registry::tests 为 8 passed；core fmt 与 diff 检查通过。均使用隔离 GLD_HOME 和临时 CARGO_INCREMENTAL=0。测试覆盖成功、参数错误、目标不存在及空 store 不写规划文件或执行账本；Hub 覆盖只读 grant、跨项目拒绝及 manager 仍不可见；结构测试覆盖旧证据不升级为当前完成证明。
+
+独立源码审查未发现本片新增阻断。另发现既有 planning_manage 缺失或非法 action 在返回 INVALID_ARGUMENT 后仍记执行账本；已对照本片前代码确认，另作独立修复，不将无效动作改为只读授权。全仓最终门禁在后续修复完成后统一运行并留证。本片没有真实微信、模型、部署、在用 grant 或推送操作。
+
+## 173. 2026-11-30：非法 Planning 动作不记执行账本；A1.1 全仓收尾
+
+§172 独立审查发现的既有 P2 已修复：record_execution_ledger 仅在 planning_manage 分支复用 PLANNING_ACTIONS 精确检查动作。缺失、非字符串和未知动作仍返回原参数错误，但不再创建规划文件、推进 revision 或覆盖 execution / Goal checkpoint。未改 action_is_mutating、工具表或只读授权；拒绝审计与合法动作记账保持，未扩展其他 manager。
+
+新增两项回归覆盖 11 类非法输入。第一项先以合法 create_plan 建立非空执行账本和 Goal checkpoint，再逐项验证整个规划文件字节不变，同时验证只读主体仍遭拒绝；第二项验证空 store 不初始化。定向 tools::dispatch::planning_tests 为 12 passed / 0 failed；core fmt 与 diff 检查通过。另一实现者独立只读审查确认边界与回归覆盖，无阻断。docs/concepts 同步说明参数错误语义。
+
+最终源码统一门禁使用隔离 GLD_HOME，Rust 子进程设置 CARGO_INCREMENTAL=0，串行运行：
+
+- cargo test --workspace --all-targets --locked：**78 个目标 / 1609 passed / 0 failed / 0 ignored / 0 filtered out**。
+- cargo clippy --workspace --all-targets --locked -- -D warnings：**PASS**。
+- cargo fmt --all -- --check：**PASS**。
+- npm test --prefix integrations/wechat：**66 passed / 0 failed / 0 skipped**。
+- 通过 GLD_TEST_BIN 指向当前测试构建运行 npm run test:gld --prefix integrations/wechat：**1 passed / 0 failed / 0 skipped**。真实隔离 GLD HTTP 服务覆盖动态 AllProjects、同 token 项目增删／重加、只读拒绝、轮换与撤销；iLink 仍使用测试端点，不代表真实手机送达。
+
+运行记录：Node 套件 session e11783f1-fe06-42f5-8829-4d756bab1a62；四项串行门禁 session 0ce67b03-ae66-48c0-8b09-482213678c70。门禁期间只更新 concepts 文案，Rust 源码保持冻结。daemon 协议继续为 20；未改 CLI help，因此本片不涉及 CLI 文档重生成。
+
+task_plan 将 A1.1 标记为源码与隔离验收完成；A1.2–A1.4、主控 B1–B10 仍待实施，下一源码切片为显式任务／检查关联。真实微信、真实模型与自主闭环仍为 NOT_RUN，未换装运行服务、操作在用 grant、发送真实消息或推送。A1.1 不构成完整 A1 或 D20 验收。
+
+
+## 174. 2026-11-30：Archify 分层架构图集与文档接线
+
+按用户要求使用 [Archify](https://archify.si/) 为 GLD 绘制详细架构图。新增 docs/architecture-atlas.md，运行总览嵌入 docs/architecture.md，微信接入和 RFC-0017 增加图集入口。五个视图为运行进程与路由、九个 Rust crate 的直接依赖、微信命令与授权时序、规划／两类任务／恢复记录、主控 Bot 与多机目标职责。每图保留 JSON、交互 HTML 和 Markdown 用 SVG，共 15 份产物。
+
+生成器为 Archify 3.3.2，固定提交 fe63737a0e06dc59db4d4e0f11e44bd4c0ff6ffd；图中源码证据固定为 adf5b507fe3783915ff518fab2d29c61d4d48a6b。113 条 sources 按该提交的 Git 对象验证；local-only 保留仓库、提交、路径与行号，不生成未推送的源码网页链接。另建独立证据 clone，仅在副本使用规范公开 origin，开发仓库的 remote 未改。HTML 与 SVG 保留官方 Apache-2.0、历史 MIT、第三方及字体 OFL 声明。
+
+独立语义审查后，图中明确 host 与 generation 的进程归属、Local／Native／CCNM 的不同路线、外部 MCP 服务的显式权限，以及编译依赖箭头的方向。微信图把 ask 后的本机批准、实际 Agent 执行和后续轮询画成独立事件；查询本身不新增模型请求，API 接受回复不等于手机送达。A1.1 读取 Harness Task，不把 AgentTask 或最近执行字段当作完整关联；结构检查不判 Goal 完成。关键条件放到默认可见文字，主控、会话、恢复与 shun 规划均有明确标注。
+
+五图均通过 finalize 内的 validate／deliver／strict check／browser-check，以及带 provenance 的 visual-check；最终目录分别为 target/archify-review/runtime-3、crates-2、wechat-1、records-2、orchestration-4。自动截图覆盖每图的 1440×900、2048×1320 两种视口和明暗主题，共 20 张；另实际查看最终图片和页面，滚动检查长微信时序及主控反馈循环的后半段。crate 图一次布局修复将交叉由 6 处减为 2 处，语义与 15 条依赖未改；主控图试调布局使交叉增加，已恢复自动布局，最终保留 1 处可追踪交叉。临时本机预览页面已关闭，预览服务已停止。
+
+最终核查确认 5 份 JSON 与 5 份 HTML 的 SHA-256 均匹配对应 delivery receipt，5 份 SVG 与最终导出文件字节一致。15 份交付产物的本机路径、SSH 别名、进程标识及凭据模式检查无匹配；61 处图内 HTML 引用、四份关联文档的 52 个相对文件链接、图集的 8 个标题锚点均有效。含本机路径的 delivery 收据仅留本地，由图目录 .gitignore 排除；其他原始证据保留在 target/archify-review。
+
+最终仓库检查使用隔离 GLD_HOME，串行运行并设置 CARGO_INCREMENTAL=0：
+
+- cargo test --workspace --all-targets --locked：**78 个目标 / 1609 passed / 0 failed / 0 ignored / 0 filtered out**。
+- cargo clippy --workspace --all-targets --locked -- -D warnings：**PASS**。
+- cargo fmt --all -- --check：**PASS**。
+- 原始 git diff --cached --check 返回 2：仅 10 份官方生成 HTML／SVG 的 **365 处 trailing whitespace**，无其他诊断或冲突标记。精确排除这些生成产物后检查通过；未手改导出字节，未添加空白检查豁免配置。
+
+运行记录为 session b4f4101c-5841-4ac9-b2c3-4659053243e1，日志和汇总在 target/archify-review/final-gates。此次为文档与可重生成图集交付，未改运行时代码或 CLI 帮助；图不构成部署、真实微信或主控闭环的验收。task_plan 已登记图集，A1.2 仍为下一源码切片；未换装服务、操作在用 grant、发送真实消息或推送。

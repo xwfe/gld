@@ -1,5 +1,5 @@
-//! D18-A: retired grant creation and legacy MCP credentials fail closed over real HTTP.
-//! Positive token/OAuth scope, rotation and revocation flows resume with D18-B's issuance entrypoint.
+//! D18: retired browser/reveal entrypoints and legacy MCP credentials remain closed.
+//! The normal token CLI lifecycle is exercised in token_grant_cli.rs.
 
 mod common;
 
@@ -34,7 +34,7 @@ fn assert_not_ready(reply: &Reply) {
 }
 
 #[test]
-fn retired_grant_creation_and_reveal_cannot_write_legacy_credentials() {
+fn retired_browser_creation_and_reveal_cannot_write_legacy_credentials() {
     let env = Env::new();
     env.ok(&["add", ".", "--name", "api"]);
     assert_eq!(env.json(&["--json", "grant", "ls"]), json!([]));
@@ -42,8 +42,8 @@ fn retired_grant_creation_and_reveal_cannot_write_legacy_credentials() {
     let before = std::fs::read(&profiles).expect("isolated profile data");
 
     for args in [
-        vec!["grant", "add", "reader", "api"],
-        vec!["--json", "grant", "add", "writer", "api", "--write"],
+        vec!["grant", "browser", "reader", "api"],
+        vec!["--json", "grant", "browser", "writer", "api", "--write"],
     ] {
         let output = env.gld(&args);
         assert!(

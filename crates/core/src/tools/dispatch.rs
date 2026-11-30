@@ -117,6 +117,15 @@ fn record_execution_ledger(
     {
         return;
     }
+    // 非法动作仍按写操作做授权检查，但参数错误不能成为一次规划执行。
+    if name == "planning_manage"
+        && !args
+            .get("action")
+            .and_then(Value::as_str)
+            .is_some_and(|action| manage::PLANNING_ACTIONS.contains(&action))
+    {
+        return;
+    }
     // 按命令终态记，不按顶层 ok：退出 7 的命令 ok 也是 true（审查 D03）。
     let outcome = outcome::classify(output);
     let task_id = tracked_task_id
@@ -1337,6 +1346,230 @@ mod planning_tests {
         assert!(planning_gate(&state, "planning_manage", &json!({"action":"state"})).is_none());
         assert!(planning_gate(&state, "task_manage", &json!({"action":"context"})).is_none());
         assert!(planning_gate(&state, "task_manage", &json!({"action":"start"})).is_some());
+    }
+
+    fn invalid_planning_action_arguments() -> Vec<Value> {
+        vec![
+            json!({}),
+            json!({"action": null}),
+            json!({"action": 42}),
+            json!({"action": false}),
+            json!({"action": []}),
+            json!({"action": {}}),
+            json!({"action": ""}),
+            json!({"action": " "}),
+            json!({"action": "unknown"}),
+            json!({"action": "completion "}),
+            json!({"action": "Completion"}),
+        ]
+    }
+
+    #[test]
+    fn invalid_planning_actions_preserve_state_and_remain_write_classified() {
+        let (workspace, _harness, ctx) = context();
+        let service = PlanningService::new(ctx.workspace.root());
+        let goal = service
+            .create_goal("Goal", "Preserve execution", Vec::new(), Vec::new())
+            .unwrap();
+        service.set_mode(PlanningMode::Plan).unwrap();
+        let revision_before_write = service.state().unwrap().revision;
+        let created = call_tool(
+            &ctx,
+            "planning_manage",
+            &json!({
+                "action": "create_plan", "goal_id": goal.id,
+                "title": "Plan", "objective": "Keep legitimate write accounting",
+                "steps": ["Required step"]
+            }),
+        );
+        assert_eq!(created["ok"], true, "{created}");
+        let state = service.state().unwrap();
+        assert!(state.revision > revision_before_write);
+        assert_eq!(state.focus_goal_id.as_deref(), Some(goal.id.as_str()));
+        assert_eq!(state.plans.len(), 1);
+        assert_eq!(
+            state.focus_plan_id.as_deref(),
+            Some(state.plans[0].id.as_str())
+        );
+        assert_eq!(
+            state.execution.last_tool.as_deref(),
+            Some("planning_manage:create_plan")
+        );
+        assert!(state.goals[0].execution_checkpoint.is_some());
+        let state_path = workspace.path().join(PLANNING_RELATIVE_PATH);
+        let before = std::fs::read(&state_path).unwrap();
+        let reader = AuthContext::actions(
+            "actions",
+            "project",
+            gld_policy::ActionsSubject::ApiKey,
+            false,
+        )
+        .unwrap();
+
+        for mut args in invalid_planning_action_arguments() {
+            args["goal_id"] = json!(goal.id);
+            assert!(mutating_tool_call("planning_manage", &args), "{args}");
+            let result = call_tool(&ctx, "planning_manage", &args);
+            assert_eq!(result["ok"], false, "{result}");
+            assert_eq!(result["error"]["code"], "INVALID_ARGUMENT", "{result}");
+            assert_eq!(
+                std::fs::read(&state_path).unwrap(),
+                before,
+                "Invalid action changed Planning revision, ledger or Goal checkpoint: {args}"
+            );
+
+            let denied = call_tool_as(&ctx, &reader, "planning_manage", &args);
+            assert_eq!(denied["error"]["code"], "TOOL_NOT_ALLOWED", "{denied}");
+            assert_eq!(std::fs::read(&state_path).unwrap(), before);
+        }
+    }
+
+    #[test]
+    fn invalid_planning_actions_do_not_initialize_an_empty_store() {
+        let (workspace, _harness, ctx) = context();
+        let state_path = workspace.path().join(PLANNING_RELATIVE_PATH);
+        assert!(!state_path.exists());
+        for args in invalid_planning_action_arguments() {
+            let result = call_tool(&ctx, "planning_manage", &args);
+            assert_eq!(result["ok"], false, "{result}");
+            assert_eq!(result["error"]["code"], "INVALID_ARGUMENT", "{result}");
+            assert!(
+                !state_path.exists(),
+                "Invalid action initialized Planning: {args}"
+            );
+        }
+    }
+
+    #[test]
+    fn completion_queries_do_not_write_planning_state_or_execution_ledger() {
+        let (workspace, _harness, ctx) = context();
+        let service = PlanningService::new(ctx.workspace.root());
+        let goal = service
+            .create_goal("Goal", "Objective", vec!["Required".into()], Vec::new())
+            .unwrap();
+        let plan = service
+            .create_plan(
+                Some(goal.id.clone()),
+                "Plan",
+                "Objective",
+                vec!["Required step".into()],
+            )
+            .unwrap();
+        service.set_mode(PlanningMode::Plan).unwrap();
+        let task = ctx.harness.start_task("Read-only assessment").unwrap();
+        let state_path = workspace.path().join(PLANNING_RELATIVE_PATH);
+        let before = std::fs::read(&state_path).unwrap();
+        let events_before = serde_json::to_value(
+            ctx.harness
+                .list_events(&task.id, 0, 100)
+                .unwrap()
+                .into_items(),
+        )
+        .unwrap();
+        for (tool, args) in [
+            (
+                "planning_manage",
+                json!({"action":"completion", "goal_id":goal.id}),
+            ),
+            (
+                "planning_manage",
+                json!({"action":"completion", "plan_id":plan.id}),
+            ),
+            ("planning_state", json!({"goal_id":goal.id})),
+            ("planning_state", json!({"plan_id":plan.id})),
+        ] {
+            let result = call_tool(&ctx, tool, &args);
+            assert_eq!(result["ok"], true, "{result}");
+            assert_eq!(
+                result["completion"]["planning_revision"],
+                service.state().unwrap().revision
+            );
+            assert_eq!(result["completion"]["state_changed"], false);
+            assert_eq!(
+                std::fs::read(&state_path).unwrap(),
+                before,
+                "{tool} changed planning state"
+            );
+            assert!(!mutating_tool_call(tool, &args));
+        }
+        let plain = call_tool(&ctx, "planning_state", &json!({}));
+        assert!(plain.get("completion").is_none());
+        assert_eq!(
+            plain["state"],
+            serde_json::from_slice::<Value>(&before).unwrap()
+        );
+        assert_eq!(
+            serde_json::to_value(
+                ctx.harness
+                    .list_events(&task.id, 0, 100)
+                    .unwrap()
+                    .into_items()
+            )
+            .unwrap(),
+            events_before
+        );
+        assert_eq!(std::fs::read(state_path).unwrap(), before);
+    }
+
+    #[test]
+    fn completion_queries_require_exactly_one_valid_explicit_target() {
+        let (workspace, _harness, ctx) = context();
+        let service = PlanningService::new(ctx.workspace.root());
+        let goal = service
+            .create_goal("Focused", "No implicit selection", Vec::new(), Vec::new())
+            .unwrap();
+        let before = std::fs::read(workspace.path().join(PLANNING_RELATIVE_PATH)).unwrap();
+        for args in [
+            json!({"action":"completion"}),
+            json!({"action":"completion", "goal_id":goal.id, "plan_id":"p"}),
+            json!({"action":"completion", "goal_id":" "}),
+            json!({"action":"completion", "goal_id":null}),
+            json!({"action":"completion", "plan_id":42}),
+            json!({"action":"completion", "goal_id":goal.id, "title":"ignored mutation"}),
+        ] {
+            let result = call_tool(&ctx, "planning_manage", &args);
+            assert_eq!(result["ok"], false, "{result}");
+            assert_eq!(result["error"]["code"], "INVALID_ARGUMENT", "{result}");
+        }
+        for (tool, args) in [
+            (
+                "planning_manage",
+                json!({"action":"completion", "plan_id":"missing"}),
+            ),
+            ("planning_state", json!({"goal_id":"missing"})),
+        ] {
+            let result = call_tool(&ctx, tool, &args);
+            assert_eq!(
+                result["error"]["code"], "PLANNING_TARGET_NOT_FOUND",
+                "{result}"
+            );
+        }
+        let both = call_tool(
+            &ctx,
+            "planning_state",
+            &json!({"goal_id":goal.id, "plan_id":"p"}),
+        );
+        assert_eq!(both["ok"], false, "{both}");
+        assert_eq!(
+            std::fs::read(workspace.path().join(PLANNING_RELATIVE_PATH)).unwrap(),
+            before
+        );
+    }
+
+    #[test]
+    fn completion_queries_do_not_initialize_an_empty_planning_store() {
+        let (workspace, _harness, ctx) = context();
+        for (tool, args) in [
+            (
+                "planning_manage",
+                json!({"action":"completion", "goal_id":"missing"}),
+            ),
+            ("planning_state", json!({"plan_id":"missing"})),
+            ("planning_state", json!({})),
+        ] {
+            let _ = call_tool(&ctx, tool, &args);
+            assert!(!workspace.path().join(PLANNING_RELATIVE_PATH).exists());
+        }
     }
 
     #[test]

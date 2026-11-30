@@ -119,6 +119,24 @@ fn response_envelopes_and_error_display_keep_the_wire_contract() {
         let decoded: Response = serde_json::from_value(fixture).unwrap();
         assert_eq!(decoded.into_result().unwrap_err().to_string(), "message");
     }
-    assert_eq!(PROTOCOL_VERSION, 19);
+    assert_eq!(PROTOCOL_VERSION, 20);
     assert_eq!(FIRST_PROTOCOL_WITH_GENERATIONS, 16);
+}
+
+#[test]
+fn token_creation_and_rotation_have_explicit_v20_inputs() {
+    canonical_request(
+        json!({"op":"create_token_grant","spec":{"name":"wechat"}}),
+        json!({"op":"create_token_grant","spec":{
+            "name":"wechat","projects":[],"all":false,"write":false,"ttl":null
+        }}),
+    );
+    canonical_request(
+        json!({"op":"rotate_token_grant","selector":"wechat"}),
+        json!({"op":"rotate_token_grant","selector":"wechat","ttl":null}),
+    );
+    assert!(serde_json::from_value::<Request>(json!({
+        "op":"create_token_grant","spec":{"name":"wechat","serviceAccess":true}
+    }))
+    .is_err());
 }

@@ -2,14 +2,25 @@
 
 > **版本边界：**本页既有接入步骤适用于已发布/运行的旧授权版本。
 > 当前源码的专用 API token、MCP OAuth 和 URL 地址（`/mcp/connect/<secret>`）已完成真实 HTTP MCP 工具往返；
-> 统一签发 CLI（包括创建 URL 地址的命令）和隧道授权仍待实施。不要照旧服务口令和 `--reveal` 步骤部署这一阶段源码：
-> 旧认证方式不会自动获得新授权。
+> 专用 API token 已有创建与轮换 CLI，要求 CLI / daemon 同为协议 20；OAuth / URL 签发、service-access 和隧道绑定命令仍待完成。
+> 旧认证方式不会自动获得新授权，不能把 token 命令接通当作所有已有客户端已经完成切换。
 >
 > 当前源码里 OAuth 的变化：授权页要填的是 OAuth 用途 grant 的确认口令（`gld_oauth_v1.` 开头），
 > 不再是服务的 `oauth_password`；填哪条 grant 的口令，客户端就绑到哪条 grant。
 > grant 轮换后用新口令重新授权一次（连接器不用删），撤销后该客户端立即 401。
 > 签发确认口令的命令还没接通，细节见 [统一授权](concepts.md#统一授权gld-grant)。
 > 新接口契约见 [RFC-0015](rfc/0015-unified-client-access.md)，实际完成状态见 [task_plan](../task_plan.md)。
+
+**微信入口：**使用[微信 ClawBot / iLink 桥接](connect-wechat.md)。它是独立的 Node 适配器，
+通过协议 20 的 `gld grant add` 取得专用 v1 API token，再进行本人微信绑定与收发验收。
+
+**当前源码的 token 客户端：**使用匹配协议 20 的 CLI / daemon，在本机创建
+`gld grant add <名称> [项目...] [--write] [--ttl 30d]`，将一次性交付的 token 配到标准 `/mcp` 的
+`Authorization: Bearer <token>` 请求头；更换秘密用 `gld grant rotate <名称或完整 ID>`。
+完整范围和默认值见[统一授权](concepts.md#统一授权gld-grant)。这一流程不使用下面旧版的服务总口令，
+源码构建和运行服务的切换仍按 [D18 计划](../task_plan.md#d18统一客户端授权与动态项目范围)与[升级说明](install.md#升级)处理。
+
+以下日用示例继续对应已发布的旧授权版本。
 
 gld 只有**一个 MCP 服务**，你的项目都挂在它下面。客户端里只配这一条连接，AI 每次调用
 用 `workspace` 参数（项目名或 id）选项目。先把服务起来、再看连接信息，所有客户端都从这里取值：

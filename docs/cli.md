@@ -47,6 +47,7 @@ RFC-0004 之前的命令（`ws`、`destroy`、`hub`、`ps`、`tunnel`、`gateway
 - [gld computer probe](#gld-computer-probe)
 - [gld grant](#gld-grant)
 - [gld grant add](#gld-grant-add)
+- [gld grant rotate](#gld-grant-rotate)
 - [gld grant browser](#gld-grant-browser)
 - [gld grant list](#gld-grant-list)
 - [gld grant remove](#gld-grant-remove)
@@ -129,7 +130,7 @@ Commands:
   node         原生节点：登记机器，用一条出站连接共享指定项目（默认只读）
   join         用一次性邀请配对，生成目标机的私有节点配置
   leave        让目标机退出 Hub：删除本机节点配置和凭据，不碰项目文件；Hub 上的登记由操作员撤销
-  grant        只开部分项目的凭据：给别人或另一个客户端只开几个项目，随时作废
+  grant        专用 API token：默认动态全部项目、只读，可指定范围并随时轮换或撤销
   agent        委派给本机 Agent 的任务：看、放行、拒绝、停（AI 用 agent_manage 发起）
   mcp          本机装好的 MCP server：看装了哪些、开哪几个经服务转给 AI、试着起一个
   computer     本机桌面执行器预检；不接入现有守护进程、不安装或公开控制工具
@@ -1407,23 +1408,25 @@ Options:
 ## gld grant
 
 ```text
-只开部分项目的凭据：给别人或另一个客户端只开几个项目，随时作废
+专用 API token：默认动态全部项目、只读，可指定范围并随时轮换或撤销
 
-  gld grant add alice api web           只开 api、web，只读：能看能搜，改不了文件、跑不了命令
-  gld grant add me-laptop api --write   能写能跑命令，项目开了委派还能委派给本机 Agent（等于把这台机器交出去，见下）
-  gld grant ls                          有哪些、各开了什么（--reveal 显示口令和令牌）
+  gld grant add wechat                  当前及以后登记的全部项目，只读
+  gld grant add client api --write      只开 api，可写；先运行 gld start 以当前目录解析项目
+  gld grant rotate wechat --ttl 30d     立即替换秘密，保持 grant 和会话身份
+  gld grant ls                          范围、权限和期限，不显示秘密
   gld grant rm alice                    立即作废，并停掉它起的命令和委派的 Agent
 
-客户端地址不变：OAuth 在授权页填 grant 的口令（不是服务口令），bearer 用 grant 的令牌。
-服务自己的口令和令牌照旧管全部项目。
+创建和轮换成功时只输出一次 token；客户端在标准 /mcp 地址使用 Bearer token。
+OAuth/URL 的创建命令尚未接通。--write 仍受项目配置限制，不是操作系统沙箱。
 
-能跑命令就能以你的身份读到 gld 数据目录里的服务口令，拿到全权：--write 只发给你
-愿意把服务口令交给的人，给别人一律用默认的只读。
+写入和命令以服务账号执行，项目范围不是操作系统沙箱；项目工具、命令策略和
+Agent 委派配置仍然生效。只给可信客户端显式开启 --write。
 
 Usage: gld grant [OPTIONS] <COMMAND>
 
 Commands:
-  add      尚未开放：旧创建入口已停用，统一 token/oauth/url 签发正在接入
+  add      创建专用 API token：省略项目为动态全部项目，默认只读、有效期 30 天
+  rotate   轮换专用 API token：旧秘密立即失效；不停止已经接受的任务
   browser  已停用：后续统一由 grant add --via url 创建，不再签发旧浏览器地址
   list     列出新授权的范围、能力、状态和凭据元数据，不返回秘密或摘要 [alias: ls]
   remove   作废：下一次请求起它的令牌就不能用，刷新也换不来新的；它起的命令和委派的 Agent 一起停掉 [alias: rm]
@@ -1461,18 +1464,41 @@ Options:
 ## gld grant add
 
 ```text
-尚未开放：旧创建入口已停用，统一 token/oauth/url 签发正在接入
+创建专用 API token：省略项目为动态全部项目，默认只读、有效期 30 天
 
-Usage: gld grant add [OPTIONS] <NAME> <PROJECT>...
+Usage: gld grant add [OPTIONS] <NAME> [PROJECT]...
 
 Arguments:
   <NAME>        名字，在 ls / rm 里用它认这一把
-  <PROJECT>...  开放的项目，至少一个
+  [PROJECT]...  指定项目的完整名称、ID 或唯一 ID 前缀；先启动 Hub 解析当前项目目录
 
 Options:
+      --all             显式开放当前及以后登记的全部项目；与指定项目互斥
   -w, --workspace <WS>  目标项目：id、id 前缀（≥4 位）、名称或路径；省略时按当前目录推断 [env: GLD_WORKSPACE=]
-      --write           能写文件、能跑命令；项目开了 agent-delegation 的话还能委派给本机 Agent（全权跑）。
-                        能跑命令就读得到服务口令，等于全权：只给你信得过的
+      --json            以 JSON 输出结果（脚本友好；提示信息仍走 stderr）
+      --write           按项目配置开放文件写入、命令和 Agent 委派；命令以服务账号执行，并非 OS 沙箱
+      --no-autostart    守护进程未运行时不要自动拉起（需要它时以退出码 3 报错）
+      --ttl <DURATION>  有效期：正整数加 s/m/h/d，或 none 表示不限期；省略为 30d
+      --timeout <SECS>  等待守护进程响应的秒数（默认 30，启动服务 / 隧道类为 180）
+      --home <DIR>      数据目录（等价于环境变量 GLD_HOME，默认 ~/.config/gld） [env: GLD_HOME=]
+      --no-color        关闭彩色输出（也可设置环境变量 NO_COLOR）
+  -h, --help            Print help
+  -V, --version         Print version
+```
+
+## gld grant rotate
+
+```text
+轮换专用 API token：旧秘密立即失效；不停止已经接受的任务
+
+Usage: gld grant rotate [OPTIONS] <SELECTOR>
+
+Arguments:
+  <SELECTOR>  grant 名称或完整 ID
+
+Options:
+      --ttl <DURATION>  新有效期；省略时沿用之前的有效时长并从轮换时重新计时
+  -w, --workspace <WS>  目标项目：id、id 前缀（≥4 位）、名称或路径；省略时按当前目录推断 [env: GLD_WORKSPACE=]
       --json            以 JSON 输出结果（脚本友好；提示信息仍走 stderr）
       --no-autostart    守护进程未运行时不要自动拉起（需要它时以退出码 3 报错）
       --timeout <SECS>  等待守护进程响应的秒数（默认 30，启动服务 / 隧道类为 180）

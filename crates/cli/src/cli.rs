@@ -237,18 +237,19 @@ pub enum Command {
     /// 让目标机退出 Hub：删除本机节点配置和凭据，不碰项目文件；Hub 上的登记由操作员撤销
     Leave(LeaveArgs),
 
-    /// 只开部分项目的凭据：给别人或另一个客户端只开几个项目，随时作废
+    /// 专用 API token：默认动态全部项目、只读，可指定范围并随时轮换或撤销
     ///
-    ///   gld grant add alice api web           只开 api、web，只读：能看能搜，改不了文件、跑不了命令
-    ///   gld grant add me-laptop api --write   能写能跑命令，项目开了委派还能委派给本机 Agent（等于把这台机器交出去，见下）
-    ///   gld grant ls                          有哪些、各开了什么（--reveal 显示口令和令牌）
+    ///   gld grant add wechat                  当前及以后登记的全部项目，只读
+    ///   gld grant add client api --write      只开 api，可写；先运行 gld start 以当前目录解析项目
+    ///   gld grant rotate wechat --ttl 30d     立即替换秘密，保持 grant 和会话身份
+    ///   gld grant ls                          范围、权限和期限，不显示秘密
     ///   gld grant rm alice                    立即作废，并停掉它起的命令和委派的 Agent
     ///
-    /// 客户端地址不变：OAuth 在授权页填 grant 的口令（不是服务口令），bearer 用 grant 的令牌。
-    /// 服务自己的口令和令牌照旧管全部项目。
+    /// 创建和轮换成功时只输出一次 token；客户端在标准 /mcp 地址使用 Bearer token。
+    /// OAuth/URL 的创建命令尚未接通。--write 仍受项目配置限制，不是操作系统沙箱。
     ///
-    /// 能跑命令就能以你的身份读到 gld 数据目录里的服务口令，拿到全权：--write 只发给你
-    /// 愿意把服务口令交给的人，给别人一律用默认的只读。
+    /// 写入和命令以服务账号执行，项目范围不是操作系统沙箱；项目工具、命令策略和
+    /// Agent 委派配置仍然生效。只给可信客户端显式开启 --write。
     #[command(subcommand, verbatim_doc_comment)]
     Grant(GrantCmd),
 
@@ -1441,17 +1442,30 @@ pub enum AgentCmd {
 
 #[derive(Debug, Subcommand)]
 pub enum GrantCmd {
-    /// 尚未开放：旧创建入口已停用，统一 token/oauth/url 签发正在接入
+    /// 创建专用 API token：省略项目为动态全部项目，默认只读、有效期 30 天
     Add {
         /// 名字，在 ls / rm 里用它认这一把
         name: String,
-        /// 开放的项目，至少一个
-        #[arg(required = true, value_name = "PROJECT")]
+        /// 指定项目的完整名称、ID 或唯一 ID 前缀；先启动 Hub 解析当前项目目录
+        #[arg(value_name = "PROJECT", conflicts_with = "all")]
         projects: Vec<String>,
-        /// 能写文件、能跑命令；项目开了 agent-delegation 的话还能委派给本机 Agent（全权跑）。
-        /// 能跑命令就读得到服务口令，等于全权：只给你信得过的
+        /// 显式开放当前及以后登记的全部项目；与指定项目互斥
+        #[arg(long)]
+        all: bool,
+        /// 按项目配置开放文件写入、命令和 Agent 委派；命令以服务账号执行，并非 OS 沙箱
         #[arg(long)]
         write: bool,
+        /// 有效期：正整数加 s/m/h/d，或 none 表示不限期；省略为 30d
+        #[arg(long, value_name = "DURATION", value_parser = parse_grant_ttl)]
+        ttl: Option<String>,
+    },
+    /// 轮换专用 API token：旧秘密立即失效；不停止已经接受的任务
+    Rotate {
+        /// grant 名称或完整 ID
+        selector: String,
+        /// 新有效期；省略时沿用之前的有效时长并从轮换时重新计时
+        #[arg(long, value_name = "DURATION", value_parser = parse_grant_ttl)]
+        ttl: Option<String>,
     },
     /// 已停用：后续统一由 grant add --via url 创建，不再签发旧浏览器地址
     Browser {
@@ -1490,6 +1504,13 @@ pub enum GrantCmd {
 }
 
 // ---------------------------------------------------------------- secret
+
+fn parse_grant_ttl(value: &str) -> Result<String, String> {
+    value
+        .parse::<gld_core::auth::CredentialTtl>()
+        .map(|_| value.to_string())
+        .map_err(|_| "有效期须为正整数加 s/m/h/d，或 none，例如 30d、8h。".to_string())
+}
 
 fn parse_browser_ttl(value: &str) -> Result<u64, String> {
     let invalid = || "有效期要写正整数加 s/m/h，且不超过 24h，例如 30m、8h".to_string();

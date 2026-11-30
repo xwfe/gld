@@ -5,13 +5,15 @@ gld 里有十来个概念，名字看着都认识，但**默认值和边界**跟
 
 > **新授权的客户端接入仍在分步实现。**统一身份、授权存储和内核权限边界已落地；
 > HTTP MCP 的 API token、OAuth access/refresh 和 URL 入口（`/mcp/connect/<secret>`）已在宿主接通；未绑定隧道仍拒绝；原生节点可以按项目授权读取和修改文件。
-> 三类凭据的材料签发与轮换内核已具备，统一 CLI 与其他入口尚未接通，不能据此配置真实客户端。
+> 三类凭据的材料签发与轮换内核已具备；专用 API token 的创建与轮换 CLI 已接通，要求 CLI / daemon 同为协议 20。
+> OAuth / URL 签发、service-access 和隧道绑定命令仍待完成；完整客户端切换继续按 D18 分步验收。
 > Actions 的独立认证仍支持。后续接入顺序见 [RFC-0015](rfc/0015-unified-client-access.md)，本页不代表已上线。
 
 各节都能单独看，按需跳：
 
 - [服务和项目](#服务和项目) · [别的机器上的项目](#成员还可以在别的机器上) · [为什么不会串](#为什么不会串) · [默认全部项目的边界](#默认全部项目的边界) · [统一授权](#统一授权gld-grant)
 - [不属于项目的任务](#不属于项目的任务work_session)
+- [微信 iLink 桥接](#微信-ilink-桥接)
 - [父目录当一个项目](#父目录当一个项目) · [GPT Actions 是另一条线路](#gpt-actions-是另一条线路)
 - [拿公网地址的方式](#拿公网地址的方式) · [工具集 tool-profile](#工具集tool-profile)
 - [权限模式 permission-mode](#权限模式permission-mode) · [Planning 三种模式](#planning-三种模式)
@@ -32,7 +34,7 @@ gld 里有十来个概念，名字看着都认识，但**默认值和边界**跟
 ```bash
 gld start ~/code/api         # 起服务，并把这个目录加进来（服务起在 http://127.0.0.1:28764/mcp）
 gld add ~/code/web           # 再加一个；服务在跑就立即生效，不用重启
-gld ls                       # 服务和项目配置；新 MCP 凭据签发尚未接通
+gld ls                       # 服务和项目配置；专用 token 用 gld grant add 创建
 gld ls api                   # 某个项目的配置
 gld set web tool-profile=read-only   # 改某个项目（字段见 gld fields）
 gld rm web                   # 删掉一个项目（项目文件不动）
@@ -711,7 +713,7 @@ coding 会话采用前述 2 分钟 / 挂后台命令 10 分钟的规则。
 另外四条：
 
 - **所有网络 MCP 调用都需要明确的 grant。** 单工作区、loopback 和隧道都没有“缺少 grant 就全权”的例外。
-  项目自己的 Actions 凭据不会变成 MCP 授权；D18-A 的 MCP 网络入口统一返回 `AUTH_NOT_READY`。
+  项目自己的 Actions 凭据不会变成 MCP 授权；尚未建立新授权时，MCP 返回 `AUTH_NOT_READY`。
 - **不在服务里的项目，AI 看不见。** 填它的名字和填一个不存在的名字，报错一模一样，
   `list_workspaces` 里也没有它。
 - **日志各记各的。** 对 api 的请求记在 api 自己的请求日志里（带 `[hub]` 前缀，
@@ -782,20 +784,35 @@ write 可以带来以执行账号运行命令的能力，项目范围不是操�
 ### 统一授权：gld grant
 
 Grant 表示“允许谁访问哪些项目、做哪些操作”，凭据表示“客户端如何证明自己”。
-模型已经统一为一套 grant 与三种 `CredentialKind`，但三种新凭据的客户端接入尚未完成：
+模型统一为一套 grant 与三种 `CredentialKind`。专用 API token 已有创建和轮换命令，其他方式按各自入口继续完成接入：
 
 | 接入方式 | 用途 | 当前阶段 |
 | --- | --- | --- |
 | OAuth | 支持浏览器授权的标准 MCP 客户端；同一 grant 的不同 client_id 独立隔离 | 授权页、access/refresh 签发和 `/mcp` 逐请求验证已接通，轮换和撤销立即生效；签发确认口令的 CLI 待 D；Actions 独立 OAuth 仍支持 |
-| API token | 能设置 Authorization header 的客户端和程序；统一 CLI 计划默认选择它 | HTTP Bearer 已接通当前授权验证，范围外项目、失效 token 和未约束读取的单项目拒绝；CLI 待 D |
+| API token | 能设置 Authorization header 的客户端和程序；当前创建命令默认使用它 | `grant add / rotate` 已接通；HTTP Bearer 逐次验证当前授权，范围外项目、失效 token 和未约束读取的单项目拒绝 |
 | URL | 只能填写 Server URI 的客户端，如图示 SuperAssistant；短期 capability URL | `/mcp/connect/<secret>` 已逐请求核对秘密、期限、grant 和 Origin，轮换和撤销立即生效；创建地址的 CLI 和默认 Origin 待 D |
 
-统一 CLI 规划使用同一组 add / ls / rotate / rm，不再要求用户区分 grant 与 grant browser。
-**当前 CLI 的旧创建入口仍返回 `AUTH_NOT_READY`**；新内核用例不写旧 grants。
-旧 `grant browser`、服务口令和 `--reveal` 不能作为这一阶段的接入办法；客户端交付仍需后续实现和验收。
+**以下 token 命令要求源码构建的 CLI 与 daemon 都使用协议 20。**旧发布包和正在运行的旧 daemon
+不因此获得新入口；安装与切换分别按[升级说明](install.md#升级)和 [D18 计划](../task_plan.md#d18统一客户端授权与动态项目范围)安排。
+
+```bash
+gld grant add client
+gld grant add project-client api web --write --ttl 30d
+gld grant ls
+gld grant rotate client
+gld grant rotate project-client --ttl 7d
+gld grant rm client
+```
+
+`add NAME [PROJECT...] [--all] [--write] [--ttl <期限>]` 默认创建 token、动态 AllProjects、只读、
+无服务能力，期限 30 天。点名项目时选择 Selected，要求 Hub 已运行并已登记这些项目；
+`--all` 与点名项目互斥。`rotate` 接受名称或完整 Grant ID，省略 `--ttl` 时沿用先前有效时长并从轮换时重新计时。
+创建与轮换只在持久保存成功后交付一次秘密，`ls` 只列元数据，`ls --reveal` 继续拒绝；秘密丢失用 `rotate` 取得新值。
+`rm` 复用既有撤销和归属任务回收。此片只开放 token 创建与轮换，OAuth / URL、`service-access` 和隧道绑定命令仍待完成。
+旧 IPC 创建、`grant browser`、服务总口令和 `--reveal` 不作为新凭据入口。
 HTTP token 目前由宿主对每次请求重新核验，不缓存已认证身份；未知、撤销、轮换后的秘密返回 401，
 并提供 Bearer 认证挑战。单项目入口会额外限制当前授权范围和 `confine-reads`，范围不符返回 403。
-完整客户端交付仍需 D/E。
+三类客户端的完整切换仍按 D/E 验收，不以 token 命令完成代替其他入口的验收。
 
 OAuth 客户端这样接入（`/mcp` 上和 API token 并存）：
 
@@ -1125,12 +1142,12 @@ MCP 服务之外，gld 还能给**某个项目**起一个 OpenAPI 网关，给�
 | 给谁用 | ChatGPT 连接器、Claude Code、Cursor、Codex | 自定义 GPT |
 | 几个 | **一个**，项目都挂在它下面 | **一个项目一个**（GPT 导入的是一个项目的文档） |
 | 默认端口 | 28764 | 8787 起，每个项目一个 |
-| 认证 | 统一 grant 下的 OAuth / Token / URL；新网络接入暂未开放 | api_key 默认，独立 OAuth 仍支持 |
+| 认证 | 统一 grant 下的 OAuth / Token / URL；token 已有创建与轮换 CLI，其他方式的签发命令按 D18 推进 | api_key 默认，独立 OAuth 仍支持 |
 | 怎么起 | `gld start` | 在项目目录里 `gld start -s actions` |
 
 Actions 的身份明确包含所配置的 workspace_id 和认证主体。同一 OAuth client_id 或 API key 主体跨工作区时不会混用命令会话，
 同一工作区调整只读/写权限则不改变身份。它只能访问自己的工作区，不继承 MCP 的服务能力，也不能委派 Agent。
-Actions 的独立 OAuth 不依赖尚未启用的新 MCP grant 签发。
+Actions 的独立 OAuth 不依赖 MCP grant 的签发流程。
 
 **绝大多数人只用 MCP。** Actions 是给"只能导入 OpenAPI 文档"的自定义 GPT 准备的
 退路，不需要就一直让它停着——它不启动不占任何资源，`gld ls <项目>` 里也不显示它。
@@ -1348,6 +1365,49 @@ gld planning goal reject <id> --feedback "兼容性没做"
 
 **没聚焦 Goal 就切到 goal 模式，AI 会一个字都写不了**并反复报
 `GOAL_CONTEXT_REQUIRED`——这是设计如此，但第一次遇到很容易以为是坏了。
+
+MCP 的 `planning_manage` 必须提供精确匹配支持列表的 `action`。缺失、类型错误或未知动作
+返回 `INVALID_ARGUMENT`，不会因此创建规划文件、推进 revision 或改写执行账本和 Goal
+checkpoint；拒绝审计保留，原有工具可见性与授权规则不变。
+
+### 只读检查 Goal / Plan 的完成结构
+
+通过 MCP 查询一个明确的 Goal 或 Plan：
+
+```json
+{"action":"completion","goal_id":"<goal-id>"}
+```
+
+上例传给 `planning_manage`；检查 Plan 时将 `goal_id` 换成 `plan_id`。两者必须且只能提供
+一个，不自动选择聚焦 Goal，也不接受更新标题、步骤等写操作参数。目标不在当前项目时返回
+`PLANNING_TARGET_NOT_FOUND`。该查询不会更新规划 revision、执行账本或任务状态，也不会启动
+Agent 或模型。
+
+已有 `planning_state` 工具可见的调用方，也可以传 `{"goal_id":"<goal-id>"}` 或
+`{"plan_id":"<plan-id>"}`，在原回包中取得同一份 `completion`；不传目标时仍返回原来的
+`storage_path` 和 `state`。工具集与授权边界保持：只读 grant 通过它原本可见的
+`planning_state` 查询，不能因此调用整个 `planning_manage`；默认 compact 工具集没有新增
+`planning_state`。
+
+当前检查的是 **规划结构和已有记录引用**，不是最终完成证明：
+
+| 返回内容 | 含义 |
+| --- | --- |
+| `evaluation_only: true`、`state_changed: false` | 本次仅评估，不改变状态 |
+| `assessment: structure_blocked` | criteria、Goal→Plan 关联、步骤、任务关联或任务记录存在未满足项；具体原因见 `blockers` |
+| `assessment: evidence_not_assessed` | 上述结构检查未发现阻塞；当前快照、检查结果、审查和产物仍未核验 |
+| `tasks`、`evidence_assessment.verification_refs` | 显式关联任务的状态及已有验证记录 ID，仅供后续核验引用 |
+| `evidence_assessment.status: not_assessed`、`gaps` | 明示当前缺少的证据核验能力，不能当作“已完成”或“可自动验收” |
+
+Goal 检查验收条目及显式关联的 Plan；Plan 检查步骤及 `Plan.task_ids`，不会拿执行账本里的
+“最近任务”代替关联。读取任务前验证 ID 格式，读取后核对任务 ID 与 workspace ID；缺失、
+损坏、身份不符、未完成、`completed_unverified`、仍有待执行步骤或没有验证引用，都明确
+列为阻塞。一次评估最多读取 100 个任务记录，超出部分同样返回阻塞，不静默跳过。
+
+即使有 `latest_verification_id`，当前也只返回引用，不证明该记录对应最新代码。现有人工
+`request_review` / `accept` / Harness `finish` 行为保持；本能力是
+[RFC-0017 的 A1.1](rfc/0017-main-bot-and-channel-orchestration.md)，显式检查与豁免关联、
+当前快照证据核验和正式完成门槛分别由后续 A1.2–A1.4 交付。
 
 ---
 
@@ -2320,8 +2380,11 @@ env_pass = ["DEEPSEEK_API_KEY"]
 gld 自己的记录（提示全文、Agent 的原样输出）在数据目录的 `agents/` 下，`gld agent show` 看得到。
 
 **谁能发起**：本机操作员，以及拥有 write 的 OAuth / Token grant；仍需项目开启 Agent 委派并满足现有审批规则，
-Plan 模式下不能启动。只读 grant、URL 凭据（即使带 write）和 Actions 返回 `AGENT_DELEGATION_NOT_ALLOWED`。
-D18-A 只完成这些内核边界，网络 MCP 尚未开放，不能据此使用旧 grant 创建路径。
+Plan 模式下不能启动。只读 grant、URL 凭据（即使带 write）和 Actions 都没有委派权限。
+工具内权限检查的错误码是 `AGENT_DELEGATION_NOT_ALLOWED`；工具不可见时会先由目录或路由拒绝。
+专用 token 可通过协议 20 的创建命令接入；OAuth 确认口令签发 CLI 仍待完成。
+只读 grant 的工具列表隐藏整个 `agent_manage`，包括 Agent 名单和任务查询；
+需要查询这些信息时也必须由当前授权实际提供该工具。
 
 - **外部客户端只看得见同一 CallerId 发起的任务**：不同 grant、同一 OAuth grant 的不同 client_id 均隔离。
   别人的任务按 id 查询、审核或停止返回 `AGENT_TASK_NOT_FOUND`。只有本机操作员可管理项目内各主体的 Agent 任务，
@@ -2335,6 +2398,45 @@ D18-A 只完成这些内核边界，网络 MCP 尚未开放，不能据此使用
 **还没有的**：打回之后接着同一个会话改（现在要重新起一个，把审核意见写进提示）、中途补充指令、Windows。
 
 ---
+
+## 微信 iLink 桥接
+
+`integrations/wechat` 是可选的独立消息适配器：微信 iLink 负责收发，适配器将文字命令交给
+已授权的 GLD HTTP MCP。它使用一个专用 API token，所以所有请求属于同一个稳定调用方；
+只有该目录绑定的 Bot 和扫码用户的私聊进入处理，其他用户不会共享这份 GLD 身份。
+项目与任务仍由 GLD 按当前 grant 和项目策略检查，不经本机操作员入口代替网络授权。
+
+微信桥接沿用统一授权的默认动态 AllProjects，覆盖 Hub 当前和以后登记的项目；
+只有创建 grant 时明确点名项目才使用 Selected。桥接不保存另一份项目白名单，
+`/projects`、`/use` 和每次派发均读取当前目录；GLD 的项目登记或移除自动反映到同一 token，
+无需在微信侧同步项目、重新绑定或为新增项目另发凭据。
+`/use` 只设置后续消息的默认目标，不收窄授权范围。每次项目工具请求带准确的 `workspace` ID，
+不同项目的任务可以同时存在，活动任务按各自原项目 ID 查询；派发前以完整 ID 核对当前目录，
+项目失效时拒绝派发，不会为旧指令猜测另一个目标。项目范围不改变写权限、Agent 能力或项目自己的策略。
+桥接默认关闭派发和停止，但这是客户端开关，不改变 grant 的权限。
+只读 token 可列项目、选择项目；Agent 名单、任务查询和观察也要求服务实际提供 `agent_manage`。
+任务派发还需显式开启 `--allow-run`，只支持 `local` 项目；Agent 的 `installed` 是探测提示，
+是否可执行仍由 GLD 判断。项目 `ask` 保留本机批准，`awaiting_review` 保留人工审查，
+桥接不自动批准、接受任务或另建一套任务账本。命令与接入步骤见[从微信使用 GLD](connect-wechat.md)。
+
+### 收发与恢复
+
+- iLink `message_id` 按字符串保留 uint64 精度；去重和委派幂等键由 Bot、扫码用户、消息 ID 派生。
+  新入站记录与下一游标在同一状态文件中原子保存，之后才执行消息。
+- 最近 256 条普通终态回执参与本地去重；待处理记录和 `outcome_unknown` 不因这一数量限制被淘汰。
+  这不是任意历史消息永久去重，也不承诺外部动作恰好执行一次。
+- 执行 GLD 命令前写 `processing`，调用发送 API 前写 `sending`。
+  重启发现这两种记录时改为结果未知，不自动重放任务或回复；使用 `/tasks`、`/status` 核对。
+- 回复携带对应私聊的 `context_token`；文本按 4000 字符分块。发送失败不自动重发，
+  发送 API 接受请求与手机实际收到消息是不同结果。未知有效期或额度不写死为服务端契约。
+- 活动任务由原项目 ID 和任务 ID 查询，切换聊天项目不改变已有任务归属。
+  Ctrl+C 停止桥接的收发和观察，不停止 GLD 已有任务。
+
+绑定材料、游标和回执保存在独立状态目录：默认 `~/.config/gld-wechat`，
+由 `--home` 或 `GLD_WECHAT_HOME` 覆盖，不读取 GLD 的授权存储来寻找凭据。
+POSIX 目录权限为 `0700`、状态及锁文件为 `0600`；Windows 仍按实际文件系统权限管理。
+同一目录只能由一个收取进程写入，`status` 只读原子快照；重新登录同一身份保留记录，换账号使用另一目录。
+状态文件承担传输恢复，不是 GLD 任务完成证据。当前实现与真实账号验收状态只看 [D21](../task_plan.md#d21微信-clawbot--ilink-桥接)。
 
 ## 还有这些，在别的文档里
 

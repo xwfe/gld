@@ -14,7 +14,7 @@ use crate::auth::{
 use crate::error::{AppError, AppResult};
 use crate::hub::Hub;
 
-pub use gld_protocol::daemon::{BrowserGrantSpec, GrantSpec};
+pub use gld_protocol::daemon::{BrowserGrantSpec, GrantSpec, TokenGrantSpec};
 
 /// 可信应用入口的创建参数；wire/CLI 适配不在此处猜测缺失权限。
 #[derive(Debug)]
@@ -83,8 +83,16 @@ pub struct GrantRemoved {
 }
 
 impl App {
-    pub fn create_grant(&self, spec: GrantCreate, hub: &Hub) -> AppResult<GrantIssued> {
-        let scope = hub.grant_scope(&spec.projects, spec.all)?;
+    pub fn create_grant(&self, spec: GrantCreate, hub: Option<&Hub>) -> AppResult<GrantIssued> {
+        let scope = match hub {
+            Some(hub) => hub.grant_scope(&spec.projects, spec.all)?,
+            // 动态 All 不解析目录，首次创建无需为了发 token 启动监听器。
+            None if spec.projects.is_empty() => ProjectScope::AllProjects,
+            None => return Err(AppError::Message(
+                "HUB_NOT_RUNNING: 创建指定项目授权前请先运行 gld start，以当前 Hub 目录解析项目。"
+                    .into(),
+            )),
+        };
         let permissions = GrantPermissions {
             write: spec.write,
             service: ServiceCapabilities {
@@ -121,6 +129,28 @@ impl App {
     pub fn list_grants(&self) -> AppResult<Vec<GrantDto>> {
         let current = self.access_reader()?.snapshot()?;
         Ok(current.records().iter().map(grant_dto).collect())
+    }
+
+    /// 本阶段只接通 token 命令；不借此悄悄开放 OAuth/URL 的轮换入口。
+    pub fn rotate_token_grant(
+        &self,
+        selector: &str,
+        ttl: Option<CredentialTtl>,
+    ) -> AppResult<GrantIssued> {
+        let selector = selector.trim();
+        let current = self.access_reader()?.snapshot()?;
+        let record = current
+            .by_grant_id(selector)
+            .or_else(|| current.by_name(selector))
+            .ok_or_else(|| AppError::Message("找不到指定 grant，请先运行 gld grant ls。".into()))?;
+        if record.credential.kind != CredentialKind::Token {
+            return Err(AppError::Message(
+                "AUTH_NOT_READY: 当前命令只轮换 API token；OAuth/URL 的命令入口尚未接通。".into(),
+            ));
+        }
+        let grant_id = record.grant.id.clone();
+        drop(current);
+        self.rotate_grant(&grant_id, ttl)
     }
 
     pub fn add_grant(&self, _spec: GrantSpec) -> AppResult<Value> {

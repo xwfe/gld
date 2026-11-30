@@ -1,0 +1,450 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "GLD 主控与多机：目标职责和模型访问边界",
+    "locale": "zh-CN",
+    "output": "docs/diagrams/gld-architecture/orchestration.html",
+    "quality_profile": "showcase",
+    "repository": {
+      "url": "https://github.com/xwfe/gld.git",
+      "revision": "adf5b507fe3783915ff518fab2d29c61d4d48a6b",
+      "link_mode": "local-only"
+    },
+    "parentHref": "runtime.html"
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "channels",
+      "type": "frontend",
+      "label": "统一消息入口（规划）",
+      "sublabel": "微信／CLI／其他通道",
+      "tag": "B1 · 规划",
+      "sources": [
+        {
+          "path": "docs/rfc/0017-main-bot-and-channel-orchestration.md",
+          "line": 51,
+          "end_line": 77,
+          "label": "主控接入与职责"
+        },
+        {
+          "path": "integrations/wechat/src/bridge.mjs",
+          "line": 65,
+          "end_line": 120,
+          "label": "现有微信传输"
+        }
+      ],
+      "explanation": "当前微信只有命令适配器；图示统一主控入口、消息信封与可信绑定仍属 B1。传输回执、微信 token/context 不进入模型提示词。",
+      "href": "wechat.html"
+    },
+    {
+      "id": "context",
+      "type": "security",
+      "label": "身份与会话（规划）",
+      "sublabel": "稳定主体／动态项目目录",
+      "tag": "B1–B2 · 规划",
+      "sources": [
+        {
+          "path": "docs/rfc/0017-main-bot-and-channel-orchestration.md",
+          "line": 83,
+          "end_line": 127,
+          "label": "绑定身份与数据归属"
+        },
+        {
+          "path": "docs/rfc/0017-main-bot-and-channel-orchestration.md",
+          "line": 131,
+          "end_line": 142,
+          "label": "动态全部项目"
+        }
+      ],
+      "explanation": "绑定来源由 GLD 验证；每轮上下文和派发按当前授权重新裁剪。默认 AllProjects 随登记项目增删；会话默认项目不收窄授权，旧摘要也不能越过撤权。"
+    },
+    {
+      "id": "controller",
+      "type": "backend",
+      "label": "主控编排（规划）",
+      "sublabel": "澄清／提案／多项目关联",
+      "tag": "B3–B6 · 规划",
+      "sources": [
+        {
+          "path": "docs/rfc/0017-main-bot-and-channel-orchestration.md",
+          "line": 58,
+          "end_line": 77,
+          "label": "主控模块归属"
+        },
+        {
+          "path": "docs/rfc/0017-main-bot-and-channel-orchestration.md",
+          "line": 145,
+          "end_line": 166,
+          "label": "角色与执行批准"
+        }
+      ],
+      "explanation": "按需扩展 core 的应用编排，复用项目 Goal/Plan/Task。主控是可关闭的职责模块，不要求新增服务或空 crate；提案需经确定性验证。"
+    },
+    {
+      "id": "modelAdapter",
+      "type": "backend",
+      "label": "模型与 Agent 适配",
+      "sublabel": "工作机；主控适配待接",
+      "tag": "已有 Agent／主控待接",
+      "sources": [
+        {
+          "path": "docs/rfc/0017-main-bot-and-channel-orchestration.md",
+          "line": 68,
+          "end_line": 77,
+          "label": "provider 与凭据位置"
+        },
+        {
+          "path": "crates/agent/src/run.rs",
+          "label": "已有 Agent 进程管理"
+        }
+      ],
+      "explanation": "复用配置的 Agent/provider；用户指定的可用模型优先，自动选择只在允许列表内。模型凭据和网络请求留在获准工作机，不能复制给受限执行节点。"
+    },
+    {
+      "id": "provider",
+      "type": "cloud",
+      "label": "模型服务",
+      "sublabel": "仅获准工作机访问",
+      "tag": "实际调用取决于 provider",
+      "sources": [
+        {
+          "path": "docs/rfc/0017-main-bot-and-channel-orchestration.md",
+          "line": 74,
+          "end_line": 77,
+          "label": "模型网络边界"
+        },
+        {
+          "path": "docs/rfc/0017-main-bot-and-channel-orchestration.md",
+          "line": 153,
+          "end_line": 160,
+          "label": "模型选择和角色约束"
+        }
+      ],
+      "explanation": "这是外部服务角色，不代表已接入新的主控模型。当前 Agent CLI 是否发生模型调用由实际 provider 和配置决定。"
+    },
+    {
+      "id": "gate",
+      "type": "security",
+      "label": "GLD 授权与批准",
+      "sublabel": "逐请求权限／项目策略",
+      "tag": "已有基础／自治待接",
+      "sources": [
+        {
+          "path": "crates/host/src/mcp.rs",
+          "label": "MCP 入口鉴权"
+        },
+        {
+          "path": "crates/core/src/tools/dispatch.rs",
+          "label": "工具与 Planning 检查"
+        },
+        {
+          "path": "docs/rfc/0017-main-bot-and-channel-orchestration.md",
+          "line": 162,
+          "end_line": 166,
+          "label": "批准后执行"
+        }
+      ],
+      "explanation": "网络消息不能声明 LocalOperator。AllProjects 仅改变项目集合；写入、委派、自治、桌面和服务能力各有约束。模型不能自报批准状态。",
+      "href": "runtime.html"
+    },
+    {
+      "id": "records",
+      "type": "database",
+      "label": "既有任务与规划记录",
+      "sublabel": "Goal／Plan／两类 Task",
+      "tag": "已有存储／关联待完善",
+      "sources": [
+        {
+          "path": "docs/rfc/0017-main-bot-and-channel-orchestration.md",
+          "line": 117,
+          "end_line": 127,
+          "label": "权威记录归属"
+        },
+        {
+          "path": "crates/core/src/planning/model.rs",
+          "label": "项目内规划与显式引用"
+        }
+      ],
+      "explanation": "沿用项目 Planning、Harness、AgentTask 和运行记录。跨项目协调引用及 attempt 随 A3 演进；通道和模型侧不复制任务终态。",
+      "href": "records.html"
+    },
+    {
+      "id": "executor",
+      "type": "backend",
+      "label": "GLD 执行与节点路由",
+      "sublabel": "本机／Native／CCNM",
+      "tag": "已有基础；按能力开放",
+      "sources": [
+        {
+          "path": "crates/core/src/hub/mod.rs",
+          "label": "三类项目路由"
+        },
+        {
+          "path": "crates/host/src/nodes/registry.rs",
+          "label": "宿主节点连接"
+        },
+        {
+          "path": "docs/rfc/0017-main-bot-and-channel-orchestration.md",
+          "line": 139,
+          "end_line": 142,
+          "label": "远端主控执行条件"
+        }
+      ],
+      "explanation": "图示为职责关系；真实宿主、执行代与节点进程见运行架构。主控远端派发仍待相应 D18/D19 和自治前置验收，不能由现有受限读取或测试推导任意远程执行。",
+      "href": "runtime.html"
+    },
+    {
+      "id": "node",
+      "type": "backend",
+      "label": "原生执行节点",
+      "sublabel": "限定文件／Cargo 能力",
+      "tag": "已测限定文件／Cargo 能力",
+      "sources": [
+        {
+          "path": "crates/core/src/nodes/client.rs",
+          "label": "原生节点客户端"
+        },
+        {
+          "path": "docs/rfc/0016-modular-node-capabilities-and-shun.md",
+          "line": 62,
+          "end_line": 74,
+          "label": "节点与可选模块"
+        },
+        {
+          "path": "docs/rfc/0017-main-bot-and-channel-orchestration.md",
+          "line": 74,
+          "end_line": 77,
+          "label": "禁止迁移模型凭据"
+        }
+      ],
+      "explanation": "原生节点沿单条上行连接接受获准能力；当前已测范围是限定项目读取、补丁与离线 Cargo 会话。节点没有因此获得模型账号或任意远程 shell。"
+    },
+    {
+      "id": "evidence",
+      "type": "security",
+      "label": "检查与独立审查",
+      "sublabel": "结构已有；证据核验规划",
+      "tag": "A1.1 已有；A1.2–4 待接",
+      "sources": [
+        {
+          "path": "crates/core/src/planning/completion.rs",
+          "label": "已有只读结构检查"
+        },
+        {
+          "path": "docs/rfc/0017-main-bot-and-channel-orchestration.md",
+          "line": 172,
+          "end_line": 183,
+          "label": "完成与证据拆分"
+        }
+      ],
+      "explanation": "当前 A1.1 只返回结构阻塞或证据未评估。必需检查、豁免、当前快照、审查和产物核验及正式完成接线仍待后续实现。执行者自报 done 不完成 Goal。"
+    },
+    {
+      "id": "progress",
+      "type": "backend",
+      "label": "推进、恢复与预算（规划）",
+      "sublabel": "attempt／租约／未知结果对账",
+      "tag": "A3–A4／B7–B8 · 规划",
+      "sources": [
+        {
+          "path": "docs/rfc/0017-main-bot-and-channel-orchestration.md",
+          "line": 170,
+          "end_line": 196,
+          "label": "预算、恢复与完成"
+        },
+        {
+          "path": "docs/rfc/0016-modular-node-capabilities-and-shun.md",
+          "label": "D20 自主推进前置"
+        }
+      ],
+      "explanation": "按依赖、授权和预算推进。派发结果未知时先对账，不能盲目重放；取消要观察执行终态；关闭主控停止新调度，已有任务由其所有者管理。"
+    },
+    {
+      "id": "extensions",
+      "type": "backend",
+      "label": "节点可选能力",
+      "sublabel": "仅契约样例／模块规划",
+      "tag": "D19 · 契约样例＋规划",
+      "sources": [
+        {
+          "path": "crates/protocol/src/capabilities.rs",
+          "label": "能力契约样例"
+        },
+        {
+          "path": "docs/rfc/0016-modular-node-capabilities-and-shun.md",
+          "line": 62,
+          "end_line": 110,
+          "label": "可选模块与平台条件"
+        },
+        {
+          "path": "task_plan.md",
+          "line": 209,
+          "end_line": 214,
+          "label": "对应实现范围"
+        }
+      ],
+      "explanation": "能力契约样例不代表运行时、CLI 或工具已开放。桌面观察、输入、会话 provider 需显式能力和平台验收；内建 PTY 与部分 adapter 仍为条件研究。"
+    },
+    {
+      "id": "shun",
+      "type": "external",
+      "label": "shun 接口消费（规划）",
+      "sublabel": "会话／终端／桌面",
+      "tag": "D19-C · 规划",
+      "sources": [
+        {
+          "path": "docs/rfc/0016-modular-node-capabilities-and-shun.md",
+          "line": 38,
+          "end_line": 47,
+          "label": "保留已有客户端能力"
+        },
+        {
+          "path": "task_plan.md",
+          "line": 212,
+          "end_line": 214,
+          "label": "会话和客户端计划"
+        }
+      ],
+      "explanation": "shun 是能力消费者，复用已有 SSH/tmux 等路径；本图只展示计划中的 GLD 接口。手机不因使用客户端而成为执行节点。"
+    }
+  ],
+  "connections": [
+    {
+      "id": "channel-context",
+      "from": "channels",
+      "to": "context",
+      "label": "计划：可信消息",
+      "variant": "default"
+    },
+    {
+      "id": "context-controller",
+      "from": "context",
+      "to": "controller",
+      "label": "计划：当前上下文",
+      "variant": "security"
+    },
+    {
+      "id": "controller-model",
+      "from": "controller",
+      "to": "modelAdapter",
+      "label": "计划：受限调用",
+      "variant": "default"
+    },
+    {
+      "id": "model-provider",
+      "from": "modelAdapter",
+      "to": "provider",
+      "label": "按 provider 配置",
+      "variant": "default"
+    },
+    {
+      "id": "controller-gate",
+      "from": "controller",
+      "to": "gate",
+      "label": "计划：批准后派发",
+      "variant": "security"
+    },
+    {
+      "id": "gate-records",
+      "from": "gate",
+      "to": "records",
+      "label": "核对并更新记录",
+      "variant": "default"
+    },
+    {
+      "id": "gate-executor",
+      "from": "gate",
+      "to": "executor",
+      "label": "策略允许后执行",
+      "variant": "security"
+    },
+    {
+      "id": "executor-node",
+      "from": "executor",
+      "to": "node",
+      "label": "Native 获权能力",
+      "variant": "default"
+    },
+    {
+      "id": "executor-evidence",
+      "from": "executor",
+      "to": "evidence",
+      "label": "计划：结果与快照",
+      "variant": "default"
+    },
+    {
+      "id": "evidence-records",
+      "from": "evidence",
+      "to": "records",
+      "label": "读取显式关联",
+      "variant": "default"
+    },
+    {
+      "id": "evidence-progress",
+      "from": "evidence",
+      "to": "progress",
+      "label": "计划：核验结果",
+      "variant": "default"
+    },
+    {
+      "id": "progress-controller",
+      "from": "progress",
+      "to": "controller",
+      "label": "计划：预算内续办",
+      "variant": "default"
+    },
+    {
+      "id": "progress-channel",
+      "from": "progress",
+      "to": "channels",
+      "label": "计划：状态回传",
+      "variant": "default"
+    },
+    {
+      "id": "node-extension",
+      "from": "node",
+      "to": "extensions",
+      "label": "计划：按需装配",
+      "variant": "default"
+    },
+    {
+      "id": "shun-gate",
+      "from": "shun",
+      "to": "gate",
+      "label": "计划：受权 API",
+      "variant": "security"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "amber",
+      "title": "按源码与设计快照阅读",
+      "items": [
+        "主控 B1–B10 尚未实施；框图是职责规划，不能解释成所有框都已有独立进程。",
+        "当前源码支持基础授权、项目路由、限定原生节点能力和微信命令模式；不是生产部署证明。"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "模型访问与授权边界",
+      "items": [
+        "主控与 Hub 可同机装配，也可在能力验收后经显式授权分机连接。",
+        "模型/provider 凭据和请求只能留在获准工作机；执行节点只得到任务所需输入。",
+        "默认全部项目不自动授予自治、桌面、服务或云资源创建权限。"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "实施依赖",
+      "items": [
+        "先完成 A1.2–A1.4 的关联、快照证据与完成门槛，再接依赖它的 A3/A4 和自主执行。",
+        "B5 持久化协调依赖 A3；此前只提供提案。已有人工审批和项目验收保持。",
+        "状态统一见 task_plan.md，数据归属见 records 图。"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,429 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "GLD crate 直接依赖（源码视图）",
+    "locale": "zh-CN",
+    "quality_profile": "showcase",
+    "output": "docs/diagrams/gld-architecture/crates.html",
+    "repository": {
+      "url": "https://github.com/xwfe/gld.git",
+      "revision": "adf5b507fe3783915ff518fab2d29c61d4d48a6b",
+      "link_mode": "local-only"
+    },
+    "legend": {
+      "entries": {
+        "frontend": {
+          "label": "命令入口 crate"
+        },
+        "backend": {
+          "label": "库 crate"
+        },
+        "security": {
+          "label": "纯授权规则 crate"
+        }
+      }
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "cli",
+      "pos": [
+        60,
+        70
+      ],
+      "size": [
+        184,
+        72
+      ],
+      "type": "frontend",
+      "icon": "none",
+      "label": "gld",
+      "sublabel": "CLI / 输出 / 后端选择",
+      "tag": "crates/cli",
+      "explanation": "workspace 中唯一 gld 二进制位于 crates/cli；同一包也提供供集成测试使用的 lib。通过 Backend 选择 daemon 或进程内 App，不把业务状态写入规则复制到 CLI。",
+      "sources": [
+        {
+          "path": "crates/cli/Cargo.toml",
+          "line": 1,
+          "end_line": 20
+        },
+        {
+          "path": "crates/cli/src/lib.rs",
+          "line": 1,
+          "end_line": 18
+        }
+      ]
+    },
+    {
+      "id": "daemon",
+      "pos": [
+        300,
+        76
+      ],
+      "size": [
+        176,
+        60
+      ],
+      "type": "backend",
+      "icon": "none",
+      "label": "gld-daemon",
+      "sublabel": "常驻装配 / 本机 IPC",
+      "explanation": "常驻进程生命周期与 CLI IPC 适配库。server 装配 App 和 host，dispatch 将协议请求翻译为应用调用；这是 crate 职责，不代表另有一个名为 gld-daemon 的独立二进制。",
+      "sources": [
+        {
+          "path": "crates/daemon/Cargo.toml",
+          "line": 1,
+          "end_line": 22
+        },
+        {
+          "path": "crates/daemon/src/lib.rs",
+          "line": 1,
+          "end_line": 20
+        }
+      ]
+    },
+    {
+      "id": "host",
+      "pos": [
+        540,
+        76
+      ],
+      "size": [
+        176,
+        60
+      ],
+      "type": "backend",
+      "icon": "none",
+      "label": "gld-host",
+      "sublabel": "监听 / 鉴权 / 执行代路由",
+      "explanation": "持有真实 HTTP 与 WebSocket 入口、认证适配器、原生节点连接和执行代选路；通过 core 的 App 和接口复用业务规则。",
+      "sources": [
+        {
+          "path": "crates/host/Cargo.toml",
+          "line": 1,
+          "end_line": 24
+        },
+        {
+          "path": "crates/host/src/lib.rs",
+          "line": 1,
+          "end_line": 13
+        },
+        {
+          "path": "crates/host/src/hub_runtime.rs",
+          "line": 65,
+          "end_line": 120
+        }
+      ]
+    },
+    {
+      "id": "core",
+      "pos": [
+        60,
+        300
+      ],
+      "size": [
+        220,
+        120
+      ],
+      "type": "backend",
+      "icon": "none",
+      "label": "gld-core",
+      "sublabel": "App / Hub / 工具与任务规则",
+      "explanation": "应用业务与项目工具核心：配置、授权持久化、Hub 成员路由、Planning/Harness、Agent 委派协调和外部能力适配。它不依赖 CLI、daemon 或 host。",
+      "href": "records.html",
+      "sources": [
+        {
+          "path": "crates/core/Cargo.toml",
+          "line": 14,
+          "end_line": 28
+        },
+        {
+          "path": "crates/core/src/lib.rs",
+          "line": 1,
+          "end_line": 11
+        },
+        {
+          "path": "Cargo.toml",
+          "line": 23,
+          "end_line": 39
+        }
+      ]
+    },
+    {
+      "id": "agent",
+      "pos": [
+        60,
+        520
+      ],
+      "size": [
+        208,
+        72
+      ],
+      "type": "backend",
+      "icon": "none",
+      "label": "gld-agent",
+      "sublabel": "档案 / 委派进程 / 任务记录",
+      "explanation": "提供 Agent 档案、任务存储与委派子进程生命周期。授权、审批和项目写入互斥由 core 调用侧组合；本 crate 不提供主控模型或新的任务编排系统。",
+      "sources": [
+        {
+          "path": "crates/agent/Cargo.toml",
+          "line": 1,
+          "end_line": 15
+        },
+        {
+          "path": "crates/agent/src/lib.rs",
+          "line": 1,
+          "end_line": 11
+        }
+      ]
+    },
+    {
+      "id": "runtime",
+      "pos": [
+        350,
+        520
+      ],
+      "size": [
+        200,
+        80
+      ],
+      "type": "backend",
+      "icon": "none",
+      "label": "gld-runtime",
+      "sublabel": "文件 / 命令 / 会话 / 输出",
+      "explanation": "持有工作区文件与进程执行资源。工作区、保护目录、调用方身份和存储位置由调用侧传入；它不读取应用配置，也不绑定服务入口。该边界不是操作系统沙箱。",
+      "sources": [
+        {
+          "path": "crates/runtime/Cargo.toml",
+          "line": 1,
+          "end_line": 20
+        },
+        {
+          "path": "crates/runtime/src/lib.rs",
+          "line": 1,
+          "end_line": 24
+        }
+      ]
+    },
+    {
+      "id": "policy",
+      "pos": [
+        800,
+        520
+      ],
+      "size": [
+        208,
+        80
+      ],
+      "type": "security",
+      "icon": "none",
+      "label": "gld-policy",
+      "sublabel": "no_std / 身份与授权纯规则",
+      "explanation": "定义 CallerId、AuthContext、Grant、ProjectScope 和写权限规则；无 I/O。凭据验证、持久化和有效期检查由调用侧完成，反序列化策略值不等于完成认证。",
+      "sources": [
+        {
+          "path": "crates/policy/Cargo.toml",
+          "line": 1,
+          "end_line": 14
+        },
+        {
+          "path": "crates/policy/src/lib.rs",
+          "line": 1,
+          "end_line": 20
+        }
+      ]
+    },
+    {
+      "id": "protocol",
+      "pos": [
+        800,
+        300
+      ],
+      "size": [
+        208,
+        120
+      ],
+      "type": "backend",
+      "icon": "none",
+      "label": "gld-protocol",
+      "sublabel": "配置 / IPC / 节点数据契约",
+      "explanation": "纯数据、serde、默认值和转换。承载 daemon、generation、node、planning、capabilities 等契约；类型存在不代表对应 RFC 功能已经接入运行时。",
+      "sources": [
+        {
+          "path": "crates/protocol/Cargo.toml",
+          "line": 1,
+          "end_line": 12
+        },
+        {
+          "path": "crates/protocol/src/lib.rs",
+          "line": 1,
+          "end_line": 14
+        }
+      ]
+    },
+    {
+      "id": "transport",
+      "pos": [
+        800,
+        40
+      ],
+      "size": [
+        208,
+        72
+      ],
+      "type": "backend",
+      "icon": "none",
+      "label": "gld-transport",
+      "sublabel": "MCP peer / stdio / 超时",
+      "explanation": "供 CCNM bridge 和原生节点复用的 MCP 消息与传输机制。它负责对话、握手、能力检查及子进程通道；身份验证、项目授权、连接登记和会话回收由调用方负责。",
+      "sources": [
+        {
+          "path": "crates/transport/Cargo.toml",
+          "line": 1,
+          "end_line": 11
+        },
+        {
+          "path": "crates/transport/src/lib.rs",
+          "line": 1,
+          "end_line": 9
+        }
+      ]
+    }
+  ],
+  "boundaries": [
+    {
+      "kind": "region",
+      "label": "入口与宿主装配",
+      "wraps": [
+        "cli",
+        "daemon",
+        "host"
+      ]
+    },
+    {
+      "kind": "region",
+      "label": "应用与执行",
+      "wraps": [
+        "core",
+        "agent",
+        "runtime"
+      ]
+    },
+    {
+      "kind": "region",
+      "label": "基础契约与传输",
+      "wraps": [
+        "policy",
+        "protocol",
+        "transport"
+      ]
+    }
+  ],
+  "connections": [
+    {
+      "id": "cli_core",
+      "from": "cli",
+      "to": "core"
+    },
+    {
+      "id": "cli_daemon",
+      "from": "cli",
+      "to": "daemon"
+    },
+    {
+      "id": "daemon_core",
+      "from": "daemon",
+      "to": "core"
+    },
+    {
+      "id": "daemon_host",
+      "from": "daemon",
+      "to": "host"
+    },
+    {
+      "id": "daemon_protocol",
+      "from": "daemon",
+      "to": "protocol"
+    },
+    {
+      "id": "host_core",
+      "from": "host",
+      "to": "core"
+    },
+    {
+      "id": "host_protocol",
+      "from": "host",
+      "to": "protocol"
+    },
+    {
+      "id": "core_policy",
+      "from": "core",
+      "to": "policy"
+    },
+    {
+      "id": "core_protocol",
+      "from": "core",
+      "to": "protocol"
+    },
+    {
+      "id": "core_transport",
+      "from": "core",
+      "to": "transport"
+    },
+    {
+      "id": "core_runtime",
+      "from": "core",
+      "to": "runtime"
+    },
+    {
+      "id": "core_agent",
+      "from": "core",
+      "to": "agent"
+    },
+    {
+      "id": "agent_runtime",
+      "from": "agent",
+      "to": "runtime"
+    },
+    {
+      "id": "runtime_policy",
+      "from": "runtime",
+      "to": "policy"
+    },
+    {
+      "id": "runtime_protocol",
+      "from": "runtime",
+      "to": "protocol"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "箭头 = 直接依赖",
+      "items": [
+        "由使用方指向被依赖 crate；15 条边对应各 Cargo.toml 的内部 dependencies。",
+        "未展开第三方依赖和测试依赖；没有用传递依赖替代真实直接边。"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "编译模块，不是独立服务",
+      "items": [
+        "9 个 workspace crate 共同构成 gld；进程模式与私有管道见运行时图。",
+        "core 不依赖 CLI、host 或 daemon；授权与执行通过明确调用边界组合。"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "共享 toexec 库",
+      "items": [
+        "toexec-text、toexec-fs、toexec-skill、toexec-mcp 按版本标签固定。",
+        "它们提供共享库机制；不会因作为依赖而成为 GLD 部署中的独立服务。"
+      ]
+    }
+  ]
+}

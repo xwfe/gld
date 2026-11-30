@@ -2,8 +2,17 @@
 
 > **新授权的客户端接入仍在分步实现。**统一授权类型、稳定调用方身份、独立授权存储与新执行代契约已接入内核；
 > MCP 凭据按请求验证；原生节点已接通限定项目的文件读取、补丁与 Cargo 测试会话。
-> Actions 的独立认证仍支持。三类材料签发与轮换内核已具备，统一 CLI 待 D；
-> 这不是客户端接入完成或已上线的声明。范围与后续验收见 [RFC-0015](rfc/0015-unified-client-access.md)。
+> Actions 的独立认证仍支持。三类材料签发与轮换内核已具备，专用 token 的创建 / 轮换 CLI 已接通；
+> OAuth / URL、service-access 和隧道绑定命令仍待 D。源码能力与部署状态分开记录，范围与后续验收见 [RFC-0015](rfc/0015-unified-client-access.md)。
+
+## 架构图集
+
+先看下面的常驻服务运行架构，再打开 [Archify 架构图集](architecture-atlas.md)，查看 Rust crate 依赖、微信消息与授权、数据归属以及主控 Bot / 多机演进。
+每张图都保留 SVG 和 JSON 源文件（交互 HTML 在本地生成，不提交）；图集固定源码提交，部署与实施进度仍以 task_plan 为准。
+
+![GLD 常驻服务运行架构](diagrams/gld-architecture/runtime.svg)
+
+[查看全部五个视图](architecture-atlas.md)
 
 ## 按信任边界组织 crate
 
@@ -48,6 +57,29 @@ cli::backend::Backend                  守护进程在跑？→ 转发；没跑�
 两条路径在 `dispatch` 汇合，复用应用用例；但身份、配置、进程寿命和内存会话可能不同。
 特别是 CLI 直连模式不能让下一次新进程继承命令会话（只留下运行记录：读得到结局和输出，接不上进程），
 不能仅凭共用代码断言端到端行为相同。
+
+## 可选的微信消息适配器
+
+`integrations/wechat` 是独立运行的 Node.js ESM 程序，使用内置 HTTP、文件与测试模块。
+它在微信官方 iLink 与 GLD 已授权 HTTP MCP 之间转换消息：`ilink.mjs` 处理登录和收发，
+`mcp.mjs` 处理网络认证与工具调用，`commands.mjs` 映射聊天命令，`bridge.mjs` 与 `store.mjs`
+保存传输回执、游标和恢复状态。它不进入 Rust crate 依赖图，也不改变 daemon 协议。
+
+适配器只接受绑定者私聊，将专用 API token 作为普通外部调用方凭据，每次调用由宿主复查授权；
+项目任务、Agent 批准和结果审核继续归 GLD。收发状态与任务账本分开，不实现新的自主调度器。
+运行步骤见[微信接入](connect-wechat.md)，恢复与身份契约见[微信 iLink 桥接](concepts.md#微信-ilink-桥接)。
+
+## 可选主控 Bot 的演进边界
+
+主控方向归 D20，微信传输归 D21，节点能力归 D19。详细消息流、数据归属、依赖和验收见
+[RFC-0017](rfc/0017-main-bot-and-channel-orchestration.md)，状态只在 task_plan 维护。
+主控会话保存有限历史／摘要及实体引用，Goal / Plan / Task、审批与证据继续复用既有存储；
+确定性的提案验证和推进按需进入 core 的应用编排模块，provider 进程沿用 agent，入口认证和模块启停归宿主。
+不因多个角色预建多个服务或空 crate，也不把模型逻辑放进微信收发器。
+
+第一条实现路径是既有 planning / harness 的完成检查与记录关联，随后才接主控模型、派发和持续推进。
+模型及凭据放在允许访问 provider 的工作机；节点执行、消息收发与模型网络访问分别按实际授权部署。
+新增自然语言入口不赋予本机操作员身份，AllProjects 不附赠自治、桌面或其他服务能力。
 
 ## policy：身份与授权
 
@@ -99,7 +131,7 @@ MCP 必须携带 grant、凭据种类与主体；Actions 必须携带 workspace_
 
 | 契约 | 当前版本 | 边界 |
 | --- | --- | --- |
-| daemon `PROTOCOL_VERSION` | 19 | CLI 与 daemon 须匹配；grant DTO 只返回新模型的授权及凭据元数据 |
+| daemon `PROTOCOL_VERSION` | 20 | CLI 与 daemon 须匹配；token 创建 / 轮换成功响应一次性交付秘密，列表 DTO 仍只返回授权及凭据元数据 |
 | `GENERATION_PROTOCOL` / `GENERATION_PROTOCOL_MIN` | 2 / 2 | 只接纳明确主体的新执行代消息，不与协议 1 混跑 |
 | `STATE_FORMAT` | 2 | 不匹配格式的执行代不能进入可调用集合；旧授权不会因此被导入 |
 
@@ -188,7 +220,7 @@ core 的 `agents` 保留项目 ID、数据目录和 owner 锁的组合，负责�
 | `mcp/` | MCP 应用分发：工作区的本地请求和执行代共用同一个 JSON-RPC 入口，不负责 HTTP 与 OAuth |
 | `machine_mcp/` | 本机装好的 MCP server 经服务转给 AI（RFC-0006）。读配置、握手调用、子进程通道、连接池、结果整理在共享库 `toexec-mcp`（ccnm 同用）；这里是 gld 自己的：怎么起进程和怎么杀、HTTP 通道、`list_mcp_tools` 等三个工具。自成一块，hub 只在列工具、分发、关服务三处调它 |
 | `hub/` | **就是那个唯一的 MCP 服务**（命令行里叫"服务"，内部名字没改）：一条连接按每次调用的 `workspace` 参数分到各个项目，每个项目一份独立的 `ToolContext`；隔离规则写在 `hub/mod.rs` 开头。`gld-host::hub_runtime` 管宿主起停，连同服务自己的隧道和原生节点表 |
-| `auth/` | 独立 AccessStore、凭据摘要/有效期、撤销与共享授权快照；纯主体和范围来自 `gld-policy`。保留独立 OAuth 客户端注册表，Actions 仍使用它；新 MCP 签发和验证待 B |
+| `auth/` | 独立 AccessStore、凭据摘要/有效期、撤销与共享授权快照；纯主体和范围来自 `gld-policy`。三类材料签发内核与宿主验证共用当前快照，token CLI 通过应用用例创建 / 轮换；保留独立 OAuth 客户端注册表，Actions 仍使用它 |
 | `bridge/`、`nodes/` | CCNM 会话、原生节点的身份/项目权限与连接生命周期；共同使用 `gld-transport` 的 Peer 和能力表，保留各自的租约、单连接和断线语义 |
 | `runtime/` | 应用侧监听接口与同步协调锁；实际 RuntimeSupervisor、监听任务和端口状态在 `gld-host` |
 | `tunnel/` | frpc / cloudflared 子进程：项目的 GPT Actions 那几条归 `TunnelSupervisor`；服务和旧的全局入口各一条，归 `tunnel/standalone.rs`（跟着各自的监听器起停） |
@@ -246,7 +278,7 @@ daemon 和本地 CLI 将同一个 `Arc<App>` 装配给 HTTP 监听管理；只�
 `AccessReader`，并显式传给 Hub 或单工作区监听器。普通设置／Actions 操作不打开新授权存储。
 宿主不自行打开第二个 `AccessStore`；读取端的共享快照随创建、轮换和撤销原子更新。
 标准 Bearer 先按用途严格分类，API token 每次从该读取端取得当前 Grant 与稳定身份；
-单工作区在工具处理前再检查该工作区 ID 和读限制。OAuth、URL、隧道等仍为独立待接入的入口。
+单工作区在工具处理前再检查该工作区 ID 和读限制。OAuth、URL、隧道由各自宿主入口核验，不混用此 token 读取接口。
 
 新文件严格拒绝未知字段、旧结构、重复 ID、非法有效期、降修订和撤销记录重新激活；读坏文件不会回退成空授权或覆盖原件。
 旧 `profiles.json` 的 grants 字段只作为脱敏 Debug 的 opaque JSON 原值保留，普通配置保存保留其内容，
@@ -254,8 +286,9 @@ daemon 和本地 CLI 将同一个 `Arc<App>` 装配给 HTTP 监听管理；只�
 
 凭据只保存摘要与校验元数据，不保存签发明文。`GrantDto` 只返回 id、name、scope、permissions、status，
 以及 credential 的 id、kind、revision、issuedAtUnixSecs、expiresAtUnixSecs；列表和 Debug 不带摘要或秘密。
-列表也包含撤销状态，读到一条记录不等于它能通过认证。创建旧 grant / browser grant 的 App 用例暂返回
-`AUTH_NOT_READY`，不写旧字段；统一命令与客户端交付留待 D。
+列表也包含撤销状态，读到一条记录不等于它能通过认证。旧 IPC grant / browser grant 创建入口继续停用，不写旧字段。
+协议 20 的 token 创建 / 轮换请求调用新应用用例，成功后交付元数据与一次性秘密；
+OAuth / URL、service-access 和隧道绑定命令及完整客户端切换继续按 D18 推进。
 
 `auth/credential.rs` 共用用途格式、期限解析和 ring 随机源；秘密为 32 字节随机值，
 公开定位 ID 使用 UUID，解析只接受固定版本/用途及规范 base64url，不尝试其他用途。
@@ -320,7 +353,7 @@ OAuth 动态注册、PKCE 和刷新仍由宿主与 core 的 `ClientRegistry` 协
 
 内核的 MCP 路由契约是：验证身份后调用 `Hub::execution_route(auth, body)`，
 将明确的 `ExecutionRoute` 传入 `Router::hub_mcp`；Router 只按归属选择执行代，不接收整份 Hub。
-专用 API token 已沿这条路径完成真实 daemon/HTTP/Hub 的读工具往返，其他来源仍待完成。
+专用 API token 已沿这条路径完成真实 daemon/HTTP/Hub 的读工具往返；此项证据不代替其他来源各自的验收。
 执行代通过严格 WireAuth 重建上下文，并调用 `Hub::handle_routed` 复核，避免配置变化时同一目录被两代执行。
 
 同目录的归属键由 `generation::root_key` 生成：路径可解析时规范化，无法解析时保留原路径。

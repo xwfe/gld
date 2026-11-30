@@ -52,7 +52,7 @@ pub use doctor::{
 };
 pub use grant::{
     BrowserGrantSpec, GrantCreate, GrantCredentialDto, GrantDto, GrantIssued, GrantRemoved,
-    GrantSpec,
+    GrantSpec, TokenGrantSpec,
 };
 pub use hub::{CcnmMemberSpec, HubMemberDto, HubMembershipChange, HubStatusDto};
 pub use logs::LogChunk;

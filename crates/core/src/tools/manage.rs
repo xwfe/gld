@@ -9,6 +9,7 @@ pub const HISTORY_ACTIONS: &[&str] = &["bootstrap", "checkpoint", "validate", "s
 
 pub const PLANNING_ACTIONS: &[&str] = &[
     "state",
+    "completion",
     "create_goal",
     "update_goal",
     "create_plan",
@@ -97,6 +98,7 @@ pub fn history_manage(ctx: &ToolContext, args: &Value) -> Result<Value, Workspac
 pub fn planning_manage(ctx: &ToolContext, args: &Value) -> Result<Value, WorkspaceError> {
     match action(args, "planning", PLANNING_ACTIONS)? {
         "state" => planning::planning_state(ctx, args),
+        "completion" => planning::planning_completion(ctx, args),
         "create_goal" => planning::create_goal(ctx, args),
         "update_goal" => planning::update_goal(ctx, args),
         "create_plan" => planning::create_plan(ctx, args),
@@ -188,7 +190,7 @@ pub fn action_is_mutating(name: &str, args: &Value) -> Option<bool> {
     let action = args.get("action").and_then(Value::as_str)?;
     match name {
         "history_manage" => Some(matches!(action, "bootstrap" | "checkpoint" | "validate")),
-        "planning_manage" => Some(!matches!(action, "state")),
+        "planning_manage" => Some(!matches!(action, "state" | "completion")),
         // 只有 start 会让项目里的文件被改（Agent 全权跑）；审、停、看都不动项目。
         "agent_manage" => Some(action == "start"),
         "task_manage" => Some(

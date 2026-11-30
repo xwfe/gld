@@ -1,0 +1,334 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "记录归属：规划、任务、回执与只读检查",
+    "locale": "zh-CN",
+    "quality_profile": "showcase",
+    "output": "docs/diagrams/gld-architecture/records.html",
+    "parentHref": "runtime.html",
+    "repository": {
+      "url": "https://github.com/xwfe/gld.git",
+      "revision": "adf5b507fe3783915ff518fab2d29c61d4d48a6b",
+      "link_mode": "local-only"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "wechat-adapter",
+      "type": "backend",
+      "label": "微信桥接",
+      "sublabel": "命令模式／经 MCP 查询",
+      "tag": "当前命令模式",
+      "href": "wechat.html",
+      "explanation": "桥接是传输状态的写入者，通过 agent_manage 读取授权内的 Agent 任务。经工具读取的连线是逻辑调用，不表示桥接直接打开 GLD 的任务文件。",
+      "sources": [
+        {
+          "path": "integrations/wechat/src/bridge.mjs",
+          "line": 65,
+          "end_line": 107,
+          "label": "原子保存收件与游标"
+        },
+        {
+          "path": "integrations/wechat/src/bridge.mjs",
+          "line": 190,
+          "end_line": 213,
+          "label": "轮询后保存任务引用"
+        },
+        {
+          "path": "integrations/wechat/src/commands.mjs",
+          "line": 156,
+          "end_line": 161,
+          "label": "通过工具查询原任务"
+        }
+      ]
+    },
+    {
+      "id": "transport-state",
+      "type": "database",
+      "label": "微信传输 state",
+      "sublabel": "仅传输回执与 job 引用",
+      "tag": "恢复回执，非任务账本",
+      "explanation": "独立状态目录的 state.json 保存微信绑定、回复上下文、游标、收发回执、默认项目和 job 引用。StateStore 使用独占锁、私有文件、临时文件同步与 rename；落盘后才更新内存状态。",
+      "sources": [
+        {
+          "path": "integrations/wechat/src/store.mjs",
+          "line": 25,
+          "end_line": 58,
+          "label": "传输状态字段"
+        },
+        {
+          "path": "integrations/wechat/src/store.mjs",
+          "line": 146,
+          "end_line": 216,
+          "label": "独占锁与原子提交"
+        },
+        {
+          "path": "integrations/wechat/src/bridge.mjs",
+          "line": 190,
+          "end_line": 213,
+          "label": "workspaceId/taskId 引用"
+        }
+      ]
+    },
+    {
+      "id": "agent-tasks",
+      "type": "database",
+      "label": "AgentTask",
+      "sublabel": "审批 / 输出 / diff / 审核",
+      "tag": "独立于 Harness Task",
+      "explanation": "委派任务由 core/agents 编排、gld-agent 运行和保存。GLD_HOME/agents/<项目>/<任务>/ 内保存任务、提示、输出、结果与 diff；caller、grant 和 client_request_id 用于归属及幂等。awaiting_review 不是 Goal 完成。",
+      "sources": [
+        {
+          "path": "crates/agent/src/store.rs",
+          "line": 1,
+          "end_line": 54,
+          "label": "独立委派存储与状态"
+        },
+        {
+          "path": "crates/agent/src/store.rs",
+          "line": 86,
+          "end_line": 129,
+          "label": "项目、调用方与请求键"
+        },
+        {
+          "path": "crates/core/src/agents/mod.rs",
+          "line": 200,
+          "end_line": 215,
+          "label": "写入后按 ask/auto 处理"
+        }
+      ]
+    },
+    {
+      "id": "planning-state",
+      "type": "database",
+      "label": "Goal / Plan",
+      "sublabel": "项目内规划与最近执行记录",
+      "tag": "PlanningStore · 已实现",
+      "explanation": "由 PlanningService/PlanningStore 管理，保存在项目内 .gld/planning/state.json。Goal.plan_ids、Plan.task_ids 和最近 ExecutionLedger 是不同关联；最近一条 task_id 不能代表整个计划的任务集合。正常任务关联入口仍待 A1.2。",
+      "sources": [
+        {
+          "path": "crates/core/src/planning/mod.rs",
+          "line": 6,
+          "end_line": 12,
+          "label": "项目内存储路径"
+        },
+        {
+          "path": "crates/core/src/planning/model.rs",
+          "line": 42,
+          "end_line": 163,
+          "label": "Goal、Plan 与最近执行记录"
+        },
+        {
+          "path": "crates/core/src/planning/store.rs",
+          "line": 38,
+          "end_line": 68,
+          "label": "按项目读取、修改与 revision"
+        }
+      ]
+    },
+    {
+      "id": "harness-tasks",
+      "type": "database",
+      "label": "Harness Task",
+      "sublabel": "按工作区保存任务与验证引用",
+      "tag": "按工作区保存",
+      "explanation": "Harness 保存 Durable Task、任务事件、操作日志与验证引用，并维护可重建索引。Plan.task_ids 在 A1.1 中解析为这些 Harness 任务，不解析成 AgentTask。",
+      "sources": [
+        {
+          "path": "crates/core/src/harness/store.rs",
+          "line": 1,
+          "end_line": 10,
+          "label": "任务与日志是权威记录"
+        },
+        {
+          "path": "crates/core/src/harness/store.rs",
+          "line": 112,
+          "end_line": 126,
+          "label": "工作区任务与日志目录"
+        },
+        {
+          "path": "crates/core/src/harness/store.rs",
+          "line": 192,
+          "end_line": 200,
+          "label": "保存与读取任务文件"
+        }
+      ]
+    },
+    {
+      "id": "completion-check",
+      "type": "backend",
+      "label": "A1.1 只读检查",
+      "sublabel": "证据未评估／不判完成",
+      "tag": "已实现 · 不判完成",
+      "explanation": "读取显式 Goal/Plan 与 Harness 任务引用，不写状态或执行账本。返回 structure_blocked 或 evidence_not_assessed；latest_verification_id 仍只是引用，未核验当前快照、审查和产物。",
+      "sources": [
+        {
+          "path": "crates/core/src/planning/completion.rs",
+          "line": 16,
+          "end_line": 95,
+          "label": "只读报告与未评估结论"
+        },
+        {
+          "path": "crates/core/src/planning/completion.rs",
+          "line": 137,
+          "end_line": 225,
+          "label": "只读取显式 Harness 引用"
+        }
+      ]
+    },
+    {
+      "id": "runtime-runs",
+      "type": "database",
+      "label": "命令运行记录",
+      "sublabel": "保存输出与终态；不恢复进程",
+      "tag": "不恢复原进程",
+      "href": "runtime.html",
+      "explanation": "RunLog 在 GLD_HOME/runs/<项目>/<session_id>/ 保存命令记录与有界输出。运行进程和记录是不同对象；owner 不在时结果保持 unknown，不重放命令。Planning 的 command.session_id 仅引用最近命令。",
+      "sources": [
+        {
+          "path": "crates/runtime/src/runs.rs",
+          "line": 1,
+          "end_line": 40,
+          "label": "记录位置、恢复与证据限制"
+        },
+        {
+          "path": "crates/runtime/src/runs.rs",
+          "line": 118,
+          "end_line": 186,
+          "label": "按项目/调用方建立运行记录"
+        }
+      ]
+    },
+    {
+      "id": "conversation-memory",
+      "type": "backend",
+      "label": "主控会话（计划）",
+      "sublabel": "有限摘要／按当前授权裁剪",
+      "tag": "按身份与当前授权裁剪",
+      "explanation": "D20-B1/B2 计划中的会话组件。只保存有来源和保留期限的对话及既有实体引用；撤权后重新裁剪上下文。它不复制任务完成状态，跨项目协调记录仍须等待 A3 的既有存储演进。",
+      "sources": [
+        {
+          "path": "docs/rfc/0017-main-bot-and-channel-orchestration.md",
+          "line": 117,
+          "end_line": 128,
+          "label": "数据归属与引用边界"
+        },
+        {
+          "path": "docs/rfc/0017-main-bot-and-channel-orchestration.md",
+          "line": 246,
+          "end_line": 251,
+          "label": "会话组件的计划与验收"
+        }
+      ]
+    }
+  ],
+  "connections": [
+    {
+      "id": "persist-transport",
+      "from": "wechat-adapter",
+      "to": "transport-state",
+      "label": "保存回执与游标",
+      "variant": "emphasis"
+    },
+    {
+      "id": "query-agent-task",
+      "from": "wechat-adapter",
+      "to": "agent-tasks",
+      "label": "经工具读取",
+      "variant": "default"
+    },
+    {
+      "id": "transport-job-reference",
+      "from": "transport-state",
+      "to": "agent-tasks",
+      "label": "仅 job 引用",
+      "variant": "default"
+    },
+    {
+      "id": "plan-harness-reference",
+      "from": "planning-state",
+      "to": "harness-tasks",
+      "label": "task_ids；关联入口待补",
+      "variant": "default"
+    },
+    {
+      "id": "latest-run-reference",
+      "from": "planning-state",
+      "to": "runtime-runs",
+      "label": "最近 session 引用",
+      "variant": "default"
+    },
+    {
+      "id": "read-planning",
+      "from": "completion-check",
+      "to": "planning-state",
+      "label": "读取规划结构",
+      "variant": "emphasis"
+    },
+    {
+      "id": "read-harness",
+      "from": "completion-check",
+      "to": "harness-tasks",
+      "label": "读取已有任务",
+      "variant": "emphasis"
+    },
+    {
+      "id": "planned-goal-reference",
+      "from": "conversation-memory",
+      "to": "planning-state",
+      "label": "计划：实体引用",
+      "variant": "default"
+    },
+    {
+      "id": "planned-task-reference",
+      "from": "conversation-memory",
+      "to": "agent-tasks",
+      "label": "计划：任务引用",
+      "variant": "default"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "先分清连线：读取、写入与引用",
+      "items": [
+        "“保存”是桥接对自身文件的实际写入；“经工具读取”经过 HTTP MCP 授权入口，桥接不直接读取 GLD 文件。",
+        "task_ids、job 与 session 连线表示实体引用，不表示复制记录，也不是两个存储之间自动同步。",
+        "Planning、Harness、Agent 和 runtime 各有既有存储；一个权威账本不等于把它们强行合成一个数据库。"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "Harness Task 与 AgentTask 不可互换",
+      "items": [
+        "Goal / Plan 位于项目内 .gld/planning/state.json；Harness 任务按工作区保存在自身存储。",
+        "AgentTask 位于 GLD_HOME/agents/<项目>/<任务>/，负责委派、批准、结果和审核；它不是 Plan.task_ids 当前读取的 Harness Task。",
+        "Plan.task_ids 字段已存在，正常的任务／检查关联入口仍待 A1.2；ExecutionLedger 只记录最近执行，不能补出完整任务集合。"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "A1.1 有报告，没有完成裁决",
+      "items": [
+        "evaluation_only=true、state_changed=false；结构不满足返回 structure_blocked，结构满足仍只返回 evidence_not_assessed。",
+        "最多读取 100 条显式 Harness 任务；缺失、损坏、身份不符、pending steps 与缺失验证引用均会报告阻塞。",
+        "当前快照的必需检查、审查、产物与豁免尚未完整核验；A1.2–A1.4 才负责关联、证据核验和正式完成接线。",
+        "Agent 待审核、工具返回成功、命令退出 0 和人工勾选步骤，都不能单独证明 Goal 已验收。"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "传输恢复与未来记忆的边界",
+      "items": [
+        "微信 state 保存的是收发恢复：收件和 cursor 同步落盘，processing/sending 中断后保持未知，不自动重放。",
+        "运行记录不恢复原进程；记录可读不等于旧命令可以重新作为当前快照的有效验收证据。",
+        "主控会话明确属于计划：历史摘要仍按当前授权裁剪，凭据不进入模型上下文，不另建任务完成状态机。",
+        "图中“已实现”描述 pinned 源码能力，不代表已部署；真实微信、主控模型与自主闭环需各自验收。"
+      ]
+    }
+  ]
+}

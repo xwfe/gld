@@ -1,7 +1,7 @@
 # gld
 
-> **源码接入边界（D18）：** 授权模型与新存储已更换，MCP 和原生节点的新认证尚未开放，
-> 当前源码不是完整接入版本。以下日用功能对应已发布/运行版本；阶段边界和后续工作见 [task_plan.md](task_plan.md)。
+> **源码接入边界（D18）：** 专用 API token 的创建 / 轮换与 HTTP 验证已接通，CLI / daemon 须匹配协议 20。
+> OAuth / URL 等统一命令及完整切换继续分步推进。以下日用步骤对应已发布版本，源码能力与部署状态见 [task_plan.md](task_plan.md)。
 
 让 ChatGPT、Claude Code、Cursor、Codex 直接在**你电脑上的项目**里读代码、改代码、跑命令、看 Git。
 
@@ -117,10 +117,12 @@ gld ls --reveal               # 公网地址，和授权页要填的"授权口�
 | 想知道 | 看这里 |
 | --- | --- |
 | 各客户端怎么接、固定域名、DeepSeek 网页 | [connect-clients.md](docs/connect-clients.md) |
+| 微信 ClawBot / iLink 本人私聊接入 | [connect-wechat.md](docs/connect-wechat.md) |
 | 安装、升级、卸载 | [install.md](docs/install.md) |
 | AI 能碰什么、怎么收紧 | [security.md](docs/security.md) |
 | 每个功能具体怎么用 | [concepts.md](docs/concepts.md) |
 | 拿它从需求做到上线，哪些靠得住、哪些还得人管 | [project-lifecycle.md](docs/project-lifecycle.md) |
+| 每个待办的目标、要求和验收标准 | [goals.md](docs/goals.md) |
 | 每个命令的全部参数 | [cli.md](docs/cli.md)，或 `gld <命令> --help` |
 | 每一版改了什么、升级后要不要动 ChatGPT | [docs/releases/](docs/releases/) |
 | 以前用桌面版 | [migrate-from-desktop.md](docs/migrate-from-desktop.md) |

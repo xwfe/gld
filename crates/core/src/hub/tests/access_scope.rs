@@ -41,6 +41,85 @@ fn request_auth(store: &AccessStore, id: &str) -> AuthContext {
 }
 
 #[test]
+fn completion_state_keeps_read_only_grant_and_workspace_boundaries() {
+    use crate::planning::{PlanningService, PLANNING_RELATIVE_PATH};
+
+    let mut f = fixture();
+    f.hub.tool_profile = "core".into();
+    update_fixed(&f.hub, |profiles, _| {
+        for profile in profiles {
+            profile.runtime.tool_profile = "core".into();
+        }
+    });
+    let api = PlanningService::new(std::path::Path::new(&f.api.path));
+    let own = api
+        .create_goal(
+            "Owned",
+            "Read-only report",
+            vec!["Check".into()],
+            Vec::new(),
+        )
+        .unwrap();
+    let foreign = PlanningService::new(std::path::Path::new(&f.web.path))
+        .create_goal("foreign-goal-marker", "Private", Vec::new(), Vec::new())
+        .unwrap();
+    let own_path = std::path::Path::new(&f.api.path).join(PLANNING_RELATIVE_PATH);
+    let foreign_path = std::path::Path::new(&f.web.path).join(PLANNING_RELATIVE_PATH);
+    let before = std::fs::read(&own_path).unwrap();
+    let foreign_before = std::fs::read(&foreign_path).unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let store = AccessStore::open_in(home.path()).unwrap();
+    add_token(
+        &store,
+        "reader",
+        ProjectScope::Selected(vec![f.api.id.clone()]),
+        false,
+    );
+    let reader = request_auth(&store, "reader");
+    let names = tool_names(&f.hub, &reader);
+    assert!(names.iter().any(|name| name == "planning_state"));
+    assert!(!names.iter().any(|name| name == "planning_manage"));
+
+    let own_report = call_as(
+        &f.hub,
+        &reader,
+        "planning_state",
+        json!({"workspace":f.api.id,"goal_id":own.id}),
+    );
+    assert_eq!(own_report["ok"], true, "{own_report}");
+    assert_eq!(own_report["completion"]["target"]["id"], own.id);
+    assert_eq!(own_report["completion"]["state_changed"], false);
+    let denied = call_as(
+        &f.hub,
+        &reader,
+        "planning_state",
+        json!({"workspace":f.web.id,"goal_id":foreign.id}),
+    );
+    assert_eq!(denied["error"]["code"], "WORKSPACE_NOT_IN_HUB", "{denied}");
+    assert!(!denied.to_string().contains("foreign-goal-marker"));
+    let unknown = call_as(
+        &f.hub,
+        &reader,
+        "planning_state",
+        json!({"workspace":f.api.id,"goal_id":foreign.id}),
+    );
+    assert_eq!(
+        unknown["error"]["code"], "PLANNING_TARGET_NOT_FOUND",
+        "{unknown}"
+    );
+    let (manager, _) = f.hub.handle_request(&reader, &json!({
+        "jsonrpc":"2.0", "id":1, "method":"tools/call",
+        "params":{"name":"planning_manage","arguments":{"workspace":f.api.id,"action":"completion","goal_id":own.id}}
+    }));
+    assert_eq!(
+        manager["error"]["data"]["reason"], "unknown_tool",
+        "{manager}"
+    );
+    assert_eq!(std::fs::read(own_path).unwrap(), before);
+    assert_eq!(std::fs::read(foreign_path).unwrap(), foreign_before);
+}
+
+#[test]
 fn ccnm_rotation_keeps_the_lease_but_a_handle_does_not_keep_write_authority() {
     use crate::auth::GrantCreation;
     let f = coding_fixture(RemoteSpy::new());

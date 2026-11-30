@@ -51,6 +51,16 @@ pub fn started_hint() -> bool {
     STARTED.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// 授权创建复用正在服务的目录，避免另建空节点表漏掉原生项目。
+pub async fn current_hub() -> Option<Arc<Hub>> {
+    RUNTIME
+        .lock()
+        .await
+        .as_ref()
+        .filter(|runtime| !runtime.handle.is_finished())
+        .map(|runtime| runtime.hub.clone())
+}
+
 /// 按给定配置起监听器。调用方要先 [`stop`] 并确认端口空出来。
 pub async fn start(
     config: &HubConfig,

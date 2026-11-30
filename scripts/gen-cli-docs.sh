@@ -48,7 +48,7 @@ COMMANDS=(
   "node" "node invite" "node register" "node revoke" "node remove" "node rotate-credential" "node shares" "node run" "node doctor" "node autostart" "node autostart enable" "node autostart disable" "node autostart status"
   "mcp" "mcp list" "mcp on" "mcp off" "mcp test"
   "computer" "computer probe"
-  "grant" "grant add" "grant browser" "grant list" "grant remove"
+  "grant" "grant add" "grant rotate" "grant browser" "grant list" "grant remove"
   "agent" "agent list" "agent show" "agent approve" "agent deny" "agent stop"
   "logs" "health" "doctor"
   "tool" "tool list" "tool schema" "tool call"
