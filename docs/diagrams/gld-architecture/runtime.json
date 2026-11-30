@@ -1,0 +1,426 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "GLD 服务运行时（源码视图）",
+    "locale": "zh-CN",
+    "quality_profile": "showcase",
+    "output": "docs/diagrams/gld-architecture/runtime.html",
+    "repository": {
+      "url": "https://github.com/xwfe/gld.git",
+      "revision": "adf5b507fe3783915ff518fab2d29c61d4d48a6b",
+      "link_mode": "local-only"
+    },
+    "legend": {
+      "entries": {
+        "frontend": {
+          "label": "调用入口"
+        },
+        "backend": {
+          "label": "GLD 执行组件"
+        },
+        "security": {
+          "label": "授权入口"
+        },
+        "external": {
+          "label": "外部进程或系统"
+        }
+      }
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "mcp_client",
+      "type": "frontend",
+      "label": "MCP 客户端",
+      "sublabel": "携带客户端授权",
+      "explanation": "HTTP MCP 的外部调用方，包括独立微信适配器。宿主逐请求验证凭据后才分发；客户端不能通过消息内容获得本机操作员身份。",
+      "drilldowns": [
+        {
+          "href": "wechat.html",
+          "label": "查看微信 iLink 适配器"
+        }
+      ],
+      "sources": [
+        {
+          "path": "crates/host/src/mcp.rs",
+          "line": 796,
+          "end_line": 862
+        },
+        {
+          "path": "crates/host/src/mcp.rs",
+          "line": 1056,
+          "end_line": 1114
+        }
+      ]
+    },
+    {
+      "id": "local_cli",
+      "type": "frontend",
+      "label": "gld CLI",
+      "sublabel": "本机操作员进程",
+      "explanation": "宿主在线时通过本机 IPC 调用它；需要常驻服务时可先自动启动宿主。宿主未运行且请求不要求常驻时，在 CLI 进程内加载 App 并直连执行；这条进程内分支不经过执行代。CLI 不作为外部消息的授权捷径。",
+      "sources": [
+        {
+          "path": "crates/cli/src/backend.rs",
+          "line": 1,
+          "end_line": 167
+        },
+        {
+          "path": "crates/cli/src/commands/mod.rs",
+          "line": 56,
+          "end_line": 112
+        },
+        {
+          "path": "crates/daemon/src/lib.rs",
+          "line": 1,
+          "end_line": 20
+        }
+      ]
+    },
+    {
+      "id": "host_entry",
+      "type": "security",
+      "label": "入口 / App / 代路由",
+      "sublabel": "鉴权后才分发",
+      "explanation": "常驻宿主持有 App、监听器和执行代 Router。HTTP MCP 请求在入口核对当前授权，随后把 AuthContext 连同请求编码给执行代。本机 CLI 走独立 IPC 管理路径。配置由宿主 App 写入；这里不是项目工具的普通执行位置。",
+      "sources": [
+        {
+          "path": "crates/daemon/src/server.rs",
+          "line": 40,
+          "end_line": 62
+        },
+        {
+          "path": "crates/host/src/mcp.rs",
+          "line": 1056,
+          "end_line": 1114
+        },
+        {
+          "path": "crates/host/src/generation/router.rs",
+          "line": 257,
+          "end_line": 324
+        }
+      ]
+    },
+    {
+      "id": "host_nodes",
+      "type": "backend",
+      "label": "Nodes / 节点连接",
+      "sublabel": "节点身份 + 项目权限",
+      "explanation": "节点连接由宿主接收与持有，使用独立节点凭据、nonce、协议版本和握手证明。执行代的 Native 调用经私有管道回调宿主；宿主再按当前项目权限和节点能力，经已有连接发送工具调用。",
+      "sources": [
+        {
+          "path": "crates/host/src/nodes/endpoint.rs",
+          "line": 66,
+          "end_line": 139
+        },
+        {
+          "path": "crates/host/src/nodes/registry.rs",
+          "line": 139,
+          "end_line": 220
+        },
+        {
+          "path": "crates/host/src/generation/router.rs",
+          "line": 497,
+          "end_line": 515
+        }
+      ]
+    },
+    {
+      "id": "generation_hub",
+      "type": "backend",
+      "label": "Hub / 项目路由",
+      "sublabel": "每次请求携带 workspace",
+      "explanation": "执行代只接收宿主私有管道消息，不绑定网络端口、不写应用配置。Hub 每次读取成员快照，按调用方授权和 workspace 选择 Local、Native 或 CCNM Remote；三类成员不互相伪装。",
+      "sources": [
+        {
+          "path": "crates/core/src/generation/child.rs",
+          "line": 1,
+          "end_line": 101
+        },
+        {
+          "path": "crates/core/src/hub/mod.rs",
+          "line": 869,
+          "end_line": 924
+        },
+        {
+          "path": "crates/core/src/hub/mod.rs",
+          "line": 754,
+          "end_line": 815
+        }
+      ]
+    },
+    {
+      "id": "local_tools",
+      "type": "backend",
+      "label": "Local 项目工具",
+      "sublabel": "ToolContext / CallerId",
+      "explanation": "本机成员在自己的 ToolContext 内调用统一工具分派。请求保留调用方身份；读写权限、工具 profile、Planning、Agent 互斥和命令策略继续生效。文件、命令和会话由 runtime 执行；进程或 crate 边界都不构成 OS 沙箱。",
+      "href": "records.html",
+      "sources": [
+        {
+          "path": "crates/core/src/hub/mod.rs",
+          "line": 930,
+          "end_line": 1017
+        },
+        {
+          "path": "crates/core/src/tools/dispatch.rs",
+          "line": 558,
+          "end_line": 610
+        },
+        {
+          "path": "crates/runtime/src/lib.rs",
+          "line": 1,
+          "end_line": 24
+        }
+      ]
+    },
+    {
+      "id": "native_node",
+      "type": "backend",
+      "label": "gld node run",
+      "sublabel": "声明项目 / 受限工具",
+      "explanation": "远端原生节点主动建立 WebSocket 连接。节点验证宿主和消息身份，并将转发授权与本机声明的工作区、写权限和测试会话能力取交集，再在节点自己的受限 Hub 中执行。该连接不提供任意 shell 入口。",
+      "sources": [
+        {
+          "path": "crates/core/src/nodes/client.rs",
+          "line": 79,
+          "end_line": 90
+        },
+        {
+          "path": "crates/core/src/nodes/client.rs",
+          "line": 217,
+          "end_line": 289
+        },
+        {
+          "path": "crates/core/src/nodes/client.rs",
+          "line": 613,
+          "end_line": 779
+        }
+      ]
+    },
+    {
+      "id": "ccnm_bridge",
+      "type": "external",
+      "label": "CCNM bridge",
+      "sublabel": "本机 stdio 子进程",
+      "tag": "已配置 Remote 成员",
+      "explanation": "Hub 按操作员配置启动 ccnm mcp bridge，并复用 MCP 连接。目标 workspace、node 别名与可执行程序来自配置；模型不能拼接启动参数。权限级别与成员上限取交集，远端工具使用 remote_* 契约。",
+      "sources": [
+        {
+          "path": "crates/core/src/bridge/session.rs",
+          "line": 128,
+          "end_line": 140
+        },
+        {
+          "path": "crates/core/src/bridge/member.rs",
+          "line": 80,
+          "end_line": 106
+        },
+        {
+          "path": "crates/core/src/hub/mod.rs",
+          "line": 887,
+          "end_line": 924
+        }
+      ]
+    },
+    {
+      "id": "ccnm_workspace",
+      "type": "external",
+      "label": "CCNM 工作区",
+      "sublabel": "目标由 CCNM 解析",
+      "explanation": "GLD 只持有 CCNM 成员 ID、目标名称与访问上限。远端根目录和连接细节由 CCNM 负责；此节点表示外部工作区，不声称 CCNM 内部的进程或部署结构。",
+      "sources": [
+        {
+          "path": "crates/core/src/bridge/member.rs",
+          "line": 1,
+          "end_line": 9
+        },
+        {
+          "path": "crates/core/src/bridge/member.rs",
+          "line": 48,
+          "end_line": 70
+        },
+        {
+          "path": "crates/core/src/bridge/member.rs",
+          "line": 83,
+          "end_line": 99
+        }
+      ]
+    },
+    {
+      "id": "agent_cli",
+      "type": "external",
+      "label": "Agent CLI",
+      "sublabel": "Unix · ask 批准 / auto",
+      "tag": "项目允许委派",
+      "explanation": "项目必须启用委派，所选 Agent 受项目名单和档案约束。ask 模式先等待本机批准，auto 模式可直接启动。当前启动实现仅支持 Unix，以项目为工作目录创建独立进程组。",
+      "sources": [
+        {
+          "path": "crates/core/src/tools/agent.rs",
+          "line": 100,
+          "end_line": 172
+        },
+        {
+          "path": "crates/core/src/agents/mod.rs",
+          "line": 198,
+          "end_line": 241
+        },
+        {
+          "path": "crates/agent/src/run.rs",
+          "line": 246,
+          "end_line": 295
+        }
+      ]
+    },
+    {
+      "id": "machine_mcp",
+      "type": "external",
+      "label": "外部 MCP 服务",
+      "sublabel": "stdio / HTTP；服务权＋写权",
+      "tag": "默认关闭 / 可写 profile",
+      "explanation": "仅转发操作员按名称启用的 MCP server。调用工具还要求 machine_mcp 服务能力、项目写权限和可写服务 profile；AllProjects 本身不授予此能力。目标可为本机 stdio 子进程或 HTTP server，因此不把它放入固定机器边界。",
+      "sources": [
+        {
+          "path": "crates/core/src/hub/mod.rs",
+          "line": 466,
+          "end_line": 505
+        },
+        {
+          "path": "crates/core/src/machine_mcp/mod.rs",
+          "line": 1,
+          "end_line": 23
+        },
+        {
+          "path": "crates/core/src/machine_mcp/mod.rs",
+          "line": 45,
+          "end_line": 63
+        }
+      ]
+    }
+  ],
+  "boundaries": [
+    {
+      "kind": "region",
+      "label": "宿主进程 · gld daemon run",
+      "wraps": [
+        "host_entry",
+        "host_nodes"
+      ]
+    },
+    {
+      "kind": "region",
+      "label": "执行代进程 · gld daemon generation",
+      "wraps": [
+        "generation_hub",
+        "local_tools"
+      ]
+    },
+    {
+      "kind": "region",
+      "label": "远端原生节点进程",
+      "wraps": [
+        "native_node"
+      ]
+    }
+  ],
+  "connections": [
+    {
+      "id": "mcp_to_host",
+      "from": "mcp_client",
+      "to": "host_entry",
+      "label": "HTTP /mcp",
+      "variant": "emphasis"
+    },
+    {
+      "id": "cli_to_host",
+      "from": "local_cli",
+      "to": "host_entry",
+      "label": "在线时 IPC"
+    },
+    {
+      "id": "host_to_generation",
+      "from": "host_entry",
+      "to": "generation_hub",
+      "label": "私有管道",
+      "variant": "security"
+    },
+    {
+      "id": "hub_local",
+      "from": "generation_hub",
+      "to": "local_tools",
+      "label": "Local"
+    },
+    {
+      "id": "hub_native",
+      "from": "generation_hub",
+      "to": "host_nodes",
+      "label": "Native / 私有管道"
+    },
+    {
+      "id": "node_connects",
+      "from": "native_node",
+      "to": "host_nodes",
+      "label": "出站 WS 连接"
+    },
+    {
+      "id": "node_tool_call",
+      "from": "host_nodes",
+      "to": "native_node",
+      "label": "连接内受限调用"
+    },
+    {
+      "id": "hub_ccnm",
+      "from": "generation_hub",
+      "to": "ccnm_bridge",
+      "label": "Remote / stdio"
+    },
+    {
+      "id": "ccnm_target",
+      "from": "ccnm_bridge",
+      "to": "ccnm_workspace",
+      "label": "按配置选目标"
+    },
+    {
+      "id": "local_agent",
+      "from": "local_tools",
+      "to": "agent_cli",
+      "label": "获准委派"
+    },
+    {
+      "id": "hub_mcp_relay",
+      "from": "generation_hub",
+      "to": "machine_mcp",
+      "label": "启用＋可写 profile"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "源码视图，不是部署证明",
+      "items": [
+        "同一个 gld 二进制承担 CLI、宿主、执行代和原生节点模式。",
+        "本图展开常驻服务路径；无宿主时的 CLI 进程内直连分支见 CLI 节点说明。"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "连接方向与授权",
+      "items": [
+        "箭头表示调用或连接的发起方；结果沿原通道返回。原生节点先出站连接，再接收受限调用。",
+        "网络调用保留 CallerId。动态 AllProjects 不等于本机操作员，也不自动开放服务能力。"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "执行范围",
+      "items": [
+        "Local、Native、CCNM Remote 分别选路；工具名与项目类型不匹配会拒绝。",
+        "gld-runtime 是执行代码边界；命令与 Agent 仍以运行服务的系统账号执行。"
+      ]
+    }
+  ]
+}

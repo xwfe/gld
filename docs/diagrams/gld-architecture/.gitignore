@@ -1,0 +1,2 @@
+# Archify receipts bind local paths and artifact bytes; regenerate them locally.
+*.delivery.json

@@ -1,0 +1,322 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "微信命令模式：授权、委派与状态回传",
+    "locale": "zh-CN",
+    "quality_profile": "showcase",
+    "output": "docs/diagrams/gld-architecture/wechat.html",
+    "parentHref": "runtime.html",
+    "repository": {
+      "url": "https://github.com/xwfe/gld.git",
+      "revision": "adf5b507fe3783915ff518fab2d29c61d4d48a6b",
+      "link_mode": "local-only"
+    }
+  },
+  "participants": [
+    {
+      "id": "wechat",
+      "type": "external",
+      "label": "微信 / iLink",
+      "sublabel": "绑定本人私聊",
+      "explanation": "合并展示手机微信与官方 iLink 平台。图中的返回箭头是 iLink API 接受回执，不能据此认定手机实际收到消息。真实账号收发仍需单独验收。",
+      "sources": [
+        {
+          "path": "integrations/wechat/src/ilink.mjs",
+          "line": 109,
+          "end_line": 137,
+          "label": "长轮询与文本回复"
+        }
+      ]
+    },
+    {
+      "id": "adapter",
+      "type": "backend",
+      "label": "微信桥接",
+      "sublabel": "Node ESM · 命令模式",
+      "href": "records.html",
+      "explanation": "接收与游标先一起保存，再解析命令。桥接检查 allowRun、精确项目与 local 类型；通过专用 API token 调用 HTTP MCP。processing 或 sending 中断后转为结果未知，不自动重放。",
+      "sources": [
+        {
+          "path": "integrations/wechat/src/bridge.mjs",
+          "line": 49,
+          "end_line": 245,
+          "label": "接收、恢复、发送与轮询"
+        },
+        {
+          "path": "integrations/wechat/src/commands.mjs",
+          "line": 63,
+          "end_line": 160,
+          "label": "命令、项目与派发前置"
+        },
+        {
+          "path": "integrations/wechat/src/mcp.mjs",
+          "line": 13,
+          "end_line": 38,
+          "label": "地址与专用 token"
+        }
+      ]
+    },
+    {
+      "id": "gld",
+      "type": "backend",
+      "label": "GLD 逻辑入口",
+      "sublabel": "逐请求授权 · 项目与任务",
+      "href": "runtime.html",
+      "explanation": "合并表示 HTTP 宿主和执行层的逻辑工具入口，实际宿主到 generation 的路由见 runtime 图。每次请求重新验证凭据与当前范围，工具层继续检查项目策略、Agent 名单和任务归属。",
+      "sources": [
+        {
+          "path": "crates/host/src/mcp.rs",
+          "line": 1053,
+          "end_line": 1112,
+          "label": "HTTP 凭据逐请求验证"
+        },
+        {
+          "path": "crates/core/src/tools/agent.rs",
+          "line": 1,
+          "end_line": 164,
+          "label": "项目策略与 Agent 入口"
+        },
+        {
+          "path": "crates/core/src/agents/mod.rs",
+          "line": 146,
+          "end_line": 215,
+          "label": "幂等记录与 ask/auto 分派"
+        }
+      ]
+    },
+    {
+      "id": "agent",
+      "type": "backend",
+      "label": "Agent / provider",
+      "sublabel": "按档案运行与取结果",
+      "explanation": "仅在 GLD 允许且审批成立后启动。档案决定程序、模型选择与提示词输入；是否调用本地或外部模型由 provider 的实际运行决定。退出和输出由 GLD 观察、记录并交回审核。",
+      "sources": [
+        {
+          "path": "crates/agent/src/run.rs",
+          "line": 154,
+          "end_line": 243,
+          "label": "按档案启动与观察进程"
+        },
+        {
+          "path": "crates/agent/src/store.rs",
+          "line": 26,
+          "end_line": 54,
+          "label": "待批准、待审核和未知状态"
+        },
+        {
+          "path": "docs/connect-wechat.md",
+          "line": 16,
+          "end_line": 23,
+          "label": "模型调用与三类凭据边界"
+        }
+      ]
+    }
+  ],
+  "segments": [
+    {
+      "from": 145,
+      "to": 425,
+      "label": "1  本例已选项目：接收 /run 并查当前目录"
+    },
+    {
+      "from": 440,
+      "to": 850,
+      "label": "2  两道关口：桥接执行开关 + GLD 授权与项目审批"
+    },
+    {
+      "from": 875,
+      "to": 1060,
+      "label": "3  独立后续：本机批准成立后执行（本例 ask）"
+    },
+    {
+      "from": 1080,
+      "to": 1380,
+      "label": "4  独立后续：查询任务并回传状态"
+    }
+  ],
+  "messages": [
+    {
+      "id": "receive-poll",
+      "from": "adapter",
+      "to": "wechat",
+      "y": 170,
+      "label": "长轮询 getupdates",
+      "variant": "default"
+    },
+    {
+      "id": "receive-command",
+      "from": "wechat",
+      "to": "adapter",
+      "y": 208,
+      "label": "本人私聊 /run 描述",
+      "variant": "return",
+      "note": "去重后原子保存收件与游标"
+    },
+    {
+      "id": "query-current-projects",
+      "from": "adapter",
+      "to": "gld",
+      "y": 280,
+      "label": "① allowRun 开：查目录",
+      "variant": "security",
+      "note": "未开启即返回；此查询不启动模型"
+    },
+    {
+      "id": "visible-projects",
+      "from": "gld",
+      "to": "adapter",
+      "y": 354,
+      "label": "当前可见项目",
+      "variant": "return",
+      "note": "AllProjects 随目录变化；目标须为 local"
+    },
+    {
+      "id": "query-agent-policy",
+      "from": "adapter",
+      "to": "gld",
+      "y": 462,
+      "label": "读取 Agent 委派配置",
+      "variant": "security",
+      "note": "② 每次核验 grant、项目和工具权限"
+    },
+    {
+      "id": "agent-policy-result",
+      "from": "gld",
+      "to": "adapter",
+      "y": 530,
+      "label": "ask / auto 与 Agent 名单",
+      "variant": "return"
+    },
+    {
+      "id": "create-agent-task",
+      "from": "adapter",
+      "to": "gld",
+      "y": 575,
+      "label": "agent_manage(start)",
+      "variant": "emphasis",
+      "note": "仅 local 且允许委派；消息键作请求键"
+    },
+    {
+      "id": "task-accepted",
+      "from": "gld",
+      "to": "adapter",
+      "y": 655,
+      "label": "本例 ask：任务 ID / 等批准",
+      "variant": "return",
+      "note": "执行回包丢失：unknown，不重发 start"
+    },
+    {
+      "id": "initial-reply",
+      "from": "adapter",
+      "to": "wechat",
+      "y": 735,
+      "label": "回传任务与批准状态",
+      "variant": "default",
+      "note": "发送失败或未知：不自动重发"
+    },
+    {
+      "id": "initial-api-ack",
+      "from": "wechat",
+      "to": "adapter",
+      "y": 800,
+      "label": "API 接受回执",
+      "variant": "return",
+      "note": "API 接受不等于手机送达"
+    },
+    {
+      "id": "approved-launch",
+      "from": "gld",
+      "to": "agent",
+      "y": 900,
+      "label": "本机 approve 成立后启动",
+      "variant": "security",
+      "note": "本段不是微信批准；auto 另按项目策略"
+    },
+    {
+      "id": "observed-agent-result",
+      "from": "agent",
+      "to": "gld",
+      "y": 982,
+      "label": "输出 / 退出 / 运行结果",
+      "variant": "return",
+      "note": "成功先待审核，不等于 Goal 完成"
+    },
+    {
+      "id": "poll-original-task",
+      "from": "adapter",
+      "to": "gld",
+      "y": 1110,
+      "label": "按原项目与任务 ID 查状态",
+      "variant": "default",
+      "note": "查询本身不新增模型调用"
+    },
+    {
+      "id": "confirmed-task-status",
+      "from": "gld",
+      "to": "adapter",
+      "y": 1180,
+      "label": "已确认状态 / 可用摘要",
+      "variant": "return"
+    },
+    {
+      "id": "changed-state-reply",
+      "from": "adapter",
+      "to": "wechat",
+      "y": 1225,
+      "label": "有变化且上下文可用：回复",
+      "variant": "default",
+      "note": "先记 sending；重启后未知不重放"
+    },
+    {
+      "id": "status-api-ack",
+      "from": "wechat",
+      "to": "adapter",
+      "y": 1305,
+      "label": "API 接受回执",
+      "variant": "return",
+      "note": "手机是否送达仍需实测"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "读图范围：源码链路，不代表已部署",
+      "items": [
+        "主线选用已完成 /use 且项目委派为 ask 的 /run 示例；第 3、4 段是后续独立事件，不是一笔同步事务。",
+        "GLD 一列是宿主与执行层的逻辑入口；点击它查看 runtime 图中的认证、路由与 generation。",
+        "已有隔离测试和真实隔离 GLD HTTP 往返；iLink 使用 fixture，真实微信、实际模型与手机送达没有由这些测试证明。"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "查询路线与动态全部项目",
+      "items": [
+        "/help 在桥接内回答；/projects、/use、/agents、/tasks、/status 按各自需要读取 GLD，不新启动模型。",
+        "同一 AllProjects token 跟随 Hub 当前及以后登记项目；/use 只设置默认目标，已有任务仍按原项目查询。",
+        "只读 grant 隐藏整个 agent_manage，包括 Agent 名单和任务查询；token 权限与桥接 allowRun 是不同开关。",
+        "当前每条委派只有一个明确项目；自然语言跨项目规划属于后续主控，当前桥接没有这项能力。"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "执行和模型调用各有前提",
+      "items": [
+        "桥接必须开启 --allow-run；GLD 仍核验当前 grant、write、项目策略、允许的 Agent 与既有 Planning 限制。",
+        "ask 要在本机批准；微信中的“继续”不能代替 approve。原生节点和 CCNM 项目不会转成本机委派。",
+        "provider 配置与实际执行决定是否调用模型；微信 bot 凭据、GLD API token 与 provider 凭据承担不同职责。",
+        "运行结束仍可能待审核；委派成功、工具成功和 Goal 验收完成不是同一结论。"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "重复、未知与恢复",
+      "items": [
+        "消息按 bot、owner 和保真字符串 message_id 去重；先保存收件与 cursor，再执行。",
+        "执行或发送前分别记录 processing / sending；崩溃或执行回包丢失后先查询 /tasks、/status，不自动重复派发。",
+        "普通终态回执保留最近 256 条；pending 与 unknown 不随普通回执淘汰，不承诺永久去重或 exactly-once。",
+        "任务轮询有至少 10 秒的间隔，还会受最长 35 秒微信长轮询影响；停止桥接不停止 GLD 已有任务。"
+      ]
+    }
+  ]
+}

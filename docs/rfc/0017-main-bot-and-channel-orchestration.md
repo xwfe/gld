@@ -6,6 +6,8 @@
 它细化 [RFC-0016](0016-modular-node-capabilities-and-shun.md) 的 D20，沿用 D18 授权、D19 节点能力和 D21 微信传输。
 **本文是设计与验收契约，实施状态只看 [task_plan.md](../../task_plan.md)。** 已开放工具的实际规则只写在 [概念](../concepts.md)。
 
+配套 [Archify 架构图集](../architecture-atlas.md) 分别展示当前运行边界、数据归属和主控目标职责；规划内容在图中明确标注。
+
 ## 1. 用户最终怎样使用
 
 完成一次微信绑定和主控授权后，用户在同一聊天中可以：

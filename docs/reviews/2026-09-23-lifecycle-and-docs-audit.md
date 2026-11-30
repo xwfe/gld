@@ -6643,3 +6643,25 @@ RFC-0017 将 D20-A1 拆为四个可验收切片，并新增 B1–B10 的入口�
 运行记录：Node 套件 session e11783f1-fe06-42f5-8829-4d756bab1a62；四项串行门禁 session 0ce67b03-ae66-48c0-8b09-482213678c70。门禁期间只更新 concepts 文案，Rust 源码保持冻结。daemon 协议继续为 20；未改 CLI help，因此本片不涉及 CLI 文档重生成。
 
 task_plan 将 A1.1 标记为源码与隔离验收完成；A1.2–A1.4、主控 B1–B10 仍待实施，下一源码切片为显式任务／检查关联。真实微信、真实模型与自主闭环仍为 NOT_RUN，未换装运行服务、操作在用 grant、发送真实消息或推送。A1.1 不构成完整 A1 或 D20 验收。
+
+
+## 173. 2026-11-30：Archify 分层架构图集与文档接线
+
+按用户要求使用 [Archify](https://archify.si/) 为 GLD 绘制详细架构图。新增 docs/architecture-atlas.md，运行总览嵌入 docs/architecture.md，微信接入和 RFC-0017 增加图集入口。五个视图为运行进程与路由、九个 Rust crate 的直接依赖、微信命令与授权时序、规划／两类任务／恢复记录、主控 Bot 与多机目标职责。每图保留 JSON、交互 HTML 和 Markdown 用 SVG，共 15 份产物。
+
+生成器为 Archify 3.3.2，固定提交 fe63737a0e06dc59db4d4e0f11e44bd4c0ff6ffd；图中源码证据固定为 adf5b507fe3783915ff518fab2d29c61d4d48a6b。113 条 sources 按该提交的 Git 对象验证；local-only 保留仓库、提交、路径与行号，不生成未推送的源码网页链接。另建独立证据 clone，仅在副本使用规范公开 origin，开发仓库的 remote 未改。HTML 与 SVG 保留官方 Apache-2.0、历史 MIT、第三方及字体 OFL 声明。
+
+独立语义审查后，图中明确 host 与 generation 的进程归属、Local／Native／CCNM 的不同路线、外部 MCP 服务的显式权限，以及编译依赖箭头的方向。微信图把 ask 后的本机批准、实际 Agent 执行和后续轮询画成独立事件；查询本身不新增模型请求，API 接受回复不等于手机送达。A1.1 读取 Harness Task，不把 AgentTask 或最近执行字段当作完整关联；结构检查不判 Goal 完成。关键条件放到默认可见文字，主控、会话、恢复与 shun 规划均有明确标注。
+
+五图均通过 finalize 内的 validate／deliver／strict check／browser-check，以及带 provenance 的 visual-check；最终目录分别为 target/archify-review/runtime-3、crates-2、wechat-1、records-2、orchestration-4。自动截图覆盖每图的 1440×900、2048×1320 两种视口和明暗主题，共 20 张；另实际查看最终图片和页面，滚动检查长微信时序及主控反馈循环的后半段。crate 图一次布局修复将交叉由 6 处减为 2 处，语义与 15 条依赖未改；主控图试调布局使交叉增加，已恢复自动布局，最终保留 1 处可追踪交叉。临时本机预览页面已关闭，预览服务已停止。
+
+最终核查确认 5 份 JSON 与 5 份 HTML 的 SHA-256 均匹配对应 delivery receipt，5 份 SVG 与最终导出文件字节一致。15 份交付产物的本机路径、SSH 别名、进程标识及凭据模式检查无匹配；61 处图内 HTML 引用、四份关联文档的 52 个相对文件链接、图集的 8 个标题锚点均有效。含本机路径的 delivery 收据仅留本地，由图目录 .gitignore 排除；其他原始证据保留在 target/archify-review。
+
+最终仓库检查使用隔离 GLD_HOME，串行运行并设置 CARGO_INCREMENTAL=0：
+
+- cargo test --workspace --all-targets --locked：**78 个目标 / 1609 passed / 0 failed / 0 ignored / 0 filtered out**。
+- cargo clippy --workspace --all-targets --locked -- -D warnings：**PASS**。
+- cargo fmt --all -- --check：**PASS**。
+- 原始 git diff --cached --check 返回 2：仅 10 份官方生成 HTML／SVG 的 **365 处 trailing whitespace**，无其他诊断或冲突标记。精确排除这些生成产物后检查通过；未手改导出字节，未添加空白检查豁免配置。
+
+运行记录为 session b4f4101c-5841-4ac9-b2c3-4659053243e1，日志和汇总在 target/archify-review/final-gates。此次为文档与可重生成图集交付，未改运行时代码或 CLI 帮助；图不构成部署、真实微信或主控闭环的验收。task_plan 已登记图集，A1.2 仍为下一源码切片；未换装服务、操作在用 grant、发送真实消息或推送。

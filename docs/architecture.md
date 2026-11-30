@@ -5,6 +5,15 @@
 > Actions 的独立认证仍支持。三类材料签发与轮换内核已具备，专用 token 的创建 / 轮换 CLI 已接通；
 > OAuth / URL、service-access 和隧道绑定命令仍待 D。源码能力与部署状态分开记录，范围与后续验收见 [RFC-0015](rfc/0015-unified-client-access.md)。
 
+## 架构图集
+
+先看下面的常驻服务运行架构，再打开 [Archify 架构图集](architecture-atlas.md)，查看 Rust crate 依赖、微信消息与授权、数据归属以及主控 Bot / 多机演进。
+每张图都保留 SVG、可交互 HTML 和 JSON 源文件；图集固定源码提交，部署与实施进度仍以 task_plan 为准。
+
+![GLD 常驻服务运行架构](diagrams/gld-architecture/runtime.svg)
+
+[打开交互运行图](diagrams/gld-architecture/runtime.html) · [查看全部五个视图](architecture-atlas.md)
+
 ## 按信任边界组织 crate
 
 | 目录 / crate | 当前职责 |
