@@ -6687,3 +6687,21 @@ task_plan 将 A1.1 标记为源码与隔离验收完成；A1.2–A1.4、主控 B
 - 原始 git diff --cached --check 返回 2：仅 10 份官方生成 HTML／SVG 的 **365 处 trailing whitespace**，无其他诊断或冲突标记。精确排除这些生成产物后检查通过；未手改导出字节，未添加空白检查豁免配置。
 
 运行记录为 session b4f4101c-5841-4ac9-b2c3-4659053243e1，日志和汇总在 target/archify-review/final-gates。此次为文档与可重生成图集交付，未改运行时代码或 CLI 帮助；图不构成部署、真实微信或主控闭环的验收。task_plan 已登记图集，A1.2 仍为下一源码切片；未换装服务、操作在用 grant、发送真实消息或推送。
+
+## 175. 2026-12-01：D18 死代码清理与 hub 健康检查修正
+
+D18 统一授权切换（RFC-0015）合并后，旧 bearer / oauth_password 的调用方全部移除。审查在 b51b90a 基线上列出 12 项死代码与两处行为问题；PR #22（隧道绑定）、#15（发现基址）、#14（注册上限）合并后，在 main 8b76b2d 上逐项复核，全部仍在。PR #23（微信桥接，§168–§174）合入后，本分支 rebase 到 main 3f4c221，按审查逐项决定处理，共 5 个提交：
+
+1. `fix(core,host)`：删除 `bearer_enabled()`、host 的 `verify_bearer_header` 及其重导出（`bearer_token()` 解析器留在 core，原有三条断言迁入其测试）、`verify_access_token`（测试改用 `identify_access_token(..).is_some()/.is_none()`）、`HubSecrets.bearer_token`/`.oauth_password` 及 app/hub.rs 里的赋值（`HUB_SECRET_KEYS` 与 CLI 的生成/展示保留，退役归 D）、`spawn_listener`/`spawn_hub_listener` 的 `_oauth_password`/`_auth_type` 参数与 listeners.rs 的旧查找（`actions_oauth_password` 路径不动）、`ListenerState.oauth` 改为非 Option 并删掉 `oauth_not_configured` 分支、oauth_flow.rs 里单 Authorization 头确认后的不可达分支（缺失/重复头仍 401，原测试不动）。原计划同步修的 `scoped_grants.rs` 文件头注释让位给 PR #23 的改写（已指向 `token_grant_cli.rs`），不再重复改。
+2. `fix(core)`：去掉未用依赖 `shlex` 1.x（2.0.1 是传递依赖，保留），更新 Cargo.lock。
+3. `fix(host)`：`/oauth/token` 所有错误路径（含注册上限的 server_error）与 `/register` 成功和失败统一带 `Cache-Control: no-store` 和 `Referrer-Policy: no-referrer`（security.md 同提交更新）；新增用例覆盖轮换后、撤销后的 refresh 与注册/令牌错误回包的响应头。另加过期 token 用例：测试专用入口按负 ttl 签一个签名、受众都正确但已过期的 MCP access token，`/mcp` 回 401 `AUTHENTICATION_FAILED`，带 no-store 与 `www-authenticate` 的 `resource_metadata=`。
+4. `fix(core)`：hub 健康检查不再看 `auth_type`。`run_service_health_checks` 只有 `hub_health` 一个调用方，直接删掉 `oauth: bool` 参数：有公网入口就检查两份 OAuth 元数据。D18 之后每个监听器都无条件提供它们（发现和注册不需要已签发 token），bearer/noauth 配置此前被跳过，公网反代漏转 `/.well-known/` 时健康检查会给假绿灯。app/hub.rs 注释同步；concepts.md 没有对应的健康检查描述，按审查要求不硬加。新增用例用按路径应答的假服务验证：有公网入口时四项检查齐全且全过，没有公网入口时只有本地和公网 `/mcp` 两项。
+5. `docs`：task_plan D18-D 行在 PR #23 接通专用 token 创建/轮换后，仍把退役项写进完成标准——`--auth`、Bearer Token/oauth_password 交互提示与旧密钥生成（新 grant CLI 后这三样仍在，随 D 的剩余统一命令一起删）。
+
+更正：§174 写的“每图保留 JSON、交互 HTML 和 Markdown 用 SVG，共 15 份产物”，合入 main 时只保留了 JSON 和 SVG；交互 HTML 存档在 `feat/wechat-ilink-bridge` 的 d91cb63。§174 原文不改。
+
+范围外：D18 过时文档的大扫除移交 Technical Writer 的文档一致性 PR（24 处审查），避免两个 PR 改同一批行。移交时注明仍然正确、不能当过时删的句子：没建过 grant 时 `/mcp`、URL、隧道回 503 `AUTH_NOT_READY`（concepts.md、security.md、connect-clients.md），以及"绑定命令还没有提供"（CLI 确实还没有 bind 入口，PR #22 刚加了这句提示；PR #23 后 OAuth/URL 创建命令、隧道绑定命令同样仍未提供）；concepts.md 里与 D18 状态相关的句子改前须对照代码核实（PR #23 已改过一批，行号以新文件为准）。PR #15 审查提出的 `resolve_oauth_base` 每请求读数据文件的短缓存（1–2 秒）仍待评估，不进本 PR。
+
+按审查决定保留未动：`AUTH_NOT_READY` 的产生处、IPC 类型、`HubConfig.auth_type`、`--auth`、credential_keys。
+
+验证：rebase 后的头（main 3f4c221 之上），新隔离 `GLD_HOME` 下 `cargo test --workspace --all-targets --locked` 78 个目标、1605 passed / 0 failed / 0 ignored；`cargo clippy --workspace --all-targets --locked -- -D warnings`、`cargo fmt --all -- --check`、`git diff --check origin/main...HEAD` 均通过；`integrations/wechat` 的 `npm test` 66/66 通过，`npm run test:gld`（`GLD_TEST_BIN` 指向本次构建的 gld）1/1 通过。未换本机二进制、未重启守护进程；推送按 xwfe 账号 3 小时节奏经 Poke 排期。
