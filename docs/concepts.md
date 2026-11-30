@@ -1366,6 +1366,10 @@ gld planning goal reject <id> --feedback "兼容性没做"
 **没聚焦 Goal 就切到 goal 模式，AI 会一个字都写不了**并反复报
 `GOAL_CONTEXT_REQUIRED`——这是设计如此，但第一次遇到很容易以为是坏了。
 
+MCP 的 `planning_manage` 必须提供精确匹配支持列表的 `action`。缺失、类型错误或未知动作
+返回 `INVALID_ARGUMENT`，不会因此创建规划文件、推进 revision 或改写执行账本和 Goal
+checkpoint；拒绝审计保留，原有工具可见性与授权规则不变。
+
 ### 只读检查 Goal / Plan 的完成结构
 
 通过 MCP 查询一个明确的 Goal 或 Plan：

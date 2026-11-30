@@ -6625,3 +6625,21 @@ RFC-0017 将 D20-A1 拆为四个可验收切片，并新增 B1–B10 的入口�
 定向验证：cargo test --locked --offline -p gld-core --lib completion 为 10 passed；既有 tools::manage::tests 为 7 passed，tools::registry::tests 为 8 passed；core fmt 与 diff 检查通过。均使用隔离 GLD_HOME 和临时 CARGO_INCREMENTAL=0。测试覆盖成功、参数错误、目标不存在及空 store 不写规划文件或执行账本；Hub 覆盖只读 grant、跨项目拒绝及 manager 仍不可见；结构测试覆盖旧证据不升级为当前完成证明。
 
 独立源码审查未发现本片新增阻断。另发现既有 planning_manage 缺失或非法 action 在返回 INVALID_ARGUMENT 后仍记执行账本；已对照本片前代码确认，另作独立修复，不将无效动作改为只读授权。全仓最终门禁在后续修复完成后统一运行并留证。本片没有真实微信、模型、部署、在用 grant 或推送操作。
+
+## 172. 2026-11-30：非法 Planning 动作不记执行账本；A1.1 全仓收尾
+
+§171 独立审查发现的既有 P2 已修复：record_execution_ledger 仅在 planning_manage 分支复用 PLANNING_ACTIONS 精确检查动作。缺失、非字符串和未知动作仍返回原参数错误，但不再创建规划文件、推进 revision 或覆盖 execution / Goal checkpoint。未改 action_is_mutating、工具表或只读授权；拒绝审计与合法动作记账保持，未扩展其他 manager。
+
+新增两项回归覆盖 11 类非法输入。第一项先以合法 create_plan 建立非空执行账本和 Goal checkpoint，再逐项验证整个规划文件字节不变，同时验证只读主体仍遭拒绝；第二项验证空 store 不初始化。定向 tools::dispatch::planning_tests 为 12 passed / 0 failed；core fmt 与 diff 检查通过。另一实现者独立只读审查确认边界与回归覆盖，无阻断。docs/concepts 同步说明参数错误语义。
+
+最终源码统一门禁使用隔离 GLD_HOME，Rust 子进程设置 CARGO_INCREMENTAL=0，串行运行：
+
+- cargo test --workspace --all-targets --locked：**78 个目标 / 1609 passed / 0 failed / 0 ignored / 0 filtered out**。
+- cargo clippy --workspace --all-targets --locked -- -D warnings：**PASS**。
+- cargo fmt --all -- --check：**PASS**。
+- npm test --prefix integrations/wechat：**66 passed / 0 failed / 0 skipped**。
+- 通过 GLD_TEST_BIN 指向当前测试构建运行 npm run test:gld --prefix integrations/wechat：**1 passed / 0 failed / 0 skipped**。真实隔离 GLD HTTP 服务覆盖动态 AllProjects、同 token 项目增删／重加、只读拒绝、轮换与撤销；iLink 仍使用测试端点，不代表真实手机送达。
+
+运行记录：Node 套件 session e11783f1-fe06-42f5-8829-4d756bab1a62；四项串行门禁 session 0ce67b03-ae66-48c0-8b09-482213678c70。门禁期间只更新 concepts 文案，Rust 源码保持冻结。daemon 协议继续为 20；未改 CLI help，因此本片不涉及 CLI 文档重生成。
+
+task_plan 将 A1.1 标记为源码与隔离验收完成；A1.2–A1.4、主控 B1–B10 仍待实施，下一源码切片为显式任务／检查关联。真实微信、真实模型与自主闭环仍为 NOT_RUN，未换装运行服务、操作在用 grant、发送真实消息或推送。A1.1 不构成完整 A1 或 D20 验收。
