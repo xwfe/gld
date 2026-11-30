@@ -246,15 +246,11 @@ async fn probe_with_retries(url: &str) -> (bool, String) {
     (false, detail)
 }
 
-/// 服务的逐项检查：本地 /mcp、公网 /mcp，认证是 OAuth 时再看两份元数据。
+/// 服务的逐项检查：本地 /mcp、公网 /mcp，有公网入口再看两份 OAuth 元数据。
 ///
-/// 不是 OAuth 就不查元数据：bearer / noauth 的服务本来就没有它们，报两个 ✗ 只会
-/// 让人去修一个不存在的问题。
-pub async fn run_service_health_checks(
-    local_endpoint: &str,
-    public_base: &str,
-    oauth: bool,
-) -> Vec<HealthItem> {
+/// 两份元数据和 auth_type 无关：D18 之后每个监听器都无条件提供它们
+/// （发现和注册不需要已签发 token），配置写 bearer/noauth 也一样。
+pub async fn run_service_health_checks(local_endpoint: &str, public_base: &str) -> Vec<HealthItem> {
     let clients = Clients::new();
     let (local_ok, local_detail) = check_url(clients.for_url(local_endpoint), local_endpoint).await;
     let mut items = vec![health_item(
@@ -281,34 +277,32 @@ pub async fn run_service_health_checks(
         public_detail,
         "检查隧道是否已连接（gld status），或公网地址是否写对。",
     ));
-    if oauth {
-        let oauth_url = well_known_url(public_base, ".well-known/oauth-authorization-server");
-        let (ok, detail) = check_json_field(
-            clients.for_url(&oauth_url),
-            &oauth_url,
-            "token_endpoint_auth_methods_supported",
-        )
-        .await;
-        items.push(health_item(
-            "OAuth 授权元数据",
-            ok,
-            detail,
-            "公网地址要能访问；自建反代要把 /.well-known/ 也转过来。",
-        ));
-        let protected_url = well_known_url(public_base, ".well-known/oauth-protected-resource");
-        let (ok, detail) = check_json_field(
-            clients.for_url(&protected_url),
-            &protected_url,
-            "authorization_servers",
-        )
-        .await;
-        items.push(health_item(
-            "OAuth 受保护资源",
-            ok,
-            detail,
-            "确认公网根地址和服务配置里的一致（gld ls）。",
-        ));
-    }
+    let oauth_url = well_known_url(public_base, ".well-known/oauth-authorization-server");
+    let (ok, detail) = check_json_field(
+        clients.for_url(&oauth_url),
+        &oauth_url,
+        "token_endpoint_auth_methods_supported",
+    )
+    .await;
+    items.push(health_item(
+        "OAuth 授权元数据",
+        ok,
+        detail,
+        "公网地址要能访问；自建反代要把 /.well-known/ 也转过来。",
+    ));
+    let protected_url = well_known_url(public_base, ".well-known/oauth-protected-resource");
+    let (ok, detail) = check_json_field(
+        clients.for_url(&protected_url),
+        &protected_url,
+        "authorization_servers",
+    )
+    .await;
+    items.push(health_item(
+        "OAuth 受保护资源",
+        ok,
+        detail,
+        "确认公网根地址和服务配置里的一致（gld ls）。",
+    ));
     items
 }
 
@@ -526,5 +520,71 @@ mod tests {
         let (ok, _) = check_url(&Clients::new().local, &url).await;
 
         assert!(ok, "401 说明服务在，只是要凭据");
+    }
+
+    /// 按路径应答的假服务：/mcp 回 401（要凭据也算可达），两份 OAuth 元数据回 200。
+    fn server_with_oauth_metadata() -> String {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind");
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = match stream {
+                    Ok(stream) => stream,
+                    Err(_) => continue,
+                };
+                let mut buffer = [0u8; 4096];
+                let _ = stream.read(&mut buffer);
+                let request = String::from_utf8_lossy(&buffer);
+                let path = request.split_whitespace().nth(1).unwrap_or("/");
+                let (status, body) = if path.contains("oauth-authorization-server") {
+                    (
+                        "200 OK",
+                        r#"{"token_endpoint_auth_methods_supported":["none"]}"#,
+                    )
+                } else if path.contains("oauth-protected-resource") {
+                    (
+                        "200 OK",
+                        r#"{"authorization_servers":["http://127.0.0.1"]}"#,
+                    )
+                } else {
+                    ("401 Unauthorized", "")
+                };
+                let _ = stream.write_all(
+                    format!(
+                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                );
+            }
+        });
+        format!("http://127.0.0.1:{port}")
+    }
+
+    /// 有公网入口就查两份 OAuth 元数据，和 auth_type 无关：D18 之后每个监听器
+    /// 都无条件提供它们，bearer/noauth 配置也一样（参数已删，不可能再跳过）。
+    #[tokio::test]
+    async fn service_health_checks_oauth_metadata_whenever_public_entry_exists() {
+        let base = server_with_oauth_metadata();
+        let items = run_service_health_checks(&format!("{base}/mcp"), &base).await;
+        let labels: Vec<&str> = items.iter().map(|item| item.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "本地 /mcp",
+                "公网 /mcp",
+                "OAuth 授权元数据",
+                "OAuth 受保护资源",
+            ]
+        );
+        assert!(
+            items.iter().all(|item| item.ok),
+            "假服务应答齐全，全部该通过：{labels:?}"
+        );
+
+        // 没有公网入口：元数据无处可查，只有本地和公网 /mcp 两项。
+        let items = run_service_health_checks(&format!("{base}/mcp"), "").await;
+        let labels: Vec<&str> = items.iter().map(|item| item.label.as_str()).collect();
+        assert_eq!(labels, ["本地 /mcp", "公网 /mcp"]);
     }
 }
