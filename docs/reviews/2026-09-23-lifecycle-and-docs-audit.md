@@ -6571,7 +6571,7 @@ PR #17（§152）合并后，自动审查指出一处漏报：这台机器一个
 运行中没有绑定入口，这 30 秒里绑定和 grant 不会变，探一次就够。没有加新用例，现有用例覆盖。
 
 
-## 167. 2026-11-29：微信官方 iLink 文本桥接
+## 168. 2026-11-29：微信官方 iLink 文本桥接
 
 用户要求按微信官方 ClawBot 的 iLink 接口接入收发消息。以腾讯官方 `Tencent/openclaw-weixin` 的协议、登录、API、消息类型和 channel 源码为依据，核对基线包版本为 `3.0.0-beta-1`，来源见 `docs/connect-wechat.md`。`integrations/wechat` 是独立 Node ESM 程序，没有 npm 依赖；只通过专用 v1 API token 调用 GLD HTTP MCP，不构造本机操作员身份，不创建第二份任务账本。
 
@@ -6585,7 +6585,7 @@ Node 24.9.0 下 `npm test --prefix integrations/wechat` 为 **66 passed / 0 fail
 
 该记录只证明源码和隔离测试。专用 token 正常签发入口仍是接通前置，实际进度统一记入 D18-D / D21；没有绑定真实微信、发送真实消息、操作在用 grant、换装或推送。
 
-## 168. 2026-11-29：微信桥接的专用 token 入口与完整验证
+## 169. 2026-11-29：微信桥接的专用 token 入口与完整验证
 
 补齐 D21 接通所需的 D18-D 专用 API token 命令：`grant add` 默认动态 All、只读、不含 service-access、有效期 30 天；指定项目从运行中的真实 Hub 解析；`grant rotate` 保持 GrantId / CallerId，只替换凭据，省略期限时沿用原有效时长并从轮换时重新计时。成功创建／轮换只交付一次秘密，列表不返回秘密或摘要。无监听器时可先创建动态 All；Selected 明确要求先运行 Hub，不另建空目录或第二个授权存储。
 
@@ -6608,9 +6608,9 @@ Node 24.9.0 下 `npm test --prefix integrations/wechat` 为 **66 passed / 0 fail
 
 构建期间曾因磁盘耗尽报 OS error 28，属于编译输出空间不足。只清理本仓库可再生的 `target/debug/incremental`，并执行 `cargo clean -p gld -p gld-core --offline`；未删除业务数据、全局缓存或在用二进制。随后仅在验证子进程设置 `CARGO_INCREMENTAL=0`，使用临时 GLD_HOME 完成全仓检查；未改永久构建配置。
 
-当前源码接通和本机隔离证据已齐。真实服务升级、D18 客户端切换和本人微信登录／收发验收仍在 D21-C；本轮未安装运行版本、操作在用 grant、绑定微信、发送真实消息或推送。§167 所记 CI 工作流审批边界保持，工作流未改。
+当前源码接通和本机隔离证据已齐。真实服务升级、D18 客户端切换和本人微信登录／收发验收仍在 D21-C；本轮未安装运行版本、操作在用 grant、绑定微信、发送真实消息或推送。§168 所记 CI 工作流审批边界保持，工作流未改。
 
-## 169. 2026-11-30：微信默认全部项目与动态目录验收
+## 170. 2026-11-30：微信默认全部项目与动态目录验收
 
 用户明确微信入口默认操作全部项目，新增和移除应无感知。核对确认统一授权已采用动态 AllProjects：省略项目名即覆盖 Hub 当前及以后登记的项目，每次工具请求读取当前目录；不需要再加桥接白名单或更改 Rust 授权模型。
 
@@ -6622,7 +6622,7 @@ Node 24.9.0 下 `npm test --prefix integrations/wechat` 为 **66 passed / 0 fail
 
 本轮没有修改在用授权、绑定微信、发送真实消息、部署或推送。项目变化自动跟随指 GLD 已登记项目的增删；当前微信派发仍限于 `local`，真实微信收发验收仍在 D21-C。
 
-## 170. 2026-11-30：统一主控 Bot 的文档和实施拆分
+## 171. 2026-11-30：统一主控 Bot 的文档和实施拆分
 
 用户在核对微信消息流转后，要求落实可选主控 Bot 的方案、详细拆解任务并继续推进。沿用 RFC-0016 的 D20 归属，新增 RFC-0017：主控负责会话、自然语言提案、模型选择、多项目协调和推进；D21 保留微信收发与恢复；D19 保留执行节点与能力。模型和 provider 凭据放在允许访问模型服务的工作机，执行节点只得到限定输入。
 
@@ -6636,7 +6636,7 @@ RFC-0017 将 D20-A1 拆为四个可验收切片，并新增 B1–B10 的入口�
 
 文档相对文件链接和 diff 检查通过；无真实模型、微信、在用 grant、部署或推送操作。当前实施状态统一更新 task_plan。
 
-## 171. 2026-11-30：D20-A1.1 只读完成结构与记录引用检查
+## 172. 2026-11-30：D20-A1.1 只读完成结构与记录引用检查
 
 在现有 planning 模块实现 completion report，并接入 planning_manage 的 completion 动作；原 planning_state 可用显式 goal_id / plan_id 附带同一报告，无目标保持旧回包。目标必须互斥且显式，不自动取聚焦 Goal；completion 不接受写操作参数。工具可见性、授权与 daemon 协议 20 保持，不新增服务、依赖或模型调用。
 
@@ -6648,9 +6648,9 @@ RFC-0017 将 D20-A1 拆为四个可验收切片，并新增 B1–B10 的入口�
 
 独立源码审查未发现本片新增阻断。另发现既有 planning_manage 缺失或非法 action 在返回 INVALID_ARGUMENT 后仍记执行账本；已对照本片前代码确认，另作独立修复，不将无效动作改为只读授权。全仓最终门禁在后续修复完成后统一运行并留证。本片没有真实微信、模型、部署、在用 grant 或推送操作。
 
-## 172. 2026-11-30：非法 Planning 动作不记执行账本；A1.1 全仓收尾
+## 173. 2026-11-30：非法 Planning 动作不记执行账本；A1.1 全仓收尾
 
-§171 独立审查发现的既有 P2 已修复：record_execution_ledger 仅在 planning_manage 分支复用 PLANNING_ACTIONS 精确检查动作。缺失、非字符串和未知动作仍返回原参数错误，但不再创建规划文件、推进 revision 或覆盖 execution / Goal checkpoint。未改 action_is_mutating、工具表或只读授权；拒绝审计与合法动作记账保持，未扩展其他 manager。
+§172 独立审查发现的既有 P2 已修复：record_execution_ledger 仅在 planning_manage 分支复用 PLANNING_ACTIONS 精确检查动作。缺失、非字符串和未知动作仍返回原参数错误，但不再创建规划文件、推进 revision 或覆盖 execution / Goal checkpoint。未改 action_is_mutating、工具表或只读授权；拒绝审计与合法动作记账保持，未扩展其他 manager。
 
 新增两项回归覆盖 11 类非法输入。第一项先以合法 create_plan 建立非空执行账本和 Goal checkpoint，再逐项验证整个规划文件字节不变，同时验证只读主体仍遭拒绝；第二项验证空 store 不初始化。定向 tools::dispatch::planning_tests 为 12 passed / 0 failed；core fmt 与 diff 检查通过。另一实现者独立只读审查确认边界与回归覆盖，无阻断。docs/concepts 同步说明参数错误语义。
 
@@ -6667,7 +6667,7 @@ RFC-0017 将 D20-A1 拆为四个可验收切片，并新增 B1–B10 的入口�
 task_plan 将 A1.1 标记为源码与隔离验收完成；A1.2–A1.4、主控 B1–B10 仍待实施，下一源码切片为显式任务／检查关联。真实微信、真实模型与自主闭环仍为 NOT_RUN，未换装运行服务、操作在用 grant、发送真实消息或推送。A1.1 不构成完整 A1 或 D20 验收。
 
 
-## 173. 2026-11-30：Archify 分层架构图集与文档接线
+## 174. 2026-11-30：Archify 分层架构图集与文档接线
 
 按用户要求使用 [Archify](https://archify.si/) 为 GLD 绘制详细架构图。新增 docs/architecture-atlas.md，运行总览嵌入 docs/architecture.md，微信接入和 RFC-0017 增加图集入口。五个视图为运行进程与路由、九个 Rust crate 的直接依赖、微信命令与授权时序、规划／两类任务／恢复记录、主控 Bot 与多机目标职责。每图保留 JSON、交互 HTML 和 Markdown 用 SVG，共 15 份产物。
 
