@@ -109,6 +109,8 @@ A1.1 从 `Plan.task_ids` 读取的是 **Harness Task**，不是 AgentTask；它�
 
 每张图保留两份提交产物：JSON 是可编辑输入，SVG 用于 Markdown。仓库只提交 JSON（可编辑输入）和 SVG（文档用图）；HTML 是生成的中间物和本地交互页面，按下面的命令在本地生成，不提交。更新事实时先改 JSON 的语义、源码引用和固定提交，再重新生成 HTML / SVG；不要直接修改导出文件。
 
+已生成的交互 HTML 保留在 feat/wechat-ilink-bridge 分支（提交 d91cb63）的 docs/diagrams/gld-architecture/ 下，可以在那里查看；改了 JSON 以后，按下面的命令在本地重新生成。
+
 本次使用 Archify 3.3.2，生成器提交为 `fe63737a0e06dc59db4d4e0f11e44bd4c0ff6ffd`。官方 HTML / SVG 中的软件、字体和第三方许可原样保留。生成需要 Node、Git 和可用的 Chrome / Chromium / Edge；生成的 HTML 可离线打开，中文显示由系统字体补齐。
 
 `meta.repository.link_mode: local-only` 保留仓库、提交、路径和行号，但不生成可能尚未推送的源码网页链接。源码引用仍须验证。使用 SSH 主机别名的开发副本，可另建独立的本地证据 clone，仅在副本设置规范公开 origin；不要修改开发仓库的 remote，也不要用共享 remote 配置的 worktree 代替。
