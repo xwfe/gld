@@ -6555,10 +6555,13 @@ PR #17（§152）合并后，自动审查指出一处漏报：这台机器一个
 `503 / AUTH_NOT_READY`，而启动检查只认 `403 / TUNNEL_NOT_BOUND`。结果 `gld start --tunnel openai:…`
 等满 30 秒才报「没就绪」，报错里不提要先有 grant 和绑定。
 
-现在启动检查看到 `/readyz` 回 "mcp probe failed" 后自己探一次本机服务：403 `TUNNEL_NOT_BOUND` 报没绑定，
+现在只要 `/readyz` 还没就绪，启动检查就自己探一次本机服务（不看 `/readyz` 的正文）：403 `TUNNEL_NOT_BOUND` 报没绑定，
 503 `AUTH_NOT_READY` 报「这台机器还没有建过任何 grant」，两句都说明绑定命令还没有提供、本地服务不受影响；
 别的回包照旧等到超时。服务端回包没有改。
 
 验证：`crates/cli/tests/openai_tunnel.rs` 的
 `a_tunnel_whose_probe_is_refused_is_reported_and_the_service_keeps_running` 断言这句提示如实出现。
-真实 tunnel-client 遇到 503 时 `/readyz` 的正文没有实测，判断只依赖 "mcp probe failed" 加自己的一次探测（同 §152 的限制）。
+这个用例里的假 tunnel-client 照 v0.0.18 源码行事：`pkg/mcpclient/fxmodule.go` 的 `isRetryableStartupProbeHTTPError`
+对 429 和 5xx 一直重试，`/readyz` 停在 "mcp startup probe pending"，不会变成 "mcp probe failed"；
+最初只在 "mcp probe failed" 时才探，503 仍会等满 30 秒（PR #22 自动审查指出），所以去掉了对正文的判断。
+以上来自读源码，没有用真实的 tunnel-client 二进制实测。

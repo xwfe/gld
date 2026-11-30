@@ -53,7 +53,13 @@ try:
 except urllib.error.HTTPError as error:
     observed["probe_status"] = error.code
     observed["probe_body"] = error.read().decode()
-    status = "ready (mcp initialize requires auth: %d)" % error.code if error.code == 401 else "mcp probe failed: %d" % error.code
+    # 照 tunnel-client v0.0.18：401 算就绪，429 和 5xx 一直重试（/readyz 停在 pending），其余算探测失败。
+    if error.code == 401:
+        status = "ready (mcp initialize requires auth: %d)" % error.code
+    elif error.code == 429 or error.code >= 500:
+        status = "mcp startup probe pending"
+    else:
+        status = "mcp probe failed: %d" % error.code
 with open({seen:?}, "w") as f:
     json.dump(observed, f)
 print("fixture: starting health listener", flush=True)
@@ -263,6 +269,8 @@ fn a_tunnel_whose_probe_is_refused_is_reported_and_the_service_keeps_running() {
     ] {
         assert!(stderr.contains(needle), "缺少「{needle}」：{stderr}");
     }
+    assert!(stderr.contains("mcp startup probe pending"), "{stderr}");
+    assert!(!stderr.contains("秒内没就绪"), "不该等到超时：{stderr}");
     assert!(!String::from_utf8_lossy(&output.stdout).contains("fixture-from-env"));
     assert!(!stderr.contains("fixture-from-env"), "凭据泄露：{stderr}");
     // Runtime Key 取自环境变量 CONTROL_PLANE_API_KEY 并存下了。

@@ -258,11 +258,12 @@ async fn wait_until_ready(
                 return Ok(());
             }
             last = format!("{} {}", status.as_u16(), body.trim());
-            // 探测已经失败：没绑定、没建过 grant 都不会自己好，不用等到超时。
-            if body.contains("mcp probe failed") {
-                if let Some(hint) = tunnel_refusal_hint(&client, port, tunnel_key).await {
-                    return Err(format!("{hint}（/readyz：{last}）"));
-                }
+            // 还没就绪就自己问一次服务：没绑定、没建过 grant 都不会自己好，不用等到超时。
+            // 不看 /readyz 的正文：tunnel-client v0.0.18 对 5xx 一直重试
+            //（`pkg/mcpclient/fxmodule.go` 的 `isRetryableStartupProbeHTTPError`），
+            // 503 时正文停在 "mcp startup probe pending"，不会变成 "mcp probe failed"。
+            if let Some(hint) = tunnel_refusal_hint(&client, port, tunnel_key).await {
+                return Err(format!("{hint}（/readyz：{last}）"));
             }
         }
         if Instant::now() >= deadline {
