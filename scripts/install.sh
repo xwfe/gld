@@ -1,6 +1,9 @@
 #!/bin/sh
 # 下载 gld 发布包、核对校验和、装到用户目录。不要管理员权限，不碰 gld 的数据和节点配置。
 #
+#   curl -fsSL https://github.com/xwfe/gld/releases/latest/download/install.sh | sh
+#
+# 装固定版本：
 #   curl -fsSL https://github.com/xwfe/gld/releases/download/v0.10.0/install.sh | GLD_VERSION=v0.10.0 sh
 #
 # 环境变量：
