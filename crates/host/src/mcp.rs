@@ -1306,7 +1306,7 @@ mod tests {
     use std::sync::Arc;
 
     use axum::extract::State;
-    use axum::http::header::CACHE_CONTROL;
+    use axum::http::header::{CACHE_CONTROL, REFERRER_POLICY};
     use axum::response::IntoResponse;
     use gld_core::auth::{
         AccessReader, AccessStore, CredentialKind, GrantCreation, GrantPermissions, ProjectScope,
@@ -1673,6 +1673,78 @@ mod tests {
                 assert_eq!(caller.id(), after.id());
                 store.revoke(&issued.record.grant.id).unwrap();
                 unauthorized(&state, &bearer(&renewed));
+            },
+        );
+    }
+
+    /// 签名、受众、client 都对、只是已经过期的 MCP token：和任何无效凭据一样是
+    /// 带 OAuth 发现信息的 401，绝不回退到别的凭据类型。
+    #[test]
+    fn expired_oauth_bearer_is_refused_with_the_oauth_challenge() {
+        run_isolated(
+            module_path!(),
+            "expired_oauth_bearer_is_refused_with_the_oauth_challenge",
+            || {
+                let root = tempfile::tempdir().unwrap();
+                let store = AccessStore::open_in(root.path()).unwrap();
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_secs();
+                let issued = store
+                    .create_grant(
+                        GrantCreation {
+                            name: "Chat".into(),
+                            scope: ProjectScope::Selected(vec!["w1".into()]),
+                            permissions: GrantPermissions::default(),
+                            kind: CredentialKind::OAuth,
+                            ttl: None,
+                            allowed_origins: vec![],
+                        },
+                        now,
+                    )
+                    .unwrap();
+                let mut state = state_with_access(root.path(), "api", store.reader());
+                let oauth = Arc::new(super::OAuthRuntime::new_mcp(
+                    "gld:mcp:w1".into(),
+                    "w1".into(),
+                    "static-client".into(),
+                    None,
+                    "signing-secret".into(),
+                    Arc::new(gld_core::auth::ClientRegistry::in_memory()),
+                    store.reader(),
+                ));
+                state.oauth = oauth.clone();
+                let expired = crate::auth::create_mcp_access_token(
+                    &oauth,
+                    "static-client",
+                    &gld_core::auth::OAuthBinding {
+                        grant_id: issued.record.grant.id.clone(),
+                        credential_revision: issued.record.credential.revision,
+                    },
+                    -60,
+                );
+                let mut headers = axum::http::HeaderMap::new();
+                headers.insert(
+                    axum::http::header::AUTHORIZATION,
+                    format!("Bearer {expired}").parse().unwrap(),
+                );
+                let failure = super::require_mcp_auth(&state, &headers).unwrap_err();
+                assert_eq!(failure.status(), axum::http::StatusCode::UNAUTHORIZED);
+                assert_eq!(failure.headers()[CACHE_CONTROL], "no-store");
+                assert_eq!(failure.headers()[REFERRER_POLICY], "no-referrer");
+                let challenge = failure.headers()[axum::http::header::WWW_AUTHENTICATE]
+                    .to_str()
+                    .unwrap()
+                    .to_string();
+                assert!(challenge.contains("resource_metadata="), "{challenge}");
+                let bytes = gld_core::async_rt::block_on(async {
+                    axum::body::to_bytes(failure.into_body(), 65_536)
+                        .await
+                        .unwrap()
+                });
+                let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(body["error"], "AUTHENTICATION_FAILED");
             },
         );
     }

@@ -40,6 +40,18 @@ fn body_json(response: Response) -> Value {
     serde_json::from_slice(&bytes).expect("json body")
 }
 
+/// 注册和 token 响应（含错误）都带口令、凭据或 client_secret 的上下文：不缓存，不外带 Referer。
+fn assert_no_store_headers(response: &Response) {
+    assert_eq!(
+        response.headers()[axum::http::header::CACHE_CONTROL],
+        "no-store"
+    );
+    assert_eq!(
+        response.headers()[axum::http::header::REFERRER_POLICY],
+        "no-referrer"
+    );
+}
+
 /// 走完一次授权码流程，返回 (access_token, refresh_token)。
 fn authorize_and_exchange(oauth: &OAuthRuntime, client_id: &str, base: &str) -> (String, String) {
     let code = authorize_code(oauth, client_id, base, PASSWORD);
@@ -308,6 +320,7 @@ fn rotation_and_revocation_reject_old_access_refresh_and_codes_without_restart()
         exchange_code(oauth, "chatgpt-client-test", base, stale_code),
     ] {
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_no_store_headers(&response);
         assert_eq!(body_json(response)["error"], "invalid_grant");
     }
     assert_eq!(
@@ -329,6 +342,8 @@ fn rotation_and_revocation_reject_old_access_refresh_and_codes_without_restart()
         "chatgpt-client-test",
         body["refresh_token"].as_str().unwrap().to_string(),
     );
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+    assert_no_store_headers(&refused);
     assert_eq!(body_json(refused)["error"], "invalid_grant");
 }
 
@@ -625,7 +640,7 @@ fn confidential_registration(oauth: &OAuthRuntime) -> Response {
 
 fn assert_registration_unavailable(response: Response, description: &str) {
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(response.headers()["cache-control"], "no-store");
+    assert_no_store_headers(&response);
     assert_eq!(
         body_json(response),
         json!({
@@ -634,6 +649,63 @@ fn assert_registration_unavailable(response: Response, description: &str) {
         }),
         "an unsuccessful registration must not expose a client id, secret, or I/O detail"
     );
+}
+
+/// 成功和失败的注册、token 错误响应都带 no-store/no-referrer：
+/// 成功体里有 client_secret，错误体带错误细节，都不能进缓存或外带 Referer。
+#[test]
+fn register_and_token_error_responses_never_cache_or_leak_referer() {
+    let oauth = runtime("chatgpt-client-test");
+
+    let success = register_client(
+        &oauth,
+        ClientRegistrationRequest {
+            redirect_uris: vec![REDIRECT_URI.into()],
+            token_endpoint_auth_method: "none".into(),
+            grant_types: vec!["authorization_code".into(), "refresh_token".into()],
+            response_types: vec!["code".into()],
+            client_name: "ChatGPT".into(),
+        },
+    );
+    assert_eq!(success.status(), StatusCode::CREATED);
+    assert_no_store_headers(&success);
+    let client_id = body_json(success)["client_id"]
+        .as_str()
+        .expect("client_id")
+        .to_string();
+
+    let invalid = register_client(
+        &oauth,
+        ClientRegistrationRequest {
+            redirect_uris: vec!["ftp://example.com/callback".into()],
+            token_endpoint_auth_method: "none".into(),
+            grant_types: Vec::new(),
+            response_types: Vec::new(),
+            client_name: String::new(),
+        },
+    );
+    assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+    assert_no_store_headers(&invalid);
+    assert_eq!(body_json(invalid)["error"], "invalid_redirect_uri");
+
+    let bad_refresh = refresh_with(&oauth, &client_id, "not-a-refresh-token".into());
+    assert_eq!(bad_refresh.status(), StatusCode::BAD_REQUEST);
+    assert_no_store_headers(&bad_refresh);
+    assert_eq!(body_json(bad_refresh)["error"], "invalid_grant");
+
+    let unsupported = token_exchange(
+        &oauth,
+        &HeaderMap::new(),
+        TokenForm {
+            grant_type: "client_credentials".into(),
+            client_id,
+            ..TokenForm::default()
+        },
+        "https://lb.example.com",
+    );
+    assert_eq!(unsupported.status(), StatusCode::BAD_REQUEST);
+    assert_no_store_headers(&unsupported);
+    assert_eq!(body_json(unsupported)["error"], "unsupported_grant_type");
 }
 
 #[test]
