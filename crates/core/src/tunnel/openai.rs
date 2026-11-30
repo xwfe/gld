@@ -239,6 +239,7 @@ async fn wait_until_ready(
     let url = format!("http://127.0.0.1:{health_port}/readyz");
     let deadline = Instant::now() + READY_TIMEOUT;
     let mut last = "健康检查端口一直没应答".to_string();
+    let mut asked_service = false;
     loop {
         if let Ok(Some(status)) = child.try_wait() {
             return Err(format!("进程自己退了（{status}）"));
@@ -262,8 +263,13 @@ async fn wait_until_ready(
             // 不看 /readyz 的正文：tunnel-client v0.0.18 对 5xx 一直重试
             //（`pkg/mcpclient/fxmodule.go` 的 `isRetryableStartupProbeHTTPError`），
             // 503 时正文停在 "mcp startup probe pending"，不会变成 "mcp probe failed"。
-            if let Some(hint) = tunnel_refusal_hint(&client, port, tunnel_key).await {
-                return Err(format!("{hint}（/readyz：{last}）"));
+            // 只问一次：运行中没有绑定入口，这 30 秒里绑定和 grant 不会变；每轮都问的话，
+            // 已绑定、tunnel-client 还在连 OpenAI 时会对本机发上百次带隧道密钥的 initialize。
+            if !asked_service {
+                asked_service = true;
+                if let Some(hint) = tunnel_refusal_hint(&client, port, tunnel_key).await {
+                    return Err(format!("{hint}（/readyz：{last}）"));
+                }
             }
         }
         if Instant::now() >= deadline {
