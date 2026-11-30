@@ -88,11 +88,6 @@ pub(crate) fn bind_workspace(
             // MCP OAuth matches legacy Python: client_secret is optional.
             // ChatGPT connectors use PKCE only and do not send client_secret.
             let oauth_client_secret = None;
-            let oauth_password = if profile.auth.oauth_enabled() {
-                resolve_secret(&profile.id, "oauth_password", use_shared)?
-            } else {
-                None
-            };
             let oauth_token_secret = if profile.auth.oauth_enabled() {
                 resolve_secret(&profile.id, "oauth_token_secret", use_shared)?
             } else {
@@ -106,7 +101,6 @@ pub(crate) fn bind_workspace(
                 auth,
                 profile.effective_public_url(),
                 oauth_client_secret,
-                oauth_password,
                 oauth_token_secret,
                 profile.runtime.clone(),
                 usage.clone(),

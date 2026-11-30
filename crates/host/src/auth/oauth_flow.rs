@@ -260,10 +260,6 @@ impl OAuthRuntime {
         self.clients.insert(client_id, client)
     }
 
-    pub fn verify_access_token(&self, token: &str, server_url: &str) -> bool {
-        self.identify_access_token(token, server_url).is_some()
-    }
-
     pub fn identify_access_token(&self, token: &str, _server_url: &str) -> Option<AccessIdentity> {
         if !self.actions_enabled() {
             return None;
@@ -393,11 +389,10 @@ pub fn verify_oauth_bearer_header(
     let refused = || -> Box<Response> {
         Box::new((StatusCode::UNAUTHORIZED, "Invalid bearer token").into_response())
     };
-    let Some(header_value) = headers.get(AUTHORIZATION) else {
-        return Err(Box::new(
-            (StatusCode::UNAUTHORIZED, "Missing Authorization header").into_response(),
-        ));
-    };
+    // 上面已经确认恰好一个 Authorization 头，这里取到的就是它。
+    let header_value = headers
+        .get(AUTHORIZATION)
+        .expect("exactly one Authorization header was checked above");
     let Ok(header_str) = header_value.to_str() else {
         return Err(Box::new(
             (StatusCode::UNAUTHORIZED, "Invalid Authorization header").into_response(),

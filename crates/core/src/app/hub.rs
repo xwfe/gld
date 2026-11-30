@@ -577,9 +577,7 @@ impl App {
         let openai = config.tunnel_type == "openai";
         let secrets = self.with_data(|store| {
             Ok(HubSecrets {
-                bearer_token: store.get_or_create_app_secret(HUB_SCOPE, "bearer_token")?,
                 oauth_client_id: store.get_or_create_app_secret(HUB_SCOPE, "oauth_client_id")?,
-                oauth_password: store.get_or_create_app_secret(HUB_SCOPE, "oauth_password")?,
                 oauth_token_secret: store
                     .get_or_create_app_secret(HUB_SCOPE, "oauth_token_secret")?,
                 openai_tunnel_key: if openai {

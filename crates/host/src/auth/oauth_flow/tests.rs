@@ -473,29 +473,37 @@ fn legacy_optional_grant_and_missing_claims_are_rejected() {
     legacy.as_object_mut().unwrap().remove("version");
     legacy["scope"] = json!("mcp");
     legacy["token_use"] = json!("access");
-    assert!(!oauth.verify_access_token(&sign_claim_value(&legacy), "https://service.example.com"));
+    assert!(oauth
+        .identify_access_token(&sign_claim_value(&legacy), "https://service.example.com")
+        .is_none());
     legacy["grant"] = json!("old-grant");
     legacy["token_use"] = json!("grant_access");
-    assert!(!oauth.verify_access_token(&sign_claim_value(&legacy), "https://service.example.com"));
+    assert!(oauth
+        .identify_access_token(&sign_claim_value(&legacy), "https://service.example.com")
+        .is_none());
     for missing in ["version", "scope", "client_id", "token_use"] {
         let mut value = current_claim_value();
         value.as_object_mut().unwrap().remove(missing);
-        assert!(
-            !oauth.verify_access_token(&sign_claim_value(&value), "https://service.example.com")
-        );
+        assert!(oauth
+            .identify_access_token(&sign_claim_value(&value), "https://service.example.com")
+            .is_none());
     }
     let mut unknown = current_claim_value();
     unknown["grant"] = json!("ignored-authority-is-forbidden");
-    assert!(!oauth.verify_access_token(&sign_claim_value(&unknown), "https://service.example.com"));
+    assert!(oauth
+        .identify_access_token(&sign_claim_value(&unknown), "https://service.example.com")
+        .is_none());
 }
 
 #[test]
 fn signed_claims_must_match_version_scope_use_client_and_expiry() {
     let oauth = runtime("chatgpt-client-test");
-    assert!(oauth.verify_access_token(
-        &sign_claim_value(&current_claim_value()),
-        "https://service.example.com"
-    ));
+    assert!(oauth
+        .identify_access_token(
+            &sign_claim_value(&current_claim_value()),
+            "https://service.example.com"
+        )
+        .is_some());
     for (field, invalid) in [
         ("version", json!(1)),
         ("scope", json!("mcp")),
@@ -508,7 +516,9 @@ fn signed_claims_must_match_version_scope_use_client_and_expiry() {
         let mut value = current_claim_value();
         value[field] = invalid;
         assert!(
-            !oauth.verify_access_token(&sign_claim_value(&value), "https://service.example.com"),
+            oauth
+                .identify_access_token(&sign_claim_value(&value), "https://service.example.com")
+                .is_none(),
             "{field}"
         );
     }
@@ -663,7 +673,7 @@ fn registration_storage_failure_does_not_acknowledge_or_publish_a_client() {
                 Arc::new(ClientRegistry::load(scope, scope)),
             );
             assert!(after.client_id_allowed(&existing_id));
-            assert!(after.verify_access_token(&access, base));
+            assert!(after.identify_access_token(&access, base).is_some());
             assert_eq!(
                 refresh_with(&after, &existing_id, refresh).status(),
                 StatusCode::OK
@@ -889,7 +899,7 @@ fn static_client_id_exchange_does_not_require_a_registry_record() {
     let oauth = runtime("chatgpt-client-test");
     let base = "https://service.example.com";
     let (access, refresh) = authorize_and_exchange(&oauth, "chatgpt-client-test", base);
-    assert!(oauth.verify_access_token(&access, base));
+    assert!(oauth.identify_access_token(&access, base).is_some());
     let renewed = refresh_with(&oauth, "chatgpt-client-test", refresh);
     assert_eq!(renewed.status(), StatusCode::OK);
 }
@@ -943,7 +953,9 @@ fn refresh_token_cannot_authenticate_as_an_access_token() {
     )
     .expect("refresh token");
 
-    assert!(!oauth.verify_access_token(&refresh, "https://lb.example.com"));
+    assert!(oauth
+        .identify_access_token(&refresh, "https://lb.example.com")
+        .is_none());
 }
 
 #[test]
@@ -1008,7 +1020,9 @@ fn restart_keeps_registered_clients_usable() {
                 Arc::new(ClientRegistry::load(scope, scope)),
             );
             assert!(after.client_id_allowed(&client_id));
-            assert!(after.verify_access_token(&access, "https://lb.example.com"));
+            assert!(after
+                .identify_access_token(&access, "https://lb.example.com")
+                .is_some());
             let response = token_exchange(
                 &after,
                 &HeaderMap::new(),
@@ -1059,7 +1073,9 @@ fn tokens_survive_a_public_url_change() {
     let (access, refresh) =
         authorize_and_exchange(&oauth, "chatgpt-client-test", "https://old.example.com");
 
-    assert!(oauth.verify_access_token(&access, "https://brand-new.example.com/w/ws1"));
+    assert!(oauth
+        .identify_access_token(&access, "https://brand-new.example.com/w/ws1")
+        .is_some());
     let response = token_exchange(
         &oauth,
         &HeaderMap::new(),
@@ -1087,8 +1103,12 @@ fn legacy_public_url_audiences_are_rejected() {
     )
     .expect("legacy access token");
 
-    assert!(!oauth.verify_access_token(&legacy_access, "https://lb.example.com"));
-    assert!(!oauth.verify_access_token(&legacy_access, "https://other.example.com"));
+    assert!(oauth
+        .identify_access_token(&legacy_access, "https://lb.example.com")
+        .is_none());
+    assert!(oauth
+        .identify_access_token(&legacy_access, "https://other.example.com")
+        .is_none());
 }
 
 /// 另一个工作区的令牌不能拿来打这个工作区，哪怕开了共享密钥池
@@ -1105,7 +1125,9 @@ fn tokens_from_another_workspace_are_rejected() {
     )
     .expect("token");
 
-    assert!(!oauth.verify_access_token(&other_workspace, "https://lb.example.com"));
+    assert!(oauth
+        .identify_access_token(&other_workspace, "https://lb.example.com")
+        .is_none());
 }
 
 #[test]

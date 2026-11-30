@@ -26,3 +26,17 @@ fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
         .fold(0u8, |acc, (a, b)| acc | (a ^ b))
         == 0
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 空 token 和只有 scheme 没有值都解析不出来；解析器不负责说"凭据无效"，
+    /// 那是调用方比对之后的事。
+    #[test]
+    fn empty_or_missing_token_does_not_parse() {
+        assert_eq!(bearer_token("Bearer "), None);
+        assert_eq!(bearer_token("Bearer   "), None);
+        assert_eq!(bearer_token("Bearer ok"), Some("ok"));
+    }
+}
