@@ -328,6 +328,18 @@ fn gld_update_replaces_only_the_temp_binary() {
 }
 
 #[test]
+fn gld_update_refuses_downgrade_without_force() {
+    let fixture = update_fixture(Release::new());
+    let before = std::fs::read(&fixture.gld).unwrap();
+    let output = run_update(&fixture, &["update", "--version", "v0.0.1"]);
+    assert!(!output.status.success());
+    let stderr = stderr(&output);
+    assert!(stderr.contains("降级"), "{stderr}");
+    assert!(stderr.contains("--force"), "{stderr}");
+    assert_eq!(std::fs::read(&fixture.gld).unwrap(), before);
+}
+
+#[test]
 fn gld_update_bad_checksum_leaves_the_binary_byte_identical() {
     let release = Release::new();
     let sums = release.dir.path().join("SHA256SUMS");

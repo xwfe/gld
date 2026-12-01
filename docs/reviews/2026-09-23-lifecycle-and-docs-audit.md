@@ -6744,10 +6744,11 @@ D18 统一授权切换（RFC-0015）合并后，旧 bearer / oauth_password 的�
 预先算好的新二进制路径起子进程：有命令在跑就复用 `refuse_while_commands_run` 拦下重启；launchd / systemd 管着时
 分别用 `launchctl kickstart` / `systemctl --user restart`，否则 `daemon restart`；节点自启动仍在就用新二进制再 enable
 一次；最后比较换前换后的工具表指纹，变了提示到连接器点一次 Refresh，macOS 上提示截图功能要重跑 `gld desktop authorize`。
-没有改 daemon `Request` / `Response`，协议号不变。
+没有改 daemon `Request` / `Response`，协议号不变。预审补三处：`--version` 低于当前版本时没有 `--force` 就拒绝；
+launchd / systemd 探测不再把状态打到终端；节点自启动刷新先于在跑命令检查，被拦下时仍非零退出。
 
 验证：隔离 `GLD_HOME` 与临时目录里用假 Release（`GLD_BASE_URL=file://…`，包是打印 `gld 9.9.9` 的 stub）跑了
 `--check` 不动二进制、`--version v9.9.9 --no-restart` 只换临时目录里的 gld、坏 `SHA256SUMS` 原字节不动且非零退出、
 目标等于当前版本报「已是最新」。重放到微信合入后的 main 后，全仓 `cargo test --workspace --all-targets --locked`
-78 个目标、1612 passed / 0 failed；严格 Clippy、`cargo fmt --all -- --check`、`git diff --check` 通过，
+78 个目标、1614 passed / 0 failed；严格 Clippy、`cargo fmt --all -- --check`、`git diff --check` 通过，
 `npm test --prefix integrations/wechat`（Node 24.9.0）66 passed / 0 failed / 0 skipped。Linux 上完整测试需要 PATH 里有 `node`；没有换本机 gld，也没有重启本机守护进程。

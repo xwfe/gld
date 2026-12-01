@@ -2,7 +2,7 @@
 
 use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use gld_daemon::lifecycle::{self, DaemonPaths, DaemonProbe};
 use serde_json::Value;
@@ -50,6 +50,9 @@ pub async fn run(args: &UpdateArgs, out: Output) -> CliResult {
         out.line(format!("已是最新 {}", target.version));
         return Ok(());
     }
+    if let Some(message) = downgrade_refusal(&current, &target.version, args.force) {
+        return Err(CliError::new(message));
+    }
 
     let exe = crate::backend::current_executable()?;
     let exe = exe.canonicalize().unwrap_or(exe);
@@ -69,12 +72,10 @@ pub async fn run(args: &UpdateArgs, out: Output) -> CliResult {
         return Ok(());
     }
 
+    refresh_node_autostart(&new_exe, out)?;
     if running {
         refuse_while_commands_run(&paths, out, Pending::Update).await?;
         restart_daemon(&new_exe)?;
-    }
-    refresh_node_autostart(&new_exe, out)?;
-    if running {
         let after = fingerprint_with_binary(&new_exe);
         report_fingerprint(before.as_deref(), after.as_deref(), out);
     }
@@ -135,6 +136,15 @@ fn compare_versions(a: &str, b: &str) -> Ordering {
         std::array::from_fn(|_| parts.next().and_then(|part| part.parse().ok()).unwrap_or(0))
     };
     key(a).cmp(&key(b))
+}
+
+fn downgrade_refusal(current: &str, target: &str, force: bool) -> Option<String> {
+    if force || compare_versions(current, target) != Ordering::Greater {
+        return None;
+    }
+    Some(format!(
+        "{target} 比当前 {current} 低，这是降级；跨数据格式或协议的回退要连数据目录一起回退，见 docs/install.md 的「回滚」一节；确定要降就加 --force"
+    ))
 }
 
 fn tag_from_latest_url(url: &str) -> CliResult<String> {
@@ -270,6 +280,8 @@ fn daemon_manager() -> DaemonManager {
         let target = format!("gui/{uid}/dev.gld.daemon");
         if Command::new("launchctl")
             .args(["print", &target])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
             .status()
             .is_ok_and(|status| status.success())
         {
@@ -280,6 +292,8 @@ fn daemon_manager() -> DaemonManager {
     {
         if Command::new("systemctl")
             .args(["--user", "is-active", "--quiet", "gld.service"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
             .status()
             .is_ok_and(|status| status.success())
         {
@@ -402,6 +416,14 @@ mod tests {
         assert_eq!(compare_versions("v0.10.10", "v0.10.9"), Ordering::Greater);
         assert!(normalize_version("0.11.0").unwrap().starts_with('v'));
         assert!(normalize_version("v0.11").is_err());
+    }
+
+    #[test]
+    fn downgrade_needs_force() {
+        assert!(downgrade_refusal("v0.10.1", "v0.0.1", false).is_some());
+        assert!(downgrade_refusal("v0.10.1", "v0.0.1", true).is_none());
+        assert!(downgrade_refusal("v0.10.1", "v0.10.2", false).is_none());
+        assert!(downgrade_refusal("v0.10.1", "v0.10.1", false).is_none());
     }
 
     #[test]
