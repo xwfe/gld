@@ -6690,7 +6690,7 @@ task_plan 将 A1.1 标记为源码与隔离验收完成；A1.2–A1.4、主控 B
 
 ## 175. 2026-12-01：D18 死代码清理与 hub 健康检查修正
 
-D18 统一授权切换（RFC-0015）合并后，旧 bearer / oauth_password 的调用方全部移除。审查在 b51b90a 基线上列出 12 项死代码与两处行为问题；PR #22（隧道绑定）、#15（发现基址）、#14（注册上限）合并后，在 main 8b76b2d 上逐项复核，全部仍在。PR #23（微信桥接，§168–§174）合入后，本分支 rebase 到 main 3f4c221，按审查逐项决定处理，共 5 个提交：
+D18 统一授权切换（RFC-0015）合并后，旧 bearer / oauth_password 的调用方全部移除。审查在 b51b90a 基线上列出 12 项死代码与两处行为问题；PR #17（隧道绑定）、#22（无 grant 启动提示）、#15（发现基址）、#14（注册上限）合并后，在 main 8b76b2d 上逐项复核，全部仍在。PR #23（微信桥接，§168–§174）合入后，本分支 rebase 到 main 3f4c221，按审查逐项决定处理，共 5 个提交（推送前预审又追加 2 个，见末段）：
 
 1. `fix(core,host)`：删除 `bearer_enabled()`、host 的 `verify_bearer_header` 及其重导出（`bearer_token()` 解析器留在 core，原有三条断言迁入其测试）、`verify_access_token`（测试改用 `identify_access_token(..).is_some()/.is_none()`）、`HubSecrets.bearer_token`/`.oauth_password` 及 app/hub.rs 里的赋值（`HUB_SECRET_KEYS` 与 CLI 的生成/展示保留，退役归 D）、`spawn_listener`/`spawn_hub_listener` 的 `_oauth_password`/`_auth_type` 参数与 listeners.rs 的旧查找（`actions_oauth_password` 路径不动）、`ListenerState.oauth` 改为非 Option 并删掉 `oauth_not_configured` 分支、oauth_flow.rs 里单 Authorization 头确认后的不可达分支（缺失/重复头仍 401，原测试不动）。原计划同步修的 `scoped_grants.rs` 文件头注释让位给 PR #23 的改写（已指向 `token_grant_cli.rs`），不再重复改。
 2. `fix(core)`：去掉未用依赖 `shlex` 1.x（2.0.1 是传递依赖，保留），更新 Cargo.lock。
@@ -6703,5 +6703,7 @@ D18 统一授权切换（RFC-0015）合并后，旧 bearer / oauth_password 的�
 范围外：D18 过时文档的大扫除移交 Technical Writer 的文档一致性 PR（24 处审查），避免两个 PR 改同一批行。移交时注明仍然正确、不能当过时删的句子：没建过 grant 时 `/mcp`、URL、隧道回 503 `AUTH_NOT_READY`（concepts.md、security.md、connect-clients.md），以及"绑定命令还没有提供"（CLI 确实还没有 bind 入口，PR #22 刚加了这句提示；PR #23 后 OAuth/URL 创建命令、隧道绑定命令同样仍未提供）；concepts.md 里与 D18 状态相关的句子改前须对照代码核实（PR #23 已改过一批，行号以新文件为准）。PR #15 审查提出的 `resolve_oauth_base` 每请求读数据文件的短缓存（1–2 秒）仍待评估，不进本 PR。
 
 按审查决定保留未动：`AUTH_NOT_READY` 的产生处、IPC 类型、`HubConfig.auth_type`、`--auth`、credential_keys。
+
+推送前预审（审查会话审阅 bundle b71e617）补两处，均以新提交追加、未改已审阅的提交：本节首段的 PR 号更正——隧道绑定是 #17（§152），#22 是无 grant 启动提示（§167）；`verify_oauth_bearer_header` 不再用 expect 取已确认的 Authorization 头，改为 let-else，前置计数检查若日后被改坏也只回 401，不 panic。
 
 验证：rebase 后的头（main 3f4c221 之上），新隔离 `GLD_HOME` 下 `cargo test --workspace --all-targets --locked` 78 个目标、1605 passed / 0 failed / 0 ignored；`cargo clippy --workspace --all-targets --locked -- -D warnings`、`cargo fmt --all -- --check`、`git diff --check origin/main...HEAD` 均通过；`integrations/wechat` 的 `npm test` 66/66 通过，`npm run test:gld`（`GLD_TEST_BIN` 指向本次构建的 gld）1/1 通过。未换本机二进制、未重启守护进程；推送按 xwfe 账号 3 小时节奏经 Poke 排期。
