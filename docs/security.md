@@ -49,7 +49,7 @@ Actions 继续使用独立的项目身份与认证流程。
 并发轮换不会回写旧权限，撤销与轮换竞争不会复活授权。默认范围和期限见 [统一授权](concepts.md#统一授权gld-grant)。
 
 core 的 token 验证每次读取最新已提交授权，不沿用连接建立时的权限快照；用途、期限、轮换和撤销都重新判断。
-HTTP MCP 已按这个接口逐请求接通：API token、OAuth access/refresh 和 URL 都经它验证当前授权；签发与轮换的统一 CLI 属后续阶段。
+HTTP MCP 已按这个接口逐请求接通：API token、OAuth access/refresh 和 URL 都经它验证当前授权；API token 用 `gld grant add` / `rotate` 签发和轮换（协议 20），OAuth 确认口令、URL 地址的签发和隧道绑定命令随 D 阶段提供。
 
 命令会话、运行记录和自己的文件版本链按稳定 CallerId 隔离。它不包含可变权限、名称或凭据修订号；
 OAuth client_id 和 Actions workspace_id 都是主体隔离的一部分。共用同一 API token 的人仍是同一主体。
@@ -432,7 +432,7 @@ access 和 refresh 里签着 GrantId、client_id 和签发时的凭据修订号�
 撤销后该 grant 的 OAuth 请求下一次就是 401。两者都不依赖重启，也没有认证缓存需要等它过期。
 refresh 没有一次性使用的限制：同一修订号内，一个 refresh 在 90 天到期前可以重复换取新 token，
 所以怀疑 access 或 refresh 泄露时，应轮换或撤销 grant，而不是等它过期。
-应用层创建/轮换已具备，统一 CLI 待 D（运行中的服务目前没有轮换命令）；当前 `grant ls` 只显示元数据，
+应用层创建/轮换已可用 `gld grant add` / `rotate` 完成（要求 CLI / daemon 同为协议 20）；当前 `grant ls` 只显示元数据，
 `grant rm` 撤销新存储中的授权；停用的旧创建/reveal 路径不会生成或找回秘密。
 
 Actions 使用独立凭据，仍按项目管理，例如：

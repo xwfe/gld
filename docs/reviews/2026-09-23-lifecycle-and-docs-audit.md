@@ -6727,4 +6727,8 @@ D18 统一授权切换（RFC-0015）合并后，旧 bearer / oauth_password 的�
 - PR #12 遗留：OAuth 发现一节补一句「换公网地址后要 `gateway start`（或重启隧道）才生效，中间发现链接已指向新地址」。
 
 对照过期的说法（「D18-A 网络 MCP 尚未开放 / HTTP 适配仍待接通」类）在 concepts.md、project-lifecycle.md、security.md、development.md、migrate-from-desktop.md、troubleshooting.md 同步改掉；仍属实的「未建 grant 时 503」「绑定命令还没有提供」保留。本地全量测试 / clippy / fmt 在提交前跑，数字见该 PR 描述。
- (docs: 对账 D18-A/B 与 token 签发命令后的接入现状)
+
+预审后复核记录：
+
+- concepts.md「托管空间要求 grant 带 `managed_workspaces` 服务能力和 write」已对码核实：判定在 `crates/policy/src/context.rs` 的 `may_manage_workspaces`（`may_write_project()` 且 MCP 授予的 `service.managed_workspaces`，Operator 恒真、Actions 恒否），入口检查在 `crates/core/src/hub/work_sessions.rs` 的 `check_work_access`；write 确实必需，原文保留。
+ (docs: 按预审意见再校正四处接入表述)
