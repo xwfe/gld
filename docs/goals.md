@@ -110,7 +110,7 @@ git diff --check
 
 #### A1. WeChat iLink 桥接（审查 §168–§174）
 
-- **状态**：已由 WeChat iLink PR 交付，合入 main 后生效；不再是待办，交付口径如下备查。
+- **状态**：桥接源码已随 [#23](https://github.com/xwfe/gld/pull/23) 合入 main，不重复实现；真实接通按 [微信接入验收](connect-wechat.md#6-使用范围与验收) 单独验证。
 - **目标**：微信 iLink 通道接入 gld，让本人私聊能驱动已授权的项目任务，任务结果回传到微信。
 - **要求**：按官方 iLink 接入文本协议；专用 token 的签发与轮换；消息回执与游标原子保存；
   经授权 MCP 路由项目任务；默认全部项目、动态增删按现有 grant 语义；私聊只认授权本人；
@@ -241,6 +241,8 @@ git diff --check
   复用一个 Task/Plan 账本，未知副作用不盲目重试。
 - **验收**：每项按 RFC-0016 §9.8 的验收条件；A5 要求过程、输入、补丁、审查与最终证据
   可追溯，至少验证一次恢复和一次明确阻塞。
+- **A1.2 定向回归**：按 [RFC-0017](rfc/0017-main-bot-and-channel-orchestration.md) 补齐关联用例后，运行
+  `cargo test -p gld-core --lib --locked -- planning::`；相关用例必须实际执行且无失败。
 
 ### F. 条件触发项（满足条件才做，否则不排期）
 
