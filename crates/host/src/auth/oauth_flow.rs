@@ -390,10 +390,10 @@ pub fn verify_oauth_bearer_header(
     let refused = || -> Box<Response> {
         Box::new((StatusCode::UNAUTHORIZED, "Invalid bearer token").into_response())
     };
-    // 上面已经确认恰好一个 Authorization 头，这里取到的就是它。
-    let header_value = headers
-        .get(AUTHORIZATION)
-        .expect("exactly one Authorization header was checked above");
+    // 上面已经确认恰好一个 Authorization 头；万一计数检查被改坏，这里也只回 401，不 panic。
+    let Some(header_value) = headers.get(AUTHORIZATION) else {
+        return Err(refused());
+    };
     let Ok(header_str) = header_value.to_str() else {
         return Err(Box::new(
             (StatusCode::UNAUTHORIZED, "Invalid Authorization header").into_response(),
