@@ -6707,7 +6707,6 @@ D18 统一授权切换（RFC-0015）合并后，旧 bearer / oauth_password 的�
 推送前预审（审查会话审阅 bundle b71e617）补两处，均以新提交追加、未改已审阅的提交：本节首段的 PR 号更正——隧道绑定是 #17（§152），#22 是无 grant 启动提示（§167）；`verify_oauth_bearer_header` 不再用 expect 取已确认的 Authorization 头，改为 let-else，前置计数检查若日后被改坏也只回 401，不 panic。
 
 验证：rebase 后的头（main 3f4c221 之上），新隔离 `GLD_HOME` 下 `cargo test --workspace --all-targets --locked` 78 个目标、1605 passed / 0 failed / 0 ignored；`cargo clippy --workspace --all-targets --locked -- -D warnings`、`cargo fmt --all -- --check`、`git diff --check origin/main...HEAD` 均通过；`integrations/wechat` 的 `npm test` 66/66 通过，`npm run test:gld`（`GLD_TEST_BIN` 指向本次构建的 gld）1/1 通过。审查会话在 b71e617 的全量跑里，`tunnel::frp::client::tests::an_frpc_older_than_the_toml_format_is_rejected_with_the_reason` 偶发失败过一次（假 frpc 返回 Ok）；本分支不涉及 tunnel，单独重跑 5/5 通过，原因未查，按并发偶发处理，未改代码（已记 task_plan 待办）。未换本机二进制、未重启守护进程；推送按 xwfe 账号 3 小时节奏经 Poke 排期。
-||||||| parent of a4d09c2 (docs: 对账 D18-A/B 与 token 签发命令后的接入现状)
 
 
 ## 176. 2026-12-01：文档对账统一授权（D18-A/B/D 部分）后的接入现状
