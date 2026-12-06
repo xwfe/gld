@@ -562,6 +562,7 @@ mod tests {
             .clone();
         assert_eq!(check["required"], true);
         assert_eq!(check["status"], "declared");
+        let check_id = check["id"].as_str().unwrap().to_string();
         assert_eq!(
             declare_requirement(
                 &ctx,
@@ -572,10 +573,30 @@ mod tests {
             .code(),
             "LINK_TARGET_NOT_FOUND"
         );
+        assert_eq!(
+            declare_requirement(
+                &ctx,
+                &caller,
+                &json!({"kind":"waiver","plan_id": plan_id, "requirement_id":"req-1", "reason":"accepted risk"}),
+            )
+            .unwrap_err()
+            .code(),
+            "LINK_REQUIREMENT_NOT_FOUND"
+        );
+        assert_eq!(
+            declare_requirement(
+                &ctx,
+                &caller,
+                &json!({"kind":"waiver","goal_id": goal_id, "requirement_id": check_id, "reason":"accepted risk"}),
+            )
+            .unwrap_err()
+            .code(),
+            "LINK_REQUIREMENT_NOT_FOUND"
+        );
         let waiver = declare_requirement(
             &ctx,
             &caller,
-            &json!({"kind":"waiver","goal_id": goal_id, "requirement_id":"req-1", "reason":"accepted risk"}),
+            &json!({"kind":"waiver","plan_id": plan_id, "requirement_id": check_id, "reason":"accepted risk"}),
         )
         .expect("waiver")["link"]
             .clone();

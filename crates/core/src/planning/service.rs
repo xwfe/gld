@@ -710,6 +710,28 @@ impl PlanningService {
         };
         self.store.update_if_changed(|state| {
             validate_link_target(state, &target)?;
+            if kind == PlanningLinkKind::Waiver {
+                let requirement_id = requirement_id
+                    .as_deref()
+                    .ok_or_else(|| coded("INVALID_ARGUMENT", "waiver requirement_id is required"))?;
+                let waived = state.links.iter().any(|link| {
+                    link.status == PlanningLinkStatus::Declared
+                        && matches!(
+                            link.kind,
+                            PlanningLinkKind::Check
+                                | PlanningLinkKind::Review
+                                | PlanningLinkKind::Artifact
+                        )
+                        && link.id.as_str() == requirement_id
+                        && link.target == target
+                });
+                if !waived {
+                    return Err(coded(
+                        "LINK_REQUIREMENT_NOT_FOUND",
+                        "requirement_id must reference a declared check, review or artifact link with the same target",
+                    ));
+                }
+            }
             if let Some(existing) = state.links.iter().find(|link| {
                 link.status == PlanningLinkStatus::Declared
                     && same_requirement_key(
