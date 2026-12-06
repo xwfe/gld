@@ -1423,9 +1423,11 @@ v2，`state` / `completion` 查询不回写。schema 2 文件若仍带非空 `ta
 `link_task` / `unlink_task` 绑定 Plan 和 Harness 任务，`declare_requirement` /
 `revoke_requirement` 声明或撤销 check、review、artifact、waiver 要求。目标只能是同一项目里
 已存在的 Plan 或 Goal（可带 Goal 的 criterion）；写入前核对引用，重复声明同一内容幂等且不再
-推进 revision，撤销后同键再声明会新建记录。artifact 的 `path` 只做词法校验：必须是 `/` 分隔的相对路径，拒绝绝对路径、盘符/UNC、`..`
-和空段，统一存成规范相对路径，不要求文件或父目录已存在。waiver 的 `requirement_id` 必须指向同一 target 下未撤销的 check、review 或 artifact 关联。`source` 由调用方身份推导，调用方不能自带
-`source`；waiver 经 MCP 只能申请，回包固定 `approved: false`，人工批准入口留给后续切片。
+推进 revision，撤销后同键再声明会新建记录。`required` 只接受布尔，waiver 不接受该字段。
+artifact 的 `path` 只做词法校验：必须是 `/` 分隔的相对路径，拒绝绝对路径、盘符/UNC、`..`
+和空段，统一存成规范相对路径，不要求文件或父目录已存在。waiver 的 `requirement_id` 必须指向
+同一 target 下未撤销的 check、review 或 artifact 关联。`source` 由调用方身份推导，调用方不能
+自带 `source`；waiver 经 MCP 只能申请，回包固定 `approved: false`，人工批准入口留给后续切片。
 
 completion 回包每个 Plan 仍给 `task_ids`，但只从未撤销的 task 关联推导；另给 `requirements`
 列表（`verified: false`）。关联目标后来被删或 criterion 不存在时，读时返回

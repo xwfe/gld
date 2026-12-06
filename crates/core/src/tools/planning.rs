@@ -228,10 +228,7 @@ pub fn link_task(ctx: &ToolContext, caller: &AuthContext, args: &Value) -> Works
     reject_caller_source(args)?;
     let plan_id = required_string(args, "plan_id")?.to_string();
     let task_id = required_string(args, "task_id")?.to_string();
-    let required = args
-        .get("required")
-        .and_then(Value::as_bool)
-        .unwrap_or(true);
+    let required = optional_bool(args, "required")?.unwrap_or(true);
     let task = ctx
         .harness
         .task(&task_id)
@@ -299,7 +296,7 @@ pub fn declare_requirement(
         .declare_requirement(
             kind,
             target,
-            args.get("required").and_then(Value::as_bool),
+            optional_bool(args, "required")?,
             optional_string(args, "title"),
             optional_string(args, "command"),
             path,
@@ -404,6 +401,16 @@ fn optional_string(args: &Value, key: &str) -> Option<String> {
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(str::to_string)
+}
+
+fn optional_bool(args: &Value, key: &str) -> WorkspaceResult<Option<bool>> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => value
+            .as_bool()
+            .map(Some)
+            .ok_or_else(|| WorkspaceError::invalid_argument(format!("{key} must be a boolean"))),
+    }
 }
 
 fn normalize_artifact_path(raw: &str) -> WorkspaceResult<String> {
@@ -605,6 +612,17 @@ mod tests {
             &json!({"plan_id": plan_id, "task_id": "0".repeat(32)}),
         )
         .is_err());
+        assert_eq!(
+            link_task(
+                &ctx,
+                &caller,
+                &json!({"plan_id": plan_id, "task_id": task.id, "required": "false"}),
+            )
+            .unwrap_err()
+            .code(),
+            "INVALID_ARGUMENT"
+        );
+
         let check = declare_requirement(
             &ctx,
             &caller,
@@ -625,6 +643,16 @@ mod tests {
             .unwrap_err()
             .code(),
             "LINK_TARGET_NOT_FOUND"
+        );
+        assert_eq!(
+            declare_requirement(
+                &ctx,
+                &caller,
+                &json!({"kind":"check","plan_id": plan_id, "title":"x", "required": "false"}),
+            )
+            .unwrap_err()
+            .code(),
+            "INVALID_ARGUMENT"
         );
         assert_eq!(
             declare_requirement(
