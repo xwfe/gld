@@ -4,7 +4,8 @@ gld 的文件策略和授权决定哪些工具可被调用，**不是操作系�
 子进程能访问什么最终由运行 gld 的系统账号决定。
 
 > **新授权的客户端接入仍在分步实现。** 新授权模型、独立存储、身份隔离和三类材料创建/轮换已有内核用例，
-> 新 API token、OAuth access/refresh 和 URL 地址已可通过宿主 HTTP MCP 完成认证；创建 URL 地址的命令、未绑定隧道尚未接通；不能把这版源码作为完整接入版本部署。
+> 新 API token、OAuth access/refresh、URL 地址和隧道绑定（凭据修订号钉住）已可通过宿主 HTTP MCP 完成认证；
+> API token 的签发/轮换命令（`gld grant add` / `rotate`，协议 20）已接通，OAuth/URL 签发、service-access 和隧道绑定命令仍待 D。不能把这版源码作为完整接入版本部署。
 > 当前运行中的旧版本未因源码提交而改变。统一接入契约见 [RFC-0015](rfc/0015-unified-client-access.md)，阶段状态见 [task_plan](../task_plan.md)。
 
 ## 一分钟自查
@@ -18,7 +19,7 @@ gld doctor                 # 配置与运行状态检查
 监听端口可达、GET 发现文档成功和完成授权是不同的状态。当前源码接受新 API token、用 OAuth grant 的确认口令授权后签发的 access token，以及 URL 用途 grant 的地址
 （`/mcp/connect/<secret>`）：没带凭据或 Bearer 验证失败返回 401，回包带 OAuth 发现信息；URL 地址不对也是 401，
 但不带发现信息。隧道头里的密钥不对同样是不带发现信息的 401；密钥对但隧道没有绑定到可用的 grant 是 `403 / TUNNEL_NOT_BOUND`。
-一条授权都没建过的服务继续返回 `503 / AUTH_NOT_READY`，不执行工具。
+`503 / AUTH_NOT_READY` 只在新授权文件还没初始化时出现（一台 grant 都没建过的机器）；建过又全部撤销后是 401，不执行工具。
 Actions 继续使用独立的项目身份与认证流程。
 
 ## 新授权模型的权限边界
@@ -48,7 +49,7 @@ Actions 继续使用独立的项目身份与认证流程。
 并发轮换不会回写旧权限，撤销与轮换竞争不会复活授权。默认范围和期限见 [统一授权](concepts.md#统一授权gld-grant)。
 
 core 的 token 验证每次读取最新已提交授权，不沿用连接建立时的权限快照；用途、期限、轮换和撤销都重新判断。
-此接口已验证存储与工具边界，HTTP 适配仍待接通，不能据此把当前服务当作可用的新 token 入口。
+HTTP MCP 已按这个接口逐请求接通：API token、OAuth access/refresh 和 URL 都经它验证当前授权；API token 用 `gld grant add` / `rotate` 签发和轮换（协议 20），OAuth 确认口令、URL 地址的签发和隧道绑定命令随 D 阶段提供。
 
 命令会话、运行记录和自己的文件版本链按稳定 CallerId 隔离。它不包含可变权限、名称或凭据修订号；
 OAuth client_id 和 Actions workspace_id 都是主体隔离的一部分。共用同一 API token 的人仍是同一主体。
@@ -62,10 +63,14 @@ OAuth client_id 和 Actions workspace_id 都是主体隔离的一部分。共用
 
 HTTP 入口已接通，每个请求都重新核对：先是地址里的秘密、期限和 grant（不对就是 401，不带 OAuth 发现信息），
 再是 `Origin`。带了 `Origin` 的请求必须和创建时列出的某一项逐字符相同，否则 403；`Origin: null` 永远不通过；
+HTTP 解析会先剥掉请求头值前后的可选空白，比对的是剥完后的值——`Origin:  https://example.test ` 按 `https://example.test` 处理，这不是放宽比对。
 没带 `Origin` 的请求（命令行客户端）只凭秘密通过。403 只在秘密已经对了之后才会出现，所以不能用它来试探秘密。
 跨源响应只回显通过核对的那个 Origin，从不返回 `*`，也不允许带 cookie；预检同样核对秘密和 Origin，
 通过不代表后面的请求不再核对。轮换、撤销或到期后下一个请求就是 401。完整规则见
 [统一授权](concepts.md#统一授权gld-grant)。
+
+单工作区监听（`gld start` 只挂一个项目的入口）上用 URL 地址，还要求这条 grant 覆盖该项目且项目开了
+`confine-reads`，否则秘密和 Origin 都对也返回 `403 / PROJECT_ACCESS_DENIED`。
 
 gld 自己不把这个地址写进任何日志：被拒的请求只记状态码、Origin 和来源线索。你自己的反向代理或隧道
 会不会记请求路径，要另外检查。
@@ -427,7 +432,7 @@ access 和 refresh 里签着 GrantId、client_id 和签发时的凭据修订号�
 撤销后该 grant 的 OAuth 请求下一次就是 401。两者都不依赖重启，也没有认证缓存需要等它过期。
 refresh 没有一次性使用的限制：同一修订号内，一个 refresh 在 90 天到期前可以重复换取新 token，
 所以怀疑 access 或 refresh 泄露时，应轮换或撤销 grant，而不是等它过期。
-应用层创建/轮换已具备，统一 CLI 待 D（运行中的服务目前没有轮换命令）；当前 `grant ls` 只显示元数据，
+应用层创建/轮换已可用 `gld grant add` / `rotate` 完成（要求 CLI / daemon 同为协议 20）；当前 `grant ls` 只显示元数据，
 `grant rm` 撤销新存储中的授权；停用的旧创建/reveal 路径不会生成或找回秘密。
 
 Actions 使用独立凭据，仍按项目管理，例如：
@@ -488,7 +493,7 @@ tar -czf gld-state-backup.tgz -C ~/.config gld
   `mcp.confine-reads` 只管文件类工具，管不住子进程。
 - **`.git` 保护只挡文件工具和明显的命令模式。**绕过方式存在：脚本存成文件再跑、`os.system('cp …')`、`subprocess.run([…])`、`'.'+'git'` 这样拼路径，都看不见。
 - **`only:git` 不等于只能跑 git。**配置那条挡的是常见的键，`git rebase --exec`、`git fetch --upload-pack=…`、`git bisect run` 这些参数没拦，它们一样能跑程序。真要隔离用系统账号或容器。
-- **全局网关只转发。** `/hub` 必须通过 MCP 授权入口；有效的新 API token 可通过当前验证，其他方式仍待接通。
+- **全局网关只转发。** `/hub` 必须通过 MCP 授权入口；API token、OAuth access/refresh 和 URL 凭据都经当前验证，它不另外放宽或收紧。
   `/w/<id>/actions` 由那个项目的 Actions 认证，网关不会将它提升为服务身份。
 - **公网地址是靠请求头推断的**（服务没配公网入口时）。这是给"你自己架
   nginx / cloudflared 反代"用的。全局入口那条路已经不再透传公网来的

@@ -55,17 +55,17 @@ gld tool call exec_command cmd='cargo test'
 | 现象 | 原因 | 处理 |
 | --- | --- | --- |
 | ChatGPT 提示无法连接 | 填了 `127.0.0.1` 地址，或隧道没通 | 必须是公网 HTTPS；`gld health` 看“公网 /mcp”那一行 |
-| SuperAssistant 侧栏报 `SSE error: Failed to fetch`，地址是 `http://localhost:3006/sse` | 那是扩展的默认配置，指向它自家的代理，没启动就连不上，和 gld 无关 | 连接类型改成 Streamable HTTP，地址用 `gld grant browser` 给的；其他报错见[那一节的排障表](connect-clients.md#连不上先查这些) |
+| SuperAssistant 侧栏报 `SSE error: Failed to fetch`，地址是 `http://localhost:3006/sse` | 那是扩展的默认配置，指向它自家的代理，没启动就连不上，和 gld 无关 | 连接类型改成 Streamable HTTP，地址用 `/mcp/connect/<secret>` 那条；报错对照见[连接页的错误表](connect-clients.md#出错时返回什么) |
 | ChatGPT 新建连接器时注册失败，`/oauth/register` 回 503 `temporarily_unavailable` | 描述是 `…capacity has been reached…`：已经注册满 50 个客户端；描述是 `…temporarily unavailable.`：`data/oauth-clients/hub.json` 读不了、解析不了或写不进去 | 已经连着的连接器不受影响。满了说明反复删建过连接器，留着的 id 不会被挤掉，要腾位置只能手动编辑这个文件（先备份）；读写失败看 `gld logs` 里的 `[oauth]` 行，修好文件后 `gld restart` |
 | `gld health` 本地 /mcp 返回 502 | 环境里有 `HTTP_PROXY`，本地探测被代理吃了（0.3.0 起本地探测已绕过代理；旧版会有此问题） | 升级；或临时 `NO_PROXY=127.0.0.1` |
 | 公网 /mcp 显示 `FRP 未挂载代理（返回 frp 404 页）` | frps 收到请求但没有对应子域名的代理 | `gld status` 看公网入口那行有没有写隧道没起来的原因；`gld restart` |
-| OAuth 授权失败 | 客户端里存的是旧口令 / 旧 Client ID | `gld ls --reveal` 重新核对（改凭据会自动重启服务，服务端一定是新值） |
-| 401 Unauthorized / 客户端只说连不上 | Bearer Token 不对、改了 token 客户端没更新、填的是某个项目自己的凭据；或者请求压根没到 gld | 先 `gld logs -n 20` 分清是哪种：有 `[auth] rejected credential=missing` / `credential=rejected` 说明请求到了、是凭据问题，`gld secret ls bearer_token --reveal` 核对（OAuth 就重新授权）；客户端一连日志里却什么都没有，说明请求没到，查公网地址和隧道（`gld health`）。日志只记带没带凭据，不记凭据本身 |
+| OAuth 授权失败 | 填的不是当前 grant 的 `gld_oauth_v1.` 确认口令，或 grant 已轮换/撤销 | 换当前修订号的确认口令重试；grant 轮换过就用新口令重新授权 |
+| 401 Unauthorized / 客户端只说连不上 | 凭据不对、grant 被撤销或轮换、填的是某个项目自己的凭据（GPT Actions 那套打不开 `/mcp`）；或者请求压根没到 gld | 先 `gld logs -n 20` 分清是哪种：有 `[auth] rejected` 说明请求到了、是凭据问题，换当前 grant 的有效凭据（OAuth 就重新授权）；客户端一连日志里却什么都没有，说明请求没到，查公网地址和隧道（`gld health`）。日志只记带没带凭据，不记凭据本身 |
 | `gld health -s actions` 显示 `HTTP 404（这个端口上应答的不是 gld 的服务）` | 这个端口上跑着别的程序（Actions 默认端口 8787 很容易被撞） | `gld set <项目> actions.port=<其他端口>`（会自动重启）；`gld doctor` 会告诉你占用者是谁 |
 | 工具列表是旧的：AI 说没有 `check_command`、`read_file` 不收 `start_byte` 这类，而你确定服务已经升级 | 客户端缓存了升级前的工具表。服务端声明 `listChanged: false`，不会通知客户端重拉 | 见下面"核对客户端拿到的工具表" |
 | ChatGPT 连接器突然要重新连接，配置看着没动过 | 多半是公网地址变了（临时 `cf` 隧道一重启就换地址） | 换固定地址，见[装好的连接器什么时候要动](connect-clients.md#装好的连接器什么时候要动)。重启服务本身不会掉授权 |
 | 电脑重启之后 ChatGPT 连不上，`gld daemon status` 说守护进程未运行 | 守护进程没配开机自启，不会自己回来；cloudflared 这类自己有 launchd 服务的隧道倒是回来了，所以公网地址通、回源不通 | `gld daemon start`，上次 `gld start` 过的服务会跟着回来，连接器不用动。以后不想手动起：[开机自启](daemon.md#开机自启) |
-| 局域网另一台机器连不上 | 默认只监听 127.0.0.1 | `gld cfg runtime --lan-access true` 后 `gld restart`，并确认认证不是 noauth |
+| 局域网另一台机器连不上 | 默认只监听 127.0.0.1 | `gld cfg runtime --lan-access true` 后 `gld restart`；客户端凭四种凭据来源之一接入，noauth 一律被拒 |
 | `gld logs` 里每次连接先有一条 `method=server/discover`，回的是 `Method not found` | 正常。支持 MCP 2026-07-28 的客户端先发这个探测：ChatGPT 连接器（请求 id 是 `openai-mcp-discover`，本机日志里实际看到的）、官方 TS / Python / Go / C# SDK、Claude Code 的 v2 运行时；gld 讲的是 2025-06-18，回"没有这个方法"，客户端就退回 `initialize` 按 2025-06-18 连，工具和指令都照常。实测官方 TS SDK 2.0 就是这样连上的 | 不用处理。紧接着应该有 `method=initialize`；没有的话，把客户端名字和版本记下来报问题 |
 
 ### 核对客户端拿到的工具表
@@ -206,13 +206,13 @@ gld tool call exec_command cmd='cargo test'
 
 | 现象 | 原因 | 处理 |
 | --- | --- | --- |
-| 连服务一直 401，那个 token 是从某个项目那里抄来的 | 服务只有一套凭据；项目自己留着的（GPT Actions 那套、以前单项目服务那套）打不开它 | `gld ls --reveal` 取服务的 |
+| 连服务一直 401，那个 token 是从某个项目那里抄来的 | 服务只认统一 grant 的凭据；项目自己留着的（GPT Actions 那套）打不开它 | `gld grant add` 签发一条 API token（OAuth 确认口令签发命令仍随 D 阶段提供） |
 | AI 报 `WORKSPACE_REQUIRED` | 调用没带 `workspace` 参数。服务不记"当前项目"，不替它猜 | 报错里列了能填什么，模型一般重试一次就对；反复出现就在对话里说一句"每次调用都带 workspace" |
 | AI 报 `WORKSPACE_NOT_IN_HUB`，项目明明登记了 | 名字写错；或者是旧版本登记的、不在服务里（`gld ls` 标"不在服务里"） | `gld ls` 看项目表；不在服务里的 `gld start` 加进来，立即生效 |
 | AI 报 `WORKSPACE_AMBIGUOUS` | 两个项目同名 | 让 AI 填 id；或给其中一个改名：`gld set <id> name=<新名字>` |
 | AI 报 `TOOL_NOT_ALLOWED_IN_WORKSPACE` | 这个项目自己的工具集里没有这个工具，服务不会替它放宽 | 确实要给：`gld set <项目> tool-profile=compact`（或更全的） |
 | `端口 … 已经分给了项目「…」` / `已经是全局入口的本地端口` | 服务端口和某个项目的 GPT Actions 或全局入口撞了 | `gld upgrade --port <端口>` |
-| `服务挂了公网入口，不能用 noauth` | 有意拦的：无认证的公网服务等于把全部项目开放给整个互联网 | `gld upgrade --auth oauth`；确实只在本机用就先 `gld share --off` |
+| `AUTH_REQUIRED` / noauth 被拒 | 统一授权后任何监听地址（含 127.0.0.1）都不允许 noauth | 客户端用四种凭据来源之一接入，见[连接页](connect-clients.md#四种凭据来源) |
 | `hub 设了经全局入口暴露，但全局入口没启用` | 老配置走的是全局入口那条路 | 改用服务自己的入口：`gld share --tunnel <入口>`（会同时关掉经全局入口那条路） |
 | 删掉的项目，经服务起的命令还在跑 | 这些命令在下一次有请求进服务时才被结束 | 随便再调一次服务；或 `gld stop`。注意只停经服务起的那些——命令行（`gld tool call`）起的和项目的 GPT Actions 不在范围内 |
 | 改了项目配置，以为正在跑的命令会被停掉，结果还在跑 | 0.4.0 改了：重建项目上下文不再顺手杀命令（以前改一行 AI 说明就把跑着的 `npm run dev` 杀了） | 要停就明确地停：让 AI 调 `kill_session`，或 `gld stop` |

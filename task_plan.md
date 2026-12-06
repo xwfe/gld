@@ -122,6 +122,8 @@ B 按下面的小步推进，不把内核验证算作客户端接通：
 4. **已完成（§153）：**Hub 和工作区 MCP 监听器的 OAuth 发现地址改为每次请求按当前配置重算，`gld gateway start` 换地址或停用入口后不用重启服务，401 挑战、well-known、授权页和 token 端点都指向当前地址（PR #12 Devin Review 提出，§148）。
 5. **剩余限制（留给 D 的撤销/清理命令）：**已授权客户端仍最多 50 个且不回收，占满后注册继续 503；需要有效确认口令才能到达，不是匿名注册能触发。
 6. **待办：**Actions 监听器的 OAuth 发现地址和 OpenAPI `servers` 同样在监听器启动时写死公网基址，入口换地址后同样过期；涉及 `crates/host/src/actions/listener.rs`、`crates/host/src/actions/auth.rs`、`crates/host/src/actions/openapi.rs`（§153）。
+7. **待办（D18-C）：**重定义节点错误契约。现在 Hub 经节点桥拿不到结果统一回 `NODE_RESULT_UNKNOWN`（core/src/hub/mod.rs），节点侧已有一组 `NODE_*` / `MACHINE_*` 具体码（concepts.md 错误表）；两者要并成一份对外契约，未定属 C 的收口项。
+8. **待办（D/E 定）：**D18 之后单工作区 MCP 监听器没有 CLI 启动入口（原 `gld start` 只起 Hub 入口，审查 §153 注记）；是否补、补成什么形状留给 D/E 决定。
 
 ### 产品功能与真实场景验收
 
