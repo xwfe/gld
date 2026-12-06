@@ -100,7 +100,7 @@ pub async fn run(args: &UpdateArgs, out: Output) -> CliResult {
         DaemonProbe::Running(info) => Some(info.pid),
         _ => None,
     };
-    let before = daemon_pid.map(|_| fingerprint_with_binary(&exe)).flatten();
+    let before = daemon_pid.and_then(|_| fingerprint_with_binary(&exe));
     warn_if_cargo_bin(&install_dir, out);
 
     run_install_script(&target, &install_dir, out)?;
