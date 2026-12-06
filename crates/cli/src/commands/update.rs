@@ -2,7 +2,9 @@
 
 use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+use std::process::Stdio;
 
 use gld_daemon::lifecycle::{self, DaemonPaths, DaemonProbe};
 use serde_json::Value;
