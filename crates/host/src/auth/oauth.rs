@@ -1,6 +1,9 @@
 use axum::http::HeaderMap;
 use serde_json::{json, Value};
 
+// 401 挑战与健康检查共用 core 里的同一个构造，探测的一定是客户端会访问的地址。
+pub use gld_core::auth::discovery::protected_resource_metadata_url;
+
 /// 令牌里写的 `iss` / `aud`。
 ///
 /// 故意不用公网地址：地址是会变的（临时隧道每次重启换一个、换域名、
@@ -159,19 +162,6 @@ pub fn protected_resource_metadata(base_url: &str) -> Value {
         "authorization_servers": [base],
         "bearer_methods_supported": ["header"],
     })
-}
-
-pub fn protected_resource_metadata_url(base_url: &str) -> String {
-    let base = base_url.trim_end_matches('/');
-    let resource = format!("{base}/mcp");
-    let Some((scheme, remainder)) = resource.split_once("://") else {
-        return String::new();
-    };
-    let (authority, path) = remainder
-        .split_once('/')
-        .map(|(authority, path)| (authority, format!("/{path}")))
-        .unwrap_or((remainder, String::new()));
-    format!("{scheme}://{authority}/.well-known/oauth-protected-resource{path}")
 }
 
 #[cfg(test)]

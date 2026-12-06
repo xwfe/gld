@@ -2,6 +2,7 @@ pub mod access_store;
 mod bearer;
 mod client_registry;
 mod credential;
+pub mod discovery;
 
 pub use access_store::{
     openai_tunnel_name, AccessReader, AccessRecord, AccessSnapshot, AccessStore, CredentialRecord,
