@@ -1413,7 +1413,9 @@ Goal 检查验收条目及显式关联的 Plan；Plan 检查步骤及未撤销�
 显式关联保存在同一份 `.gld/planning/state.json` 的顶层 `links` 里，schema 版本为 2。
 v1 文件里的 `Plan.task_ids` 只在内存迁移成 task 关联：id 由 Plan 和任务稳定派生，
 `created_at` 取 Plan 的 `updated_at`，同一 Plan 内重复任务只迁一条；只有下一次写入才落成
-v2，`state` / `completion` 查询不回写。
+v2，`state` / `completion` 查询不回写。schema 2 文件若仍带非空 `task_ids`、版本号不支持、
+字段未知或 JSON 损坏，读取直接报错且不改文件；这类 schema 问题保留
+`PLANNING_SCHEMA_UNSUPPORTED` 错误码。
 
 `link_task` / `unlink_task` 绑定 Plan 和 Harness 任务，`declare_requirement` /
 `revoke_requirement` 声明或撤销 check、review、artifact、waiver 要求。目标只能是同一项目里

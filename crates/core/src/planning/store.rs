@@ -119,9 +119,12 @@ impl PlanningStore {
         let state: PlanningState = serde_json::from_str(&raw)?;
         match state.schema_version {
             1 => migrate_v1(state),
-            2 => Ok(state),
+            2 => {
+                reject_v2_task_ids(&state)?;
+                Ok(state)
+            }
             other => Err(AppError::Message(format!(
-                "PLANNING_SCHEMA_UNSUPPORTED: {other}"
+                "PLANNING_SCHEMA_UNSUPPORTED: unsupported schema_version {other}"
             ))),
         }
     }
@@ -191,6 +194,15 @@ fn migrate_v1(mut state: PlanningState) -> AppResult<PlanningState> {
     state.links = links;
     state.schema_version = PLANNING_SCHEMA_VERSION;
     Ok(state)
+}
+
+fn reject_v2_task_ids(state: &PlanningState) -> AppResult<()> {
+    if state.plans.iter().any(|plan| !plan.task_ids.is_empty()) {
+        return Err(AppError::Message(
+            "PLANNING_SCHEMA_UNSUPPORTED: schema 2 must not keep plan.task_ids".into(),
+        ));
+    }
+    Ok(())
 }
 
 fn migrated_link_id(plan_id: &str, task_id: &str) -> String {
@@ -347,6 +359,10 @@ mod tests {
             ("unsupported", r#"{"schema_version":3}"#),
             ("corrupt", r#"{"schema_version":"#),
             ("unknown", r#"{"schema_version":2,"surprise":true}"#),
+            (
+                "v2_task_ids",
+                r#"{"schema_version":2,"plans":[{"id":"plan-1","title":"P","objective":"O","status":"draft","task_ids":["0123456789abcdef0123456789abcdef"],"revision":1,"created_at":"1","updated_at":"1"}]}"#,
+            ),
         ] {
             let dir = tempfile::tempdir().expect("tempdir");
             let store = PlanningStore::new(dir.path());
