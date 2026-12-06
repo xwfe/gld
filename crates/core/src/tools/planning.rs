@@ -291,11 +291,10 @@ pub fn declare_requirement(
     };
     let target = link_target(args)?;
     let path = optional_string(args, "path");
-    if kind == PlanningLinkKind::Artifact {
-        if let Some(path) = path.as_deref() {
-            ctx.workspace.resolve_for_write(path)?;
-        }
-    }
+    let path = match (kind, path) {
+        (PlanningLinkKind::Artifact, Some(path)) => Some(normalize_artifact_path(&path)?),
+        (_, path) => path,
+    };
     let link = service(ctx)
         .declare_requirement(
             kind,
@@ -405,6 +404,60 @@ fn optional_string(args: &Value, key: &str) -> Option<String> {
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(str::to_string)
+}
+
+fn normalize_artifact_path(raw: &str) -> WorkspaceResult<String> {
+    let raw = raw.trim();
+    let invalid = || WorkspaceError::invalid_argument("artifact path must be a relative path");
+    if raw.is_empty() || raw.contains('\\') || raw.starts_with('/') {
+        return Err(invalid());
+    }
+    if raw.len() >= 2 {
+        let bytes = raw.as_bytes();
+        if bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+            return Err(invalid());
+        }
+    }
+    let mut parts = Vec::new();
+    for segment in raw.split('/') {
+        if segment.is_empty() || segment == ".." {
+            return Err(invalid());
+        }
+        if segment == "." {
+            continue;
+        }
+        parts.push(segment);
+    }
+    if parts.is_empty() {
+        return Err(invalid());
+    }
+    Ok(parts.join("/"))
+}
+
+fn string_list(value: Option<&Value>) -> WorkspaceResult<Vec<String>> {
+    optional_string_list(value).map(Option::unwrap_or_default)
+}
+
+fn optional_string_list(value: Option<&Value>) -> WorkspaceResult<Option<Vec<String>>> {
+    value
+        .map(|value| {
+            serde_json::from_value::<Vec<String>>(value.clone())
+                .map_err(|error| WorkspaceError::invalid_argument(error.to_string()))
+        })
+        .transpose()
+}
+
+fn optional_enum<T>(args: &Value, key: &str) -> WorkspaceResult<Option<T>>
+where
+    T: serde::de::DeserializeOwned,
+{
+    args.get(key)
+        .map(|value| {
+            serde_json::from_value(value.clone()).map_err(|error| {
+                WorkspaceError::invalid_argument(format!("invalid {key}: {error}"))
+            })
+        })
+        .transpose()
 }
 
 fn storage_error(error: crate::error::AppError) -> WorkspaceError {
@@ -645,5 +698,57 @@ mod tests {
         assert!(gaps.contains(&json!("waivers_not_approved")));
         assert!(gaps.contains(&json!("current_snapshot_not_checked")));
         assert_eq!(report["evidence_assessment"]["status"], "not_assessed");
+    }
+
+    #[test]
+    fn artifact_paths_are_lexical_and_do_not_require_existing_parents() {
+        let workspace = tempdir().expect("workspace");
+        let harness = tempdir().expect("harness");
+        let ctx =
+            ToolContext::for_test(workspace.path().to_path_buf(), harness.path().to_path_buf())
+                .expect("context");
+        let goal = create_goal(
+            &ctx,
+            &json!({"title":"Goal","objective":"Ship","success_criteria":["Done"]}),
+        )
+        .expect("goal");
+        let plan = create_plan(
+            &ctx,
+            &json!({"goal_id": goal["goal"]["id"], "title":"Plan","objective":"Build","steps":["Step"]}),
+        )
+        .expect("plan");
+        let plan_id = plan["plan"]["id"].as_str().unwrap().to_string();
+        let caller = AuthContext::local_operator();
+
+        let artifact = declare_requirement(
+            &ctx,
+            &caller,
+            &json!({"kind":"artifact","plan_id": plan_id, "title":"report", "path":"dist/report.html"}),
+        )
+        .expect("artifact")["link"]
+            .clone();
+        assert_eq!(artifact["path"], "dist/report.html");
+        assert!(!workspace.path().join("dist").exists());
+
+        for path in [
+            "/abs/report.html",
+            "../report.html",
+            "a/../../report.html",
+            "C:/report.html",
+            "\\\\server\\share\\report.html",
+            "a//report.html",
+        ] {
+            assert_eq!(
+                declare_requirement(
+                    &ctx,
+                    &caller,
+                    &json!({"kind":"artifact","plan_id": plan_id, "title":"bad", "path": path}),
+                )
+                .unwrap_err()
+                .code(),
+                "INVALID_ARGUMENT",
+                "{path} must be rejected"
+            );
+        }
     }
 }
