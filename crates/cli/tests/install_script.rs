@@ -332,6 +332,22 @@ fn gld_update_replaces_only_the_temp_binary() {
 }
 
 #[test]
+fn gld_update_json_stdout_is_one_json_object() {
+    let fixture = update_fixture(Release::new());
+    let output = run_update(
+        &fixture,
+        &["--json", "update", "--version", "v9.9.9", "--no-restart"],
+    );
+    assert!(output.status.success(), "{}", stderr(&output));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let value: serde_json::Value = serde_json::from_str(&stdout)
+        .unwrap_or_else(|error| panic!("stdout 不是单个 JSON 对象：{error}\n{stdout}"));
+    assert!(value.is_object());
+    assert_eq!(value["target"], "v9.9.9");
+    assert_eq!(value["restarted"], false);
+}
+
+#[test]
 fn gld_update_refuses_downgrade_without_force() {
     let fixture = update_fixture(Release::new());
     let before = std::fs::read(&fixture.gld).unwrap();

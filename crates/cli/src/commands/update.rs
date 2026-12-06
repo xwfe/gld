@@ -123,7 +123,7 @@ pub async fn run(args: &UpdateArgs, out: Output) -> CliResult {
     let node_autostart = refresh_node_autostart(&new_exe, out)?;
     if let Some(pid) = daemon_pid {
         refuse_while_commands_run(&paths, out, Pending::Update).await?;
-        restart_daemon(&new_exe, pid)?;
+        restart_daemon(&new_exe, pid, out)?;
         let after = fingerprint_with_binary(&new_exe);
         report_fingerprint(before.as_deref(), after.as_deref(), out);
     }
@@ -271,11 +271,7 @@ fn run_install_script(target: &Target, install_dir: &Path, out: Output) -> CliRe
             command_error_details(&output)
         )));
     }
-    if !out.json {
-        use std::io::Write;
-        let _ = std::io::stdout().write_all(&output.stdout);
-        let _ = std::io::stderr().write_all(&output.stderr);
-    }
+    relay_child_output(&output, out);
     Ok(())
 }
 
@@ -370,18 +366,29 @@ fn command_error_details(output: &std::process::Output) -> String {
     String::from_utf8_lossy(details).trim().to_string()
 }
 
-fn restart_daemon(new_exe: &Path, daemon_pid: u32) -> CliResult {
+fn relay_child_output(child: &std::process::Output, out: Output) {
+    if out.json {
+        return;
+    }
+    use std::io::Write;
+    let _ = std::io::stdout().write_all(&child.stdout);
+    let _ = std::io::stderr().write_all(&child.stderr);
+}
+
+fn restart_daemon(new_exe: &Path, daemon_pid: u32, out: Output) -> CliResult {
     let manager = daemon_manager(daemon_pid);
     for argv in restart_plan(&manager, new_exe) {
         let mut parts = argv.iter();
         let program = parts.next().expect("restart argv");
-        let status = Command::new(program)
+        let output = Command::new(program)
             .args(parts)
-            .status()
+            .output()
             .map_err(|error| CliError::new(format!("运行 {program} 失败：{error}")))?;
-        if !status.success() {
+        relay_child_output(&output, out);
+        if !output.status.success() {
+            let detail = command_error_details(&output);
             return Err(CliError::new(format!(
-                "{program} 没能把守护进程切到新版本；新二进制已装好，稍后跑 gld daemon restart。"
+                "{program} 没能把守护进程切到新版本；新二进制已装好，稍后跑 gld daemon restart。{detail}"
             )));
         }
     }
@@ -485,13 +492,15 @@ fn refresh_node_autostart(new_exe: &Path, out: Output) -> CliResult<NodeAutostar
                     }
                 }
             }
-            let status = command
-                .status()
+            let output = command
+                .output()
                 .map_err(|error| CliError::new(format!("运行节点自启动刷新失败：{error}")))?;
-            if !status.success() {
-                return Err(CliError::new(
-                    "节点自启动没换上新版；新二进制已装好，可稍后跑 gld node autostart enable。",
-                ));
+            relay_child_output(&output, out);
+            if !output.status.success() {
+                let detail = command_error_details(&output);
+                return Err(CliError::new(format!(
+                    "节点自启动没换上新版；新二进制已装好，可稍后跑 gld node autostart enable。{detail}"
+                )));
             }
             if !out.json {
                 out.note("节点自启动已改用新二进制。");
