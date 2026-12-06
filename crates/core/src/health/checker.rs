@@ -303,7 +303,7 @@ pub async fn run_service_health_checks(local_endpoint: &str, public_base: &str) 
         "OAuth 授权元数据",
         ok,
         detail,
-        "公网地址要能访问；自建反代要把 /.well-known/ 也转过来。",
+        "公网地址要能访问；自建反代要把根级 /.well-known/oauth-authorization-server/ 转过来，地址带路径时 well-known 在路径之前，只转路径前缀不够。",
     ));
     let protected_url = crate::auth::discovery::protected_resource_metadata_url(public_base);
     let (ok, detail) = check_json_field(
@@ -316,7 +316,7 @@ pub async fn run_service_health_checks(local_endpoint: &str, public_base: &str) 
         "OAuth 受保护资源",
         ok,
         detail,
-        "确认公网根地址和服务配置里的一致（gld ls）。",
+        "确认公网根地址和服务配置里的一致（gld ls）；自建反代要把根级 /.well-known/oauth-protected-resource/ 转过来，地址带路径时 well-known 在路径之前，只转路径前缀不够。",
     ));
     items
 }
