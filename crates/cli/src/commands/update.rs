@@ -396,6 +396,8 @@ fn restart_daemon(new_exe: &Path, daemon_pid: u32, out: Output) -> CliResult {
 }
 
 fn daemon_manager(daemon_pid: u32) -> DaemonManager {
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    let _ = daemon_pid;
     #[cfg(target_os = "macos")]
     {
         let uid = unsafe { libc::getuid() };
