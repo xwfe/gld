@@ -1,15 +1,15 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use serde_json::json;
+use sha2::{Digest, Sha256};
 
 use crate::error::{AppError, AppResult};
 
 use super::model::{
-    new_id, timestamp, PlanningLink, PlanningLinkKind, PlanningLinkStatus, PlanningLinkTarget,
-    PLANNING_SCHEMA_VERSION,
+    PlanningLink, PlanningLinkKind, PlanningLinkStatus, PlanningLinkTarget, PLANNING_SCHEMA_VERSION,
 };
 use super::{PlanningState, PLANNING_RELATIVE_PATH};
 
@@ -118,7 +118,7 @@ impl PlanningStore {
         let raw = fs::read_to_string(&self.path)?;
         let state: PlanningState = serde_json::from_str(&raw)?;
         match state.schema_version {
-            1 => Ok(migrate_v1(state)),
+            1 => migrate_v1(state),
             2 => Ok(state),
             other => Err(AppError::Message(format!(
                 "PLANNING_SCHEMA_UNSUPPORTED: {other}"
@@ -151,12 +151,21 @@ impl PlanningStore {
     }
 }
 
-fn migrate_v1(mut state: PlanningState) -> PlanningState {
+fn migrate_v1(mut state: PlanningState) -> AppResult<PlanningState> {
+    if !state.links.is_empty() {
+        return Err(AppError::Message(
+            "PLANNING_SCHEMA_UNSUPPORTED: v1 state must not contain links".into(),
+        ));
+    }
     let mut links = Vec::new();
     for plan in &mut state.plans {
+        let mut migrated_task_ids = HashSet::new();
         for task_id in plan.task_ids.drain(..) {
+            if !migrated_task_ids.insert(task_id.clone()) {
+                continue;
+            }
             links.push(PlanningLink {
-                id: new_id(),
+                id: migrated_link_id(&plan.id, &task_id),
                 kind: PlanningLinkKind::Task,
                 target: PlanningLinkTarget {
                     plan_id: Some(plan.id.clone()),
@@ -173,7 +182,7 @@ fn migrate_v1(mut state: PlanningState) -> PlanningState {
                 source: json!({"kind": "migrated_v1"}),
                 plan_revision: Some(plan.revision),
                 status: PlanningLinkStatus::Declared,
-                created_at: timestamp(),
+                created_at: plan.updated_at.clone(),
                 revoked_at: None,
                 revoked_source: None,
             });
@@ -181,7 +190,13 @@ fn migrate_v1(mut state: PlanningState) -> PlanningState {
     }
     state.links = links;
     state.schema_version = PLANNING_SCHEMA_VERSION;
-    state
+    Ok(state)
+}
+
+fn migrated_link_id(plan_id: &str, task_id: &str) -> String {
+    let digest = Sha256::digest(format!("planning-link-v1\n{plan_id}\n{task_id}").as_bytes());
+    let hex = format!("{digest:x}");
+    hex[..32].to_string()
 }
 
 #[cfg(test)]
@@ -275,16 +290,38 @@ mod tests {
         let store = PlanningStore::new(dir.path());
         let path = dir.path().join(PLANNING_RELATIVE_PATH);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let raw = r#"{"schema_version":1,"revision":7,"plans":[{"id":"plan-1","title":"P","objective":"O","status":"draft","task_ids":["0123456789abcdef0123456789abcdef"],"revision":3,"created_at":"1","updated_at":"1"}]}"#;
+        let raw = r#"{"schema_version":1,"revision":7,"plans":[{"id":"plan-1","title":"P","objective":"O","status":"draft","task_ids":["0123456789abcdef0123456789abcdef","0123456789abcdef0123456789abcdef","ffffffffffffffffffffffffffffffff"],"revision":3,"created_at":"1","updated_at":"1"}]}"#;
         fs::write(&path, raw).unwrap();
 
         let state = store.load().expect("v1 load migrates");
         assert_eq!(state.schema_version, 2);
         assert!(state.plans[0].task_ids.is_empty());
-        assert_eq!(state.links.len(), 1);
-        assert_eq!(state.links[0].kind, PlanningLinkKind::Task);
-        assert_eq!(state.links[0].source["kind"], "migrated_v1");
-        assert_eq!(state.links[0].plan_revision, Some(3));
+        assert_eq!(state.links.len(), 2, "duplicate task_ids migrate once");
+        assert!(state
+            .links
+            .iter()
+            .all(|link| link.kind == PlanningLinkKind::Task));
+        assert!(state
+            .links
+            .iter()
+            .all(|link| link.source["kind"] == "migrated_v1"));
+        assert!(state.links.iter().all(|link| link.plan_revision == Some(3)));
+        assert!(state.links.iter().all(|link| link.created_at == "1"));
+        let link_ids = state
+            .links
+            .iter()
+            .map(|link| link.id.clone())
+            .collect::<Vec<_>>();
+        let again = store.load().expect("second v1 load is stable");
+        assert_eq!(
+            again
+                .links
+                .iter()
+                .map(|link| link.id.clone())
+                .collect::<Vec<_>>(),
+            link_ids,
+            "migration ids must not change between reads"
+        );
         assert_eq!(
             fs::read_to_string(&path).unwrap(),
             raw,
@@ -296,7 +333,12 @@ mod tests {
             serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(saved["schema_version"], 2);
         assert!(saved["plans"][0].get("task_ids").is_none());
-        assert_eq!(saved["links"].as_array().unwrap().len(), 1);
+        let saved_links = saved["links"].as_array().unwrap();
+        let saved_ids = saved_links
+            .iter()
+            .map(|link| link["id"].as_str().unwrap().to_string())
+            .collect::<Vec<_>>();
+        assert_eq!(saved_ids, link_ids, "written migration keeps the same ids");
     }
 
     #[test]
@@ -318,6 +360,37 @@ mod tests {
                 "{name} must not rewrite"
             );
         }
+    }
+
+    #[test]
+    fn v1_state_that_already_has_links_is_rejected() {
+        let mut state = PlanningState {
+            schema_version: 1,
+            ..Default::default()
+        };
+        state.links.push(PlanningLink {
+            id: "link-1".into(),
+            kind: PlanningLinkKind::Check,
+            target: PlanningLinkTarget {
+                plan_id: Some("plan-1".into()),
+                goal_id: None,
+                criterion_id: None,
+            },
+            required: Some(true),
+            task_id: None,
+            title: Some("check".into()),
+            command: None,
+            path: None,
+            requirement_id: None,
+            reason: None,
+            source: serde_json::json!({"kind": "test"}),
+            plan_revision: None,
+            status: PlanningLinkStatus::Declared,
+            created_at: "1".into(),
+            revoked_at: None,
+            revoked_source: None,
+        });
+        assert!(migrate_v1(state).is_err());
     }
 
     #[test]

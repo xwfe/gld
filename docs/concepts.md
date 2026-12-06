@@ -1410,7 +1410,11 @@ Goal 检查验收条目及显式关联的 Plan；Plan 检查步骤及未撤销�
 损坏、身份不符、未完成、`completed_unverified`、仍有待执行步骤或没有验证引用，都明确
 列为阻塞。一次评估最多读取 100 个任务记录，超出部分同样返回阻塞，不静默跳过。
 
-显式关联保存在同一份 `.gld/planning/state.json` 的顶层 `links` 里，schema 版本为 2：
+显式关联保存在同一份 `.gld/planning/state.json` 的顶层 `links` 里，schema 版本为 2。
+v1 文件里的 `Plan.task_ids` 只在内存迁移成 task 关联：id 由 Plan 和任务稳定派生，
+`created_at` 取 Plan 的 `updated_at`，同一 Plan 内重复任务只迁一条；只有下一次写入才落成
+v2，`state` / `completion` 查询不回写。
+
 `link_task` / `unlink_task` 绑定 Plan 和 Harness 任务，`declare_requirement` /
 `revoke_requirement` 声明或撤销 check、review、artifact、waiver 要求。目标只能是同一项目里
 已存在的 Plan 或 Goal（可带 Goal 的 criterion）；写入前核对引用，重复声明同一内容幂等且不再
