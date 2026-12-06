@@ -6730,7 +6730,6 @@ D18 统一授权切换（RFC-0015）合并后，旧 bearer / oauth_password 的�
 预审后复核记录：
 
 - concepts.md「托管空间要求 grant 带 `managed_workspaces` 服务能力和 write」已对码核实：判定在 `crates/policy/src/context.rs` 的 `may_manage_workspaces`（`may_write_project()` 且 MCP 授予的 `service.managed_workspaces`，Operator 恒真、Actions 恒否），入口检查在 `crates/core/src/hub/work_sessions.rs` 的 `check_work_access`；write 确实必需，原文保留。
- (docs: 按预审意见再校正四处接入表述)
 
 ## 177. 2026-11-30：一键安装默认最新版本，`gld update` 换版
 
@@ -6746,6 +6745,7 @@ D18 统一授权切换（RFC-0015）合并后，旧 bearer / oauth_password 的�
 一次；最后比较换前换后的工具表指纹，变了提示到连接器点一次 Refresh，macOS 上提示截图功能要重跑 `gld desktop authorize`。
 没有改 daemon `Request` / `Response`，协议号不变。预审补三处：`--version` 低于当前版本时没有 `--force` 就拒绝；
 launchd / systemd 探测不再把状态打到终端；节点自启动刷新先于在跑命令检查，被拦下时仍非零退出。
+删除 §176 末尾 rebase 残留行，内容未改。
 
 验证：隔离 `GLD_HOME` 与临时目录里用假 Release（`GLD_BASE_URL=file://…`，包是打印 `gld 9.9.9` 的 stub）跑了
 `--check` 不动二进制、`--version v9.9.9 --no-restart` 只换临时目录里的 gld、坏 `SHA256SUMS` 原字节不动且非零退出、
