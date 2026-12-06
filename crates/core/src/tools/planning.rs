@@ -407,38 +407,42 @@ fn optional_string(args: &Value, key: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-fn string_list(value: Option<&Value>) -> WorkspaceResult<Vec<String>> {
-    optional_string_list(value).map(Option::unwrap_or_default)
-}
-
-fn optional_string_list(value: Option<&Value>) -> WorkspaceResult<Option<Vec<String>>> {
-    value
-        .map(|value| {
-            serde_json::from_value::<Vec<String>>(value.clone())
-                .map_err(|error| WorkspaceError::invalid_argument(error.to_string()))
-        })
-        .transpose()
-}
-
-fn optional_enum<T>(args: &Value, key: &str) -> WorkspaceResult<Option<T>>
-where
-    T: serde::de::DeserializeOwned,
-{
-    args.get(key)
-        .map(|value| {
-            serde_json::from_value(value.clone()).map_err(|error| {
-                WorkspaceError::invalid_argument(format!("invalid {key}: {error}"))
-            })
-        })
-        .transpose()
-}
-
 fn storage_error(error: crate::error::AppError) -> WorkspaceError {
+    let message = error.to_string();
+    if let Some((code, detail)) = message.split_once(": ") {
+        if let Some(code) = planning_error_code(code) {
+            return WorkspaceError::Tool {
+                code,
+                message: detail.to_string(),
+                category: if code == "PLANNING_SCHEMA_UNSUPPORTED" {
+                    "storage"
+                } else {
+                    "validation"
+                },
+                retryable: false,
+            };
+        }
+    }
     WorkspaceError::Tool {
         code: "PLANNING_STORE_ERROR",
-        message: error.to_string(),
+        message,
         category: "storage",
         retryable: false,
+    }
+}
+
+fn planning_error_code(code: &str) -> Option<&'static str> {
+    match code {
+        "INVALID_ARGUMENT" => Some("INVALID_ARGUMENT"),
+        "LINK_TARGET_NOT_FOUND" => Some("LINK_TARGET_NOT_FOUND"),
+        "LINK_CRITERION_NOT_FOUND" => Some("LINK_CRITERION_NOT_FOUND"),
+        "LINK_LIMIT_REACHED" => Some("LINK_LIMIT_REACHED"),
+        "LINK_REQUIREMENT_NOT_FOUND" => Some("LINK_REQUIREMENT_NOT_FOUND"),
+        "PLANNING_LINK_NOT_FOUND" => Some("PLANNING_LINK_NOT_FOUND"),
+        "PLANNING_LINK_KIND_MISMATCH" => Some("PLANNING_LINK_KIND_MISMATCH"),
+        "PLANNING_SCHEMA_UNSUPPORTED" => Some("PLANNING_SCHEMA_UNSUPPORTED"),
+        "TASK_RECORD_MISMATCH" => Some("TASK_RECORD_MISMATCH"),
+        _ => None,
     }
 }
 
@@ -548,7 +552,6 @@ mod tests {
             &json!({"plan_id": plan_id, "task_id": "0".repeat(32)}),
         )
         .is_err());
-
         let check = declare_requirement(
             &ctx,
             &caller,
@@ -559,6 +562,16 @@ mod tests {
             .clone();
         assert_eq!(check["required"], true);
         assert_eq!(check["status"], "declared");
+        assert_eq!(
+            declare_requirement(
+                &ctx,
+                &caller,
+                &json!({"kind":"check","plan_id":"missing-plan","title":"cargo test"}),
+            )
+            .unwrap_err()
+            .code(),
+            "LINK_TARGET_NOT_FOUND"
+        );
         let waiver = declare_requirement(
             &ctx,
             &caller,
@@ -568,13 +581,28 @@ mod tests {
             .clone();
         assert!(waiver.get("required").is_none());
 
-        assert!(revoke_requirement(&ctx, &caller, &json!({"link_id": link_id})).is_err());
-        assert!(unlink_task(
-            &ctx,
-            &caller,
-            &json!({"link_id": check["id"].as_str().unwrap()})
-        )
-        .is_err());
+        assert_eq!(
+            revoke_requirement(&ctx, &caller, &json!({"link_id": link_id}))
+                .unwrap_err()
+                .code(),
+            "PLANNING_LINK_KIND_MISMATCH"
+        );
+        assert_eq!(
+            unlink_task(
+                &ctx,
+                &caller,
+                &json!({"link_id": check["id"].as_str().unwrap()})
+            )
+            .unwrap_err()
+            .code(),
+            "PLANNING_LINK_KIND_MISMATCH"
+        );
+        assert_eq!(
+            unlink_task(&ctx, &caller, &json!({"link_id": "missing"}))
+                .unwrap_err()
+                .code(),
+            "PLANNING_LINK_NOT_FOUND"
+        );
         let revoked = unlink_task(&ctx, &caller, &json!({"link_id": link_id})).expect("unlink")
             ["link"]
             .clone();

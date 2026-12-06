@@ -661,8 +661,9 @@ impl PlanningService {
         source: Value,
     ) -> AppResult<PlanningLink> {
         if kind == PlanningLinkKind::Task {
-            return Err(AppError::Message(
-                "task links use link_task, not declare_requirement".into(),
+            return Err(coded(
+                "INVALID_ARGUMENT",
+                "task links use link_task, not declare_requirement",
             ));
         }
         let title = match kind {
@@ -697,8 +698,9 @@ impl PlanningService {
             reason.is_some(),
         )?;
         if kind == PlanningLinkKind::Waiver && required.is_some() {
-            return Err(AppError::Message(
-                "waiver links do not take required".into(),
+            return Err(coded(
+                "INVALID_ARGUMENT",
+                "waiver links do not take required",
             ));
         }
         let required = if kind == PlanningLinkKind::Waiver {
@@ -756,7 +758,10 @@ impl PlanningService {
         workspace_id: &str,
     ) -> AppResult<PlanningLink> {
         if !valid_record_id(task_id) || task.id != task_id || task.workspace_id != workspace_id {
-            return Err(AppError::Message("TASK_RECORD_MISMATCH".into()));
+            return Err(coded(
+                "TASK_RECORD_MISMATCH",
+                "task record does not match this workspace",
+            ));
         }
         let target = PlanningLinkTarget {
             plan_id: Some(plan_id.to_string()),
@@ -807,10 +812,16 @@ impl PlanningService {
                 .links
                 .iter_mut()
                 .find(|link| link.id == link_id)
-                .ok_or_else(|| AppError::Message(format!("planning link not found: {link_id}")))?;
+                .ok_or_else(|| {
+                    coded(
+                        "PLANNING_LINK_NOT_FOUND",
+                        format!("planning link not found: {link_id}"),
+                    )
+                })?;
             if link.kind == PlanningLinkKind::Task {
-                return Err(AppError::Message(
-                    "task links use unlink_task, not revoke_requirement".into(),
+                return Err(coded(
+                    "PLANNING_LINK_KIND_MISMATCH",
+                    "task links use unlink_task, not revoke_requirement",
                 ));
             }
             if link.status == PlanningLinkStatus::Revoked {
@@ -834,11 +845,17 @@ impl PlanningService {
                 .links
                 .iter_mut()
                 .find(|link| link.id == link_id)
-                .ok_or_else(|| AppError::Message(format!("planning link not found: {link_id}")))?;
+                .ok_or_else(|| {
+                    coded(
+                        "PLANNING_LINK_NOT_FOUND",
+                        format!("planning link not found: {link_id}"),
+                    )
+                })?;
             if link.kind != kind {
-                return Err(AppError::Message(format!(
-                    "planning link {link_id} is not a task link"
-                )));
+                return Err(coded(
+                    "PLANNING_LINK_KIND_MISMATCH",
+                    format!("planning link is not a {kind:?} link"),
+                ));
             }
             if link.status == PlanningLinkStatus::Revoked {
                 return Ok((link.clone(), false));
@@ -892,16 +909,15 @@ impl PlanningService {
 
 fn validate_link_target(state: &PlanningState, target: &PlanningLinkTarget) -> AppResult<()> {
     if target.criterion_id.is_some() && target.goal_id.is_none() {
-        return Err(AppError::Message(
-            "criterion_id requires goal_id target".into(),
+        return Err(coded(
+            "INVALID_ARGUMENT",
+            "criterion_id requires goal_id target",
         ));
     }
     match (&target.plan_id, &target.goal_id) {
         (Some(plan_id), None) => {
             if !state.plans.iter().any(|plan| &plan.id == plan_id) {
-                return Err(AppError::Message(format!(
-                    "LINK_TARGET_NOT_FOUND: {plan_id}"
-                )));
+                return Err(coded("LINK_TARGET_NOT_FOUND", plan_id.clone()));
             }
         }
         (None, Some(goal_id)) => {
@@ -909,22 +925,21 @@ fn validate_link_target(state: &PlanningState, target: &PlanningLinkTarget) -> A
                 .goals
                 .iter()
                 .find(|goal| &goal.id == goal_id)
-                .ok_or_else(|| AppError::Message(format!("LINK_TARGET_NOT_FOUND: {goal_id}")))?;
+                .ok_or_else(|| coded("LINK_TARGET_NOT_FOUND", goal_id.clone()))?;
             if let Some(criterion_id) = &target.criterion_id {
                 if !goal
                     .success_criteria
                     .iter()
                     .any(|criterion| &criterion.id == criterion_id)
                 {
-                    return Err(AppError::Message(format!(
-                        "LINK_CRITERION_NOT_FOUND: {criterion_id}"
-                    )));
+                    return Err(coded("LINK_CRITERION_NOT_FOUND", criterion_id.clone()));
                 }
             }
         }
         _ => {
-            return Err(AppError::Message(
-                "link target must be exactly one of plan_id or goal_id".into(),
+            return Err(coded(
+                "INVALID_ARGUMENT",
+                "link target must be exactly one of plan_id or goal_id",
             ))
         }
     }
@@ -948,7 +963,7 @@ fn ensure_link_capacity(state: &PlanningState, target: &PlanningLinkTarget) -> A
         .filter(|link| link.status == PlanningLinkStatus::Declared && link.target == *target)
         .count();
     if count >= 100 {
-        return Err(AppError::Message("LINK_LIMIT_REACHED: 100".into()));
+        return Err(coded("LINK_LIMIT_REACHED", "100 declared links per target"));
     }
     Ok(())
 }
@@ -1002,20 +1017,32 @@ fn validate_requirement_shape(
     if ok {
         Ok(())
     } else {
-        Err(AppError::Message(format!(
-            "invalid fields for {kind:?} requirement"
-        )))
+        Err(coded(
+            "INVALID_ARGUMENT",
+            format!("invalid fields for {kind:?} requirement"),
+        ))
     }
 }
 
 fn bounded_text(value: &str, label: &str, max_chars: usize) -> AppResult<String> {
-    let value = required_text(value, label)?;
-    if value.chars().count() > max_chars {
-        return Err(AppError::Message(format!(
-            "{label} exceeds {max_chars} characters"
-        )));
+    let value = value.trim();
+    if value.is_empty() {
+        return Err(coded(
+            "INVALID_ARGUMENT",
+            format!("{label} cannot be empty"),
+        ));
     }
-    Ok(value)
+    if value.chars().count() > max_chars {
+        return Err(coded(
+            "INVALID_ARGUMENT",
+            format!("{label} exceeds {max_chars} characters"),
+        ));
+    }
+    Ok(value.to_string())
+}
+
+fn coded(code: &str, message: impl Into<String>) -> AppError {
+    AppError::Message(format!("{code}: {}", message.into()))
 }
 
 fn required_text(value: &str, label: &str) -> AppResult<String> {
