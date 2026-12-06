@@ -5,7 +5,8 @@ mod store;
 
 pub use model::{
     CommandLedger, ExecutionLedger, Goal, GoalStatus, Plan, PlanStatus, PlanStep, PlanStepStatus,
-    PlanningMode, PlanningProposal, PlanningState, ProposalStatus, SuccessCriterion,
+    PlanningLink, PlanningLinkKind, PlanningLinkStatus, PlanningLinkTarget, PlanningMode,
+    PlanningProposal, PlanningState, ProposalStatus, SuccessCriterion,
 };
 pub use service::{ExecutionLedgerUpdate, PlanningService};
 

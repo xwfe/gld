@@ -3,8 +3,14 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
-use crate::error::AppResult;
+use serde_json::json;
 
+use crate::error::{AppError, AppResult};
+
+use super::model::{
+    new_id, timestamp, PlanningLink, PlanningLinkKind, PlanningLinkStatus, PlanningLinkTarget,
+    PLANNING_SCHEMA_VERSION,
+};
 use super::{PlanningState, PLANNING_RELATIVE_PATH};
 
 /// 按文件路径分的写锁。
@@ -68,6 +74,22 @@ impl PlanningStore {
         Ok(result)
     }
 
+    /// 和 `update` 一样持锁读改写，但闭包返回 `false` 时不推进 revision、不写盘。
+    /// 幂等关联用它：重复声明返回原记录，状态和 revision 都不该动。
+    pub fn update_if_changed<R>(
+        &self,
+        mutate: impl FnOnce(&mut PlanningState) -> AppResult<(R, bool)>,
+    ) -> AppResult<R> {
+        let _guard = lock_for(&self.path);
+        let mut state = self.load_unlocked()?;
+        let (result, changed) = mutate(&mut state)?;
+        if changed {
+            state.revision = state.revision.saturating_add(1);
+            self.save_unlocked(&state)?;
+        }
+        Ok(result)
+    }
+
     /// 在 `.gld/` 里放一个只忽略它自己的 `.gitignore`。
     ///
     /// 这个目录是 gld 在项目里的落脚点，默认不该进版本库——不然每次 AI 动一下
@@ -94,7 +116,14 @@ impl PlanningStore {
             return Ok(PlanningState::default());
         }
         let raw = fs::read_to_string(&self.path)?;
-        Ok(serde_json::from_str(&raw)?)
+        let state: PlanningState = serde_json::from_str(&raw)?;
+        match state.schema_version {
+            1 => Ok(migrate_v1(state)),
+            2 => Ok(state),
+            other => Err(AppError::Message(format!(
+                "PLANNING_SCHEMA_UNSUPPORTED: {other}"
+            ))),
+        }
     }
 
     fn save_unlocked(&self, state: &PlanningState) -> AppResult<()> {
@@ -120,6 +149,39 @@ impl PlanningStore {
         fs::rename(&tmp, &self.path)?;
         Ok(())
     }
+}
+
+fn migrate_v1(mut state: PlanningState) -> PlanningState {
+    let mut links = Vec::new();
+    for plan in &mut state.plans {
+        for task_id in plan.task_ids.drain(..) {
+            links.push(PlanningLink {
+                id: new_id(),
+                kind: PlanningLinkKind::Task,
+                target: PlanningLinkTarget {
+                    plan_id: Some(plan.id.clone()),
+                    goal_id: None,
+                    criterion_id: None,
+                },
+                required: Some(true),
+                task_id: Some(task_id),
+                title: None,
+                command: None,
+                path: None,
+                requirement_id: None,
+                reason: None,
+                source: json!({"kind": "migrated_v1"}),
+                plan_revision: Some(plan.revision),
+                status: PlanningLinkStatus::Declared,
+                created_at: timestamp(),
+                revoked_at: None,
+                revoked_source: None,
+            });
+        }
+    }
+    state.links = links;
+    state.schema_version = PLANNING_SCHEMA_VERSION;
+    state
 }
 
 #[cfg(test)]
@@ -205,5 +267,98 @@ mod tests {
                 }
             });
         });
+    }
+
+    #[test]
+    fn v1_task_ids_migrate_in_memory_and_only_write_as_v2() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = PlanningStore::new(dir.path());
+        let path = dir.path().join(PLANNING_RELATIVE_PATH);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let raw = r#"{"schema_version":1,"revision":7,"plans":[{"id":"plan-1","title":"P","objective":"O","status":"draft","task_ids":["0123456789abcdef0123456789abcdef"],"revision":3,"created_at":"1","updated_at":"1"}]}"#;
+        fs::write(&path, raw).unwrap();
+
+        let state = store.load().expect("v1 load migrates");
+        assert_eq!(state.schema_version, 2);
+        assert!(state.plans[0].task_ids.is_empty());
+        assert_eq!(state.links.len(), 1);
+        assert_eq!(state.links[0].kind, PlanningLinkKind::Task);
+        assert_eq!(state.links[0].source["kind"], "migrated_v1");
+        assert_eq!(state.links[0].plan_revision, Some(3));
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            raw,
+            "load must not rewrite"
+        );
+
+        store.update(|_| Ok(())).expect("write migrates");
+        let saved: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(saved["schema_version"], 2);
+        assert!(saved["plans"][0].get("task_ids").is_none());
+        assert_eq!(saved["links"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn unsupported_corrupt_and_unknown_schema_fail_without_rewrite() {
+        for (name, raw) in [
+            ("unsupported", r#"{"schema_version":3}"#),
+            ("corrupt", r#"{"schema_version":"#),
+            ("unknown", r#"{"schema_version":2,"surprise":true}"#),
+        ] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let store = PlanningStore::new(dir.path());
+            let path = dir.path().join(PLANNING_RELATIVE_PATH);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, raw).unwrap();
+            assert!(store.load().is_err(), "{name} must fail");
+            assert_eq!(
+                fs::read_to_string(&path).unwrap(),
+                raw,
+                "{name} must not rewrite"
+            );
+        }
+    }
+
+    #[test]
+    fn update_if_changed_only_writes_when_the_closure_reports_a_change() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = PlanningStore::new(dir.path());
+        store.update(|_| Ok(())).expect("seed");
+        let path = dir.path().join(PLANNING_RELATIVE_PATH);
+        let before = fs::read(&path).unwrap();
+
+        store.update_if_changed(|_| Ok(((), false))).expect("no-op");
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert_eq!(store.load().unwrap().revision, 1);
+
+        store
+            .update_if_changed(|state| {
+                state.links.push(PlanningLink {
+                    id: "link-1".into(),
+                    kind: PlanningLinkKind::Check,
+                    target: PlanningLinkTarget {
+                        plan_id: Some("plan-1".into()),
+                        goal_id: None,
+                        criterion_id: None,
+                    },
+                    required: Some(true),
+                    task_id: None,
+                    title: Some("check".into()),
+                    command: None,
+                    path: None,
+                    requirement_id: None,
+                    reason: None,
+                    source: serde_json::json!({"kind":"test"}),
+                    plan_revision: Some(1),
+                    status: PlanningLinkStatus::Declared,
+                    created_at: "1".into(),
+                    revoked_at: None,
+                    revoked_source: None,
+                });
+                Ok(((), true))
+            })
+            .expect("changed");
+        assert_eq!(store.load().unwrap().revision, 2);
     }
 }
