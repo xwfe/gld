@@ -703,7 +703,7 @@ fn dispatch_tool(
     let ws = &ctx.workspace;
     let result = match name {
         "history_manage" => manage::history_manage(ctx, &effective_args),
-        "planning_manage" => manage::planning_manage(ctx, &effective_args),
+        "planning_manage" => manage::planning_manage_as(ctx, caller, &effective_args),
         "task_manage" => manage::task_manage(ctx, &effective_args),
         "agent_manage" => crate::tools::agent::agent_manage(ctx, caller, &effective_args),
         "history_session_bootstrap" => history::bootstrap(ctx, &effective_args),
@@ -1285,6 +1285,30 @@ mod planning_tests {
         );
         assert_eq!(denied["error"]["code"], "TOOL_NOT_ALLOWED", "{denied}");
         assert!(!workspace.path().join("denied.txt").exists());
+    }
+
+    #[test]
+    fn read_only_actions_cannot_call_planning_link_actions() {
+        let (_workspace, _harness, ctx) = context();
+        let reader = AuthContext::actions(
+            "actions",
+            "project",
+            gld_policy::ActionsSubject::ApiKey,
+            false,
+        )
+        .unwrap();
+        for action in [
+            "link_task",
+            "unlink_task",
+            "declare_requirement",
+            "revoke_requirement",
+        ] {
+            let denied = call_tool_as(&ctx, &reader, "planning_manage", &json!({"action": action}));
+            assert_eq!(
+                denied["error"]["code"], "TOOL_NOT_ALLOWED",
+                "{action}: {denied}"
+            );
+        }
     }
 
     #[test]

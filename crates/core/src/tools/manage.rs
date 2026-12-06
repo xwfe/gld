@@ -1,5 +1,6 @@
 use serde_json::{json, Value};
 
+use crate::auth::AuthContext;
 use crate::tools::workspace::WorkspaceError;
 use crate::tools::ToolContext;
 
@@ -16,6 +17,10 @@ pub const PLANNING_ACTIONS: &[&str] = &[
     "update_plan",
     "request_goal_review",
     "request_plan_review",
+    "link_task",
+    "unlink_task",
+    "declare_requirement",
+    "revoke_requirement",
 ];
 
 pub const TASK_ACTIONS: &[&str] = &[
@@ -96,6 +101,14 @@ pub fn history_manage(ctx: &ToolContext, args: &Value) -> Result<Value, Workspac
 }
 
 pub fn planning_manage(ctx: &ToolContext, args: &Value) -> Result<Value, WorkspaceError> {
+    planning_manage_as(ctx, &AuthContext::local_operator(), args)
+}
+
+pub fn planning_manage_as(
+    ctx: &ToolContext,
+    caller: &AuthContext,
+    args: &Value,
+) -> Result<Value, WorkspaceError> {
     match action(args, "planning", PLANNING_ACTIONS)? {
         "state" => planning::planning_state(ctx, args),
         "completion" => planning::planning_completion(ctx, args),
@@ -105,6 +118,10 @@ pub fn planning_manage(ctx: &ToolContext, args: &Value) -> Result<Value, Workspa
         "update_plan" => planning::update_plan(ctx, args),
         "request_goal_review" => planning::request_goal_review(ctx, args),
         "request_plan_review" => planning::request_plan_review(ctx, args),
+        "link_task" => planning::link_task(ctx, caller, args),
+        "unlink_task" => planning::unlink_task(ctx, caller, args),
+        "declare_requirement" => planning::declare_requirement(ctx, caller, args),
+        "revoke_requirement" => planning::revoke_requirement(ctx, caller, args),
         other => Err(unknown_action("planning", other, PLANNING_ACTIONS)),
     }
 }

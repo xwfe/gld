@@ -1410,6 +1410,13 @@ Goal 检查验收条目及显式关联的 Plan；Plan 检查步骤及 `Plan.task
 损坏、身份不符、未完成、`completed_unverified`、仍有待执行步骤或没有验证引用，都明确
 列为阻塞。一次评估最多读取 100 个任务记录，超出部分同样返回阻塞，不静默跳过。
 
+显式关联保存在同一份 `.gld/planning/state.json` 的顶层 `links` 里，schema 版本为 2：
+`link_task` / `unlink_task` 绑定 Plan 和 Harness 任务，`declare_requirement` /
+`revoke_requirement` 声明或撤销 check、review、artifact、waiver 要求。目标只能是同一项目里
+已存在的 Plan 或 Goal（可带 Goal 的 criterion）；写入前核对引用，重复声明同一内容幂等且不再
+推进 revision，撤销后同键再声明会新建记录。`source` 由调用方身份推导，调用方不能自带
+`source`；waiver 经 MCP 只能申请，回包固定 `approved: false`，人工批准入口留给后续切片。
+
 即使有 `latest_verification_id`，当前也只返回引用，不证明该记录对应最新代码。现有人工
 `request_review` / `accept` / Harness `finish` 行为保持；本能力是
 [RFC-0017 的 A1.1](rfc/0017-main-bot-and-channel-orchestration.md)，显式检查与豁免关联、

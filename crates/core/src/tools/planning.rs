@@ -1,9 +1,11 @@
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+use crate::auth::AuthContext;
 use crate::planning::completion::{completion_report, CompletionTarget};
 use crate::planning::{
-    GoalStatus, PlanStatus, PlanStepStatus, PlanningService, PlanningState, PLANNING_RELATIVE_PATH,
+    GoalStatus, PlanStatus, PlanStepStatus, PlanningLinkKind, PlanningLinkTarget, PlanningService,
+    PlanningState, PLANNING_RELATIVE_PATH,
 };
 
 use super::context::ToolContext;
@@ -222,6 +224,162 @@ pub fn request_plan_review(ctx: &ToolContext, args: &Value) -> WorkspaceResult<V
     })))
 }
 
+pub fn link_task(ctx: &ToolContext, caller: &AuthContext, args: &Value) -> WorkspaceResult<Value> {
+    reject_caller_source(args)?;
+    let plan_id = required_string(args, "plan_id")?.to_string();
+    let task_id = required_string(args, "task_id")?.to_string();
+    let required = args
+        .get("required")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let task = ctx
+        .harness
+        .task(&task_id)
+        .map_err(|error| WorkspaceError::Tool {
+            code: error.code(),
+            message: error.to_string(),
+            category: "validation",
+            retryable: false,
+        })?;
+    let link = service(ctx)
+        .link_task(
+            &plan_id,
+            &task_id,
+            required,
+            link_source(caller),
+            &task,
+            ctx.harness.workspace_id(),
+        )
+        .map_err(storage_error)?;
+    Ok(tool_ok(json!({
+        "link": link,
+        "storage_path": PLANNING_RELATIVE_PATH
+    })))
+}
+
+pub fn unlink_task(
+    ctx: &ToolContext,
+    caller: &AuthContext,
+    args: &Value,
+) -> WorkspaceResult<Value> {
+    reject_caller_source(args)?;
+    let link = service(ctx)
+        .unlink_task(required_string(args, "link_id")?, link_source(caller))
+        .map_err(storage_error)?;
+    Ok(tool_ok(json!({
+        "link": link,
+        "storage_path": PLANNING_RELATIVE_PATH
+    })))
+}
+
+pub fn declare_requirement(
+    ctx: &ToolContext,
+    caller: &AuthContext,
+    args: &Value,
+) -> WorkspaceResult<Value> {
+    reject_caller_source(args)?;
+    let kind = match required_string(args, "kind")? {
+        "check" => PlanningLinkKind::Check,
+        "review" => PlanningLinkKind::Review,
+        "artifact" => PlanningLinkKind::Artifact,
+        "waiver" => PlanningLinkKind::Waiver,
+        other => {
+            return Err(WorkspaceError::invalid_argument(format!(
+                "declare_requirement kind must be check, review, artifact or waiver, got {other}"
+            )))
+        }
+    };
+    let target = link_target(args)?;
+    let path = optional_string(args, "path");
+    if kind == PlanningLinkKind::Artifact {
+        if let Some(path) = path.as_deref() {
+            ctx.workspace.resolve_for_write(path)?;
+        }
+    }
+    let link = service(ctx)
+        .declare_requirement(
+            kind,
+            target,
+            args.get("required").and_then(Value::as_bool),
+            optional_string(args, "title"),
+            optional_string(args, "command"),
+            path,
+            optional_string(args, "requirement_id"),
+            optional_string(args, "reason"),
+            link_source(caller),
+        )
+        .map_err(storage_error)?;
+    Ok(tool_ok(json!({
+        "link": link,
+        "storage_path": PLANNING_RELATIVE_PATH
+    })))
+}
+
+pub fn revoke_requirement(
+    ctx: &ToolContext,
+    caller: &AuthContext,
+    args: &Value,
+) -> WorkspaceResult<Value> {
+    reject_caller_source(args)?;
+    let link = service(ctx)
+        .revoke_requirement(required_string(args, "link_id")?, link_source(caller))
+        .map_err(storage_error)?;
+    Ok(tool_ok(json!({
+        "link": link,
+        "storage_path": PLANNING_RELATIVE_PATH
+    })))
+}
+
+fn reject_caller_source(args: &Value) -> WorkspaceResult<()> {
+    if args.get("source").is_some() {
+        return Err(WorkspaceError::invalid_argument(
+            "source is derived from the caller and cannot be supplied",
+        ));
+    }
+    Ok(())
+}
+
+fn link_source(caller: &AuthContext) -> Value {
+    let mut source = json!({
+        "authority": if caller.is_local_operator() {
+            "operator"
+        } else if caller.actions_workspace_id().is_some() {
+            "actions"
+        } else {
+            "mcp"
+        },
+        "caller_id": caller.id().key(),
+    });
+    if let Some(kind) = caller.credential_kind() {
+        source["credential_kind"] = json!(kind);
+    }
+    if let Some(grant_id) = caller.id().grant_id() {
+        source["grant_id"] = json!(grant_id);
+    }
+    source
+}
+
+fn link_target(args: &Value) -> WorkspaceResult<PlanningLinkTarget> {
+    let plan_id = optional_string(args, "plan_id");
+    let goal_id = optional_string(args, "goal_id");
+    let criterion_id = optional_string(args, "criterion_id");
+    if plan_id.is_some() == goal_id.is_some() {
+        return Err(WorkspaceError::invalid_argument(
+            "link target must be exactly one of plan_id or goal_id",
+        ));
+    }
+    if criterion_id.is_some() && goal_id.is_none() {
+        return Err(WorkspaceError::invalid_argument(
+            "criterion_id requires goal_id",
+        ));
+    }
+    Ok(PlanningLinkTarget {
+        plan_id,
+        goal_id,
+        criterion_id,
+    })
+}
+
 #[derive(Debug, Deserialize)]
 struct StepUpdate {
     step_id: String,
@@ -323,5 +481,120 @@ mod tests {
         assert_eq!(state["state"]["goals"].as_array().unwrap().len(), 1);
         assert_eq!(state["state"]["plans"].as_array().unwrap().len(), 1);
         assert!(workspace.path().join(PLANNING_RELATIVE_PATH).exists());
+    }
+
+    #[test]
+    fn planning_links_validate_idempotently_and_report_unverified_requirements() {
+        let workspace = tempdir().expect("workspace");
+        let harness = tempdir().expect("harness");
+        let ctx =
+            ToolContext::for_test(workspace.path().to_path_buf(), harness.path().to_path_buf())
+                .expect("context");
+        let goal = create_goal(
+            &ctx,
+            &json!({"title":"Goal","objective":"Ship","success_criteria":["Done"]}),
+        )
+        .expect("goal");
+        let goal_id = goal["goal"]["id"].as_str().unwrap().to_string();
+        let plan = create_plan(
+            &ctx,
+            &json!({"goal_id": goal_id, "title":"Plan","objective":"Build","steps":["Step"]}),
+        )
+        .expect("plan");
+        let plan_id = plan["plan"]["id"].as_str().unwrap().to_string();
+        let caller = AuthContext::local_operator();
+        let revision = || {
+            planning_state(&ctx, &json!({})).unwrap()["state"]["revision"]
+                .as_u64()
+                .unwrap()
+        };
+
+        let task = ctx.harness.start_task("link fixture").expect("task");
+        let before = revision();
+        let linked = link_task(
+            &ctx,
+            &caller,
+            &json!({"plan_id": plan_id, "task_id": task.id}),
+        )
+        .expect("link");
+        let link = linked["link"].clone();
+        let link_id = link["id"].as_str().unwrap().to_string();
+        assert_eq!(link["kind"], "task");
+        assert_eq!(link["source"]["authority"], "operator");
+        assert_eq!(revision(), before + 1);
+
+        let again = link_task(
+            &ctx,
+            &caller,
+            &json!({"plan_id": plan_id, "task_id": task.id}),
+        )
+        .expect("idempotent link");
+        assert_eq!(again["link"]["id"], link_id);
+        assert_eq!(
+            revision(),
+            before + 1,
+            "duplicate link must not bump revision"
+        );
+
+        assert!(link_task(
+            &ctx,
+            &caller,
+            &json!({"plan_id": plan_id, "task_id": task.id, "source": {"kind":"caller"}}),
+        )
+        .is_err());
+        assert!(link_task(
+            &ctx,
+            &caller,
+            &json!({"plan_id": plan_id, "task_id": "0".repeat(32)}),
+        )
+        .is_err());
+
+        let check = declare_requirement(
+            &ctx,
+            &caller,
+            &json!({"kind":"check","plan_id": plan_id, "title":"cargo test", "command":"cargo test"}),
+        )
+        .expect("check")
+        ["link"]
+            .clone();
+        assert_eq!(check["required"], true);
+        assert_eq!(check["status"], "declared");
+        let waiver = declare_requirement(
+            &ctx,
+            &caller,
+            &json!({"kind":"waiver","goal_id": goal_id, "requirement_id":"req-1", "reason":"accepted risk"}),
+        )
+        .expect("waiver")["link"]
+            .clone();
+        assert!(waiver.get("required").is_none());
+
+        assert!(revoke_requirement(&ctx, &caller, &json!({"link_id": link_id})).is_err());
+        assert!(unlink_task(
+            &ctx,
+            &caller,
+            &json!({"link_id": check["id"].as_str().unwrap()})
+        )
+        .is_err());
+        let revoked = unlink_task(&ctx, &caller, &json!({"link_id": link_id})).expect("unlink")
+            ["link"]
+            .clone();
+        assert_eq!(revoked["status"], "revoked");
+        assert!(revoked["revoked_at"].is_string());
+
+        let report = planning_completion(&ctx, &json!({"goal_id": goal_id})).expect("completion")
+            ["completion"]
+            .clone();
+        let requirements = report["requirements"].as_array().unwrap();
+        assert!(requirements
+            .iter()
+            .any(|item| item["kind"] == "check" && item["verified"] == false));
+        assert!(requirements
+            .iter()
+            .any(|item| item["kind"] == "waiver" && item["approved"] == false));
+        let gaps = report["evidence_assessment"]["gaps"].as_array().unwrap();
+        assert!(gaps.contains(&json!("required_checks_not_verified")));
+        assert!(gaps.contains(&json!("waivers_not_approved")));
+        assert!(gaps.contains(&json!("current_snapshot_not_checked")));
+        assert_eq!(report["evidence_assessment"]["status"], "not_assessed");
     }
 }

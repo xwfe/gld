@@ -552,7 +552,17 @@ fn planning_manage_schema() -> Value {
                     "additionalProperties": false
                 }
             },
-            "summary": { "type": "string", "minLength": 1 }
+            "summary": { "type": "string", "minLength": 1 },
+            "link_id": { "type": "string", "minLength": 1 },
+            "kind": { "type": "string", "enum": ["check", "review", "artifact", "waiver"] },
+            "task_id": { "type": "string", "minLength": 1 },
+            "criterion_id": { "type": "string", "minLength": 1 },
+            "command": { "type": "string", "minLength": 1 },
+            "path": { "type": "string", "minLength": 1 },
+            "requirement_id": { "type": "string", "minLength": 1 },
+            "reason": { "type": "string", "minLength": 1 },
+            "required": { "type": "boolean" },
+            "source": { "type": "object", "description": "reserved; link source is derived from the caller" }
         },
         "required": ["action"],
         "additionalProperties": false
