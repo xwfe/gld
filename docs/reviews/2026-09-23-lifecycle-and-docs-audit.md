@@ -6752,3 +6752,7 @@ launchd / systemd 探测不再把状态打到终端；节点自启动刷新先�
 目标等于当前版本报「已是最新」。重放到微信合入后的 main 后，全仓 `cargo test --workspace --all-targets --locked`
 78 个目标、1614 passed / 0 failed；严格 Clippy、`cargo fmt --all -- --check`、`git diff --check` 通过，
 `npm test --prefix integrations/wechat`（Node 24.9.0）66 passed / 0 failed / 0 skipped。Linux 上完整测试需要 PATH 里有 `node`；没有换本机 gld，也没有重启本机守护进程。
+
+PR #26 复审后按审查清单补齐：Windows 下 `Stdio` 改为 cfg 导入；launchd / systemd 探测只认当前守护进程 pid；节点自启动在已装但节点在跑时不再 enable，提示确认空闲后手动 `gld node autostart enable`，`--json` 增加 `node_autostart`（`refreshed` / `skipped_running` / `not_installed`）；Unix 先把安装脚本 curl 到临时文件再执行，curl 失败或下载为空即报错，并新增不存在 `file://` 脚本地址的集成测试（非零退出、临时 gld 字节不变、输出无「已更新」）；`--force` 帮助改为「版本相同也重装；低于当前版本时允许降级」并重生成 `docs/cli.md`；节点刷新保留原服务定义里的 PATH/LANG/代理变量，代理值不打印，测试用假值断言。
+
+最终头在隔离 `GLD_HOME` 重跑：`cargo test --workspace --all-targets --locked` 78 个目标、1617 passed / 0 failed / 0 ignored；`cargo clippy --workspace --all-targets --locked -- -D warnings`、`cargo fmt --all -- --check`、`git diff --check origin/main...HEAD`、`scripts/gen-cli-docs.sh` 后工作区干净均通过；`npm test --prefix integrations/wechat` 66 passed / 0 failed，`GLD_TEST_BIN` 指向本次构建跑 `npm run test:gld --prefix integrations/wechat` 1 passed / 0 failed。首轮 workspace test 撞到 native_nodes 已知的隔离 `GLD_HOME` 并发偶发（`Node configuration is in use`），换新隔离 home 重跑通过，未改相关代码。本机没有 Windows Rust target，`cargo check --target x86_64-pc-windows-msvc` 未跑，由 Windows CI 覆盖；仍未换本机 gld、未重启守护进程、未发版。
