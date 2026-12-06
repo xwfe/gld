@@ -5,19 +5,29 @@ Git、项目构建工具、隧道程序和启用的外部 MCP server 仍需按�
 
 ## 一条命令安装
 
-macOS、Linux（把版本号换成要装的）：
+macOS、Linux：
 
 ```bash
-curl -fsSL https://github.com/xwfe/gld/releases/download/v0.10.1/install.sh | GLD_VERSION=v0.10.1 sh
+curl -fsSL https://github.com/xwfe/gld/releases/latest/download/install.sh | sh
 ```
 
 Windows PowerShell：
 
 ```powershell
+irm https://github.com/xwfe/gld/releases/latest/download/install.ps1 | iex
+```
+
+要装固定版本，把版本号换成要装的：
+
+```bash
+curl -fsSL https://github.com/xwfe/gld/releases/download/v0.10.1/install.sh | GLD_VERSION=v0.10.1 sh
+```
+
+```powershell
 $env:GLD_VERSION='v0.10.1'; irm https://github.com/xwfe/gld/releases/download/v0.10.1/install.ps1 | iex
 ```
 
-这两个脚本从 v0.10.0 起才有；要装更早的版本，按下面的手动步骤来。
+安装脚本从 v0.10.0 起才有；要装更早的版本，按下面的手动步骤来。
 接入 Hub 时不用自己拼：`gld node invite` 打印的命令里版本已经填好，和 Hub 一致，见[接入一台新机器](concepts.md#接入一台新机器)。
 
 脚本识别系统和 CPU，下载固定版本的包，核对 `SHA256SUMS`，试跑一次，再原子替换。不要管理员权限，也不要 Node、Python 或编译器。
@@ -154,6 +164,30 @@ gld --version
 本机从 0.6.0 起每次升级都逐项比对过口令、签名密钥、Client ID、ChatGPT 注册的客户端、公网地址、项目表的指纹，
 全部一致，ChatGPT 用原来注册的客户端直接连上（每次的记录在[审查](reviews/2026-09-23-lifecycle-and-docs-audit.md)里）。
 
+### 一键升级
+
+`gld update` 把下面这些步骤合成一条命令：查最新 Release（或 `--version` 指定），下载**那个版本自己的**
+`install.sh` / `install.ps1`，由脚本核对 `SHA256SUMS`、试跑、原子替换；装完如果守护进程在跑且没有命令在跑，
+就用新二进制重启（launchd / systemd 管着时走对应管理器），再刷新节点自启动并比较工具表指纹，告诉你 ChatGPT
+要不要 Refresh。任何一步失败都不动原来的 gld。
+
+```bash
+gld update                    # 装最新发布
+gld update --check            # 只看当前和最新版本
+gld update --version v0.11.0  # 装指定版本
+gld update --no-restart       # 只换二进制，守护进程稍后自己重启
+gld update --force            # 版本相同也重装；低于当前版本时允许降级
+```
+
+- 有命令在跑时它会把二进制换好但不重启，列出命令；跑完再 `gld daemon restart`，确定要停就 `gld daemon restart --force`。
+- 节点自启动已装但节点正在跑时，它不会停节点（可能在执行 Hub 命令）；确认空闲后跑 `gld node autostart enable`。`--json` 的 `node_autostart` 是 `refreshed`、`skipped_running` 或 `not_installed`。
+- 守护进程没在跑就只换二进制，不会替你拉起。
+- `GLD_BASE_URL` 指向镜像或测试目录时必须带 `--version`，脚本也从这个前缀取。
+- 装到 `~/.cargo/bin` 会先提示：发布版会直接覆盖 cargo install 的开发版。
+- 降级（`--version` 低于当前版本）默认拒绝；跨数据格式或协议的回退要连数据目录一起回退，见下文「回滚」。确定要降就加 `--force`。
+
+下面的手动步骤保留作 fallback 和核对：排查 `gld update`、从源码装、或者要看清每一步在碰什么时照它做。
+
 ### 不重启换工具实现
 
 `gld daemon upgrade` 让新版本的工具在旧服务旁边起来，端口、隧道、授权都不动，项目闲下来就搬到新版本。**它换不了服务本身的代码**，所以还不是零中断升级。第一次用这个搬项目的功能，要先重启换上带它的版本（0.10.1 和更早的没有）：
@@ -268,7 +302,7 @@ Hub 连过开了 `--run` 的目标机之后，不能只换回不认识这一档�
 连本机项目的调用也一起报 `HUB_UNAVAILABLE`。这时要连数据目录一起回退。
 
 > 注意别和 `gld upgrade` 搞混：那条命令改的是**服务和项目的配置**（端口、认证、公网入口、
-> 项目目录），不升级 gld 自己。升级 gld 只有"换二进制 + `gld daemon restart`"这一条路。
+> 项目目录），不升级 gld 自己。升级 gld 用 `gld update`；`gld upgrade --help` 也会指过来。
 
 ### 从 0.3.0 之前升级：数据目录搬了家
 

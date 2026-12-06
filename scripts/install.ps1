@@ -1,6 +1,9 @@
 # Downloads a gld release, checks its checksum and installs it for this user.
 # Needs no administrator rights and does not touch gld's data or node configuration.
 #
+#   irm https://github.com/xwfe/gld/releases/latest/download/install.ps1 | iex
+#
+# Install a pinned version:
 #   $env:GLD_VERSION='v0.10.0'; irm https://github.com/xwfe/gld/releases/download/v0.10.0/install.ps1 | iex
 #
 # Environment variables:

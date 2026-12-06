@@ -24,13 +24,13 @@ tokio = { workspace = true }
 clap = { version = "4", features = ["derive", "wrap_help", "env"] }
 clap_complete = "4"
 unicode-width = "0.2"
+tempfile = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
 # 只用来把 SIGPIPE 恢复成系统默认，见 main.rs。
 libc = "0.2"
 
 [dev-dependencies]
-tempfile = { workspace = true }
 # OAuth 集成测试要自己算 PKCE 的 S256 challenge，版本跟 core 保持一致，
 # 不会给 Cargo.lock 添新条目。
 base64 = "0.22"

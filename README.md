@@ -24,17 +24,19 @@
 
 ## 第 1 步：安装
 
-到 [Releases](../../releases) 下载对应平台的包。下面是 Apple 芯片的 Mac：
+macOS、Linux：
 
 ```bash
-tar xzf gld-*-aarch64-apple-darwin.tar.gz
-mkdir -p "$HOME/.local/bin"
-install -m 755 gld-*/gld "$HOME/.local/bin/gld"
-export PATH="$HOME/.local/bin:$PATH"
-gld --version
+curl -fsSL https://github.com/xwfe/gld/releases/latest/download/install.sh | sh
 ```
 
-别的平台、macOS 弹窗说"无法验证开发者"、新开终端报 `command not found: gld`，都在 [install.md](docs/install.md)。
+Windows PowerShell：
+
+```powershell
+irm https://github.com/xwfe/gld/releases/latest/download/install.ps1 | iex
+```
+
+装固定版本、别的平台、macOS 弹窗说"无法验证开发者"、新开终端报 `command not found: gld`，都在 [install.md](docs/install.md)。装好以后升级用 `gld update`。
 
 安装包的功能以对应[发布说明](docs/releases/v0.10.1.md)为准；源码与部署状态见 [task_plan.md](task_plan.md#当前基线)。
 
@@ -105,7 +107,7 @@ gld ls --reveal               # 公网地址，和授权页要填的"授权口�
 | 看地址和凭据 | `gld ls --reveal` |
 | 停服务 / 再起来 | `gld stop` / `gld start` |
 | 电脑重启后拉起来 | `gld daemon start`，想省掉这步就配[开机自启](docs/daemon.md#开机自启) |
-| 升级 gld | 换二进制再重启，连接器不用动，见[升级](docs/install.md#升级) |
+| 升级 gld | `gld update` 一条命令，连接器不用动，见[升级](docs/install.md#升级) |
 
 ## 出问题了
 

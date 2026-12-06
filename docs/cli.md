@@ -21,6 +21,7 @@ RFC-0004 之前的命令（`ws`、`destroy`、`hub`、`ps`、`tunnel`、`gateway
 - [gld fields](#gld-fields)
 - [gld share](#gld-share)
 - [gld upgrade](#gld-upgrade)
+- [gld update](#gld-update)
 - [gld remote](#gld-remote)
 - [gld remote add](#gld-remote-add)
 - [gld remote remove](#gld-remote-remove)
@@ -126,6 +127,7 @@ Commands:
   fields       列出 set 支持的项目字段及取值（--all 连 GPT Actions 那条线路一起列）
   share        给服务拿一个公网 HTTPS 地址（ChatGPT 只能连公网，127.0.0.1 填进去连不上）
   upgrade      改服务配置（端口 / 认证 / 工具集 / 公网入口），改完自动重启；也能改项目的目录和名称
+  update       换 gld 版本：下载对应 Release 的安装脚本，核对、替换，按需重启守护进程
   remote       远端项目：另一台机器上由 ccnm 管着的 workspace，经 ccnm mcp bridge 访问
   node         原生节点：登记机器，用一条出站连接共享指定项目（默认只读）
   join         用一次性邀请配对，生成目标机的私有节点配置
@@ -152,7 +154,7 @@ Commands:
 Options:
   -w, --workspace <WS>
           目标项目：id、id 前缀（≥4 位）、名称或路径；省略时按当前目录推断
-          
+
           [env: GLD_WORKSPACE=]
 
       --json
@@ -166,7 +168,7 @@ Options:
 
       --home <DIR>
           数据目录（等价于环境变量 GLD_HOME，默认 ~/.config/gld）
-          
+
           [env: GLD_HOME=]
 
       --no-color
@@ -234,7 +236,7 @@ Options:
 
   -w, --workspace <WS>
           目标项目：id、id 前缀（≥4 位）、名称或路径；省略时按当前目录推断
-          
+
           [env: GLD_WORKSPACE=]
 
       --json
@@ -258,12 +260,12 @@ Options:
 
       --home <DIR>
           数据目录（等价于环境变量 GLD_HOME，默认 ~/.config/gld）
-          
+
           [env: GLD_HOME=]
 
   -s, --service <SERVICE>
           起哪个：mcp（默认，服务）| actions（这个项目的 GPT Actions）| all
-          
+
           [possible values: mcp, actions, all]
 
       --no-color
@@ -291,12 +293,12 @@ Usage: gld stop [OPTIONS]
 Options:
   -s, --service <SERVICE>
           停哪个：mcp（服务）| actions（当前项目的 GPT Actions）| all（默认，全部）
-          
+
           [possible values: mcp, actions, all]
 
   -w, --workspace <WS>
           目标项目：id、id 前缀（≥4 位）、名称或路径；省略时按当前目录推断
-          
+
           [env: GLD_WORKSPACE=]
 
       --json
@@ -310,7 +312,7 @@ Options:
 
       --home <DIR>
           数据目录（等价于环境变量 GLD_HOME，默认 ~/.config/gld）
-          
+
           [env: GLD_HOME=]
 
       --no-color
@@ -336,12 +338,12 @@ Usage: gld restart [OPTIONS]
 Options:
   -s, --service <SERVICE>
           操作哪个服务；stop / restart 默认 all
-          
+
           [possible values: mcp, actions, all]
 
   -w, --workspace <WS>
           目标项目：id、id 前缀（≥4 位）、名称或路径；省略时按当前目录推断
-          
+
           [env: GLD_WORKSPACE=]
 
       --json
@@ -355,7 +357,7 @@ Options:
 
       --home <DIR>
           数据目录（等价于环境变量 GLD_HOME，默认 ~/.config/gld）
-          
+
           [env: GLD_HOME=]
 
       --no-color
@@ -407,7 +409,7 @@ Options:
 
   -w, --workspace <WS>
           目标项目：id、id 前缀（≥4 位）、名称或路径；省略时按当前目录推断
-          
+
           [env: GLD_WORKSPACE=]
 
       --json
@@ -421,7 +423,7 @@ Options:
 
       --home <DIR>
           数据目录（等价于环境变量 GLD_HOME，默认 ~/.config/gld）
-          
+
           [env: GLD_HOME=]
 
       --no-color
@@ -459,7 +461,7 @@ Options:
 
   -w, --workspace <WS>
           目标项目：id、id 前缀（≥4 位）、名称或路径；省略时按当前目录推断
-          
+
           [env: GLD_WORKSPACE=]
 
       --json
@@ -473,7 +475,7 @@ Options:
 
       --home <DIR>
           数据目录（等价于环境变量 GLD_HOME，默认 ~/.config/gld）
-          
+
           [env: GLD_HOME=]
 
       --no-color
@@ -509,7 +511,7 @@ Options:
 
   -w, --workspace <WS>
           目标项目：id、id 前缀（≥4 位）、名称或路径；省略时按当前目录推断
-          
+
           [env: GLD_WORKSPACE=]
 
       --json
@@ -526,7 +528,7 @@ Options:
 
       --home <DIR>
           数据目录（等价于环境变量 GLD_HOME，默认 ~/.config/gld）
-          
+
           [env: GLD_HOME=]
 
       --no-color
@@ -558,7 +560,7 @@ Options:
 
   -w, --workspace <WS>
           目标项目：id、id 前缀（≥4 位）、名称或路径；省略时按当前目录推断
-          
+
           [env: GLD_WORKSPACE=]
 
       --json
@@ -575,7 +577,7 @@ Options:
 
       --home <DIR>
           数据目录（等价于环境变量 GLD_HOME，默认 ~/.config/gld）
-          
+
           [env: GLD_HOME=]
 
       --no-color
@@ -607,7 +609,7 @@ Arguments:
 Options:
   -w, --workspace <WS>
           目标项目：id、id 前缀（≥4 位）、名称或路径；省略时按当前目录推断
-          
+
           [env: GLD_WORKSPACE=]
 
       --json
@@ -621,7 +623,7 @@ Options:
 
       --home <DIR>
           数据目录（等价于环境变量 GLD_HOME，默认 ~/.config/gld）
-          
+
           [env: GLD_HOME=]
 
       --no-color
@@ -681,7 +683,7 @@ Options:
 
   -w, --workspace <WS>
           目标项目：id、id 前缀（≥4 位）、名称或路径；省略时按当前目录推断
-          
+
           [env: GLD_WORKSPACE=]
 
       --json
@@ -705,12 +707,12 @@ Options:
 
       --home <DIR>
           数据目录（等价于环境变量 GLD_HOME，默认 ~/.config/gld）
-          
+
           [env: GLD_HOME=]
 
   -s, --service <SERVICE>
           暴露哪个：mcp（默认，服务）| actions（当前项目的 GPT Actions）
-          
+
           [default: mcp]
           [possible values: mcp, actions]
 
@@ -734,7 +736,7 @@ Options:
   gld upgrade --off                                 关掉公网入口
   gld upgrade api --path ~/code/api-v2              项目搬了目录
 
-项目的其余字段见 gld fields 与 gld set。
+项目的其余字段见 gld fields 与 gld set。换 gld 版本用 gld update。
 
 Usage: gld upgrade [OPTIONS] [PROJECT]
 
@@ -748,7 +750,7 @@ Options:
 
   -w, --workspace <WS>
           目标项目：id、id 前缀（≥4 位）、名称或路径；省略时按当前目录推断
-          
+
           [env: GLD_WORKSPACE=]
 
       --json
@@ -772,7 +774,7 @@ Options:
 
       --home <DIR>
           数据目录（等价于环境变量 GLD_HOME，默认 ~/.config/gld）
-          
+
           [env: GLD_HOME=]
 
       --off
@@ -810,7 +812,7 @@ Options:
 
   -s, --service <SERVICE>
           --tunnel / --off 改哪个：mcp（默认，服务）| actions（项目的 GPT Actions）
-          
+
           [default: mcp]
           [possible values: mcp, actions]
 
@@ -819,6 +821,58 @@ Options:
 
   -V, --version
           Print version
+```
+
+## gld update
+
+```text
+换 gld 版本：下载对应 Release 的安装脚本，核对、替换，按需重启守护进程
+
+  gld update                  装最新发布
+  gld update --version v0.11.0  装指定版本
+  gld update --check          只看当前和最新版本
+
+ChatGPT 连接器不用删，也不用重新授权；工具表变了才需要在连接器里点一次 Refresh。
+
+Usage: gld update [OPTIONS]
+
+Options:
+      --version <VERSION>
+          装这个版本（v0.11.0 或 0.11.0）；不写就查最新发布
+
+  -w, --workspace <WS>
+          目标项目：id、id 前缀（≥4 位）、名称或路径；省略时按当前目录推断
+
+          [env: GLD_WORKSPACE=]
+
+      --check
+          只打印当前和最新版本，不下载安装
+
+      --json
+          以 JSON 输出结果（脚本友好；提示信息仍走 stderr）
+
+      --no-autostart
+          守护进程未运行时不要自动拉起（需要它时以退出码 3 报错）
+
+      --no-restart
+          只换二进制，不重启守护进程
+
+      --force
+          版本相同也重装；低于当前版本时允许降级
+
+      --timeout <SECS>
+          等待守护进程响应的秒数（默认 30，启动服务 / 隧道类为 180）
+
+      --home <DIR>
+          数据目录（等价于环境变量 GLD_HOME，默认 ~/.config/gld）
+
+          [env: GLD_HOME=]
+
+      --no-color
+          关闭彩色输出（也可设置环境变量 NO_COLOR）
+
+  -h, --help
+          Print help (see a summary with '-h')
 ```
 
 ## gld remote
@@ -866,7 +920,7 @@ Options:
 
   -w, --workspace <WS>
           目标项目：id、id 前缀（≥4 位）、名称或路径；省略时按当前目录推断
-          
+
           [env: GLD_WORKSPACE=]
 
       --json
@@ -886,7 +940,7 @@ Options:
 
       --home <DIR>
           数据目录（等价于环境变量 GLD_HOME，默认 ~/.config/gld）
-          
+
           [env: GLD_HOME=]
 
       --mode <MODE>
@@ -910,7 +964,7 @@ Options:
 Usage: gld remote remove [OPTIONS] <NAME>
 
 Arguments:
-  <NAME>  
+  <NAME>
 
 Options:
   -w, --workspace <WS>  目标项目：id、id 前缀（≥4 位）、名称或路径；省略时按当前目录推断 [env: GLD_WORKSPACE=]
@@ -1252,7 +1306,7 @@ Commands:
 Options:
   -w, --workspace <WS>
           目标项目：id、id 前缀（≥4 位）、名称或路径；省略时按当前目录推断
-          
+
           [env: GLD_WORKSPACE=]
 
       --json
@@ -1266,7 +1320,7 @@ Options:
 
       --home <DIR>
           数据目录（等价于环境变量 GLD_HOME，默认 ~/.config/gld）
-          
+
           [env: GLD_HOME=]
 
       --no-color
@@ -1348,7 +1402,7 @@ Options:
 Usage: gld mcp test [OPTIONS] <NAME>
 
 Arguments:
-  <NAME>  
+  <NAME>
 
 Options:
   -w, --workspace <WS>  目标项目：id、id 前缀（≥4 位）、名称或路径；省略时按当前目录推断 [env: GLD_WORKSPACE=]
@@ -1434,7 +1488,7 @@ Commands:
 Options:
   -w, --workspace <WS>
           目标项目：id、id 前缀（≥4 位）、名称或路径；省略时按当前目录推断
-          
+
           [env: GLD_WORKSPACE=]
 
       --json
@@ -1448,7 +1502,7 @@ Options:
 
       --home <DIR>
           数据目录（等价于环境变量 GLD_HOME，默认 ~/.config/gld）
-          
+
           [env: GLD_HOME=]
 
       --no-color
@@ -1561,7 +1615,7 @@ Options:
 Usage: gld grant remove [OPTIONS] <NAME>
 
 Arguments:
-  <NAME>  
+  <NAME>
 
 Options:
   -w, --workspace <WS>  目标项目：id、id 前缀（≥4 位）、名称或路径；省略时按当前目录推断 [env: GLD_WORKSPACE=]
@@ -1601,7 +1655,7 @@ Commands:
 Options:
   -w, --workspace <WS>
           目标项目：id、id 前缀（≥4 位）、名称或路径；省略时按当前目录推断
-          
+
           [env: GLD_WORKSPACE=]
 
       --json
@@ -1615,7 +1669,7 @@ Options:
 
       --home <DIR>
           数据目录（等价于环境变量 GLD_HOME，默认 ~/.config/gld）
-          
+
           [env: GLD_HOME=]
 
       --no-color
@@ -1680,7 +1734,7 @@ Usage: gld agent approve [OPTIONS] <TASK>
 
 Arguments:
   <TASK>
-          
+
 
 Options:
       --agent <AGENT>
@@ -1688,7 +1742,7 @@ Options:
 
   -w, --workspace <WS>
           目标项目：id、id 前缀（≥4 位）、名称或路径；省略时按当前目录推断
-          
+
           [env: GLD_WORKSPACE=]
 
       --json
@@ -1708,7 +1762,7 @@ Options:
 
       --home <DIR>
           数据目录（等价于环境变量 GLD_HOME，默认 ~/.config/gld）
-          
+
           [env: GLD_HOME=]
 
       --no-color
@@ -1729,7 +1783,7 @@ Options:
 Usage: gld agent deny [OPTIONS] <TASK>
 
 Arguments:
-  <TASK>  
+  <TASK>
 
 Options:
   -w, --workspace <WS>  目标项目：id、id 前缀（≥4 位）、名称或路径；省略时按当前目录推断 [env: GLD_WORKSPACE=]
@@ -1750,7 +1804,7 @@ Options:
 Usage: gld agent stop [OPTIONS] <TASK>
 
 Arguments:
-  <TASK>  
+  <TASK>
 
 Options:
   -w, --workspace <WS>  目标项目：id、id 前缀（≥4 位）、名称或路径；省略时按当前目录推断 [env: GLD_WORKSPACE=]
@@ -1918,7 +1972,7 @@ Options:
 
   -w, --workspace <WS>
           目标项目：id、id 前缀（≥4 位）、名称或路径；省略时按当前目录推断
-          
+
           [env: GLD_WORKSPACE=]
 
       --json
@@ -1932,7 +1986,7 @@ Options:
 
       --home <DIR>
           数据目录（等价于环境变量 GLD_HOME，默认 ~/.config/gld）
-          
+
           [env: GLD_HOME=]
 
       --no-color
@@ -1977,10 +2031,10 @@ Options:
 Usage: gld secret list [OPTIONS] [KEY]
 
 Arguments:
-  [KEY]  
+  [KEY]
 
 Options:
-      --reveal          
+      --reveal
   -w, --workspace <WS>  目标项目：id、id 前缀（≥4 位）、名称或路径；省略时按当前目录推断 [env: GLD_WORKSPACE=]
       --json            以 JSON 输出结果（脚本友好；提示信息仍走 stderr）
       --no-autostart    守护进程未运行时不要自动拉起（需要它时以退出码 3 报错）
@@ -1999,8 +2053,8 @@ Options:
 Usage: gld secret set [OPTIONS] <KEY> <VALUE>
 
 Arguments:
-  <KEY>    
-  <VALUE>  
+  <KEY>
+  <VALUE>
 
 Options:
   -w, --workspace <WS>  目标项目：id、id 前缀（≥4 位）、名称或路径；省略时按当前目录推断 [env: GLD_WORKSPACE=]
@@ -2021,7 +2075,7 @@ Options:
 Usage: gld secret regenerate [OPTIONS] <KEY>
 
 Arguments:
-  <KEY>  
+  <KEY>
 
 Options:
   -w, --workspace <WS>  目标项目：id、id 前缀（≥4 位）、名称或路径；省略时按当前目录推断 [env: GLD_WORKSPACE=]
@@ -2102,7 +2156,7 @@ Options:
 Usage: gld frp add [OPTIONS] --name <NAME> --server <SERVER>
 
 Options:
-      --name <NAME>      
+      --name <NAME>
   -w, --workspace <WS>   目标项目：id、id 前缀（≥4 位）、名称或路径；省略时按当前目录推断 [env: GLD_WORKSPACE=]
       --json             以 JSON 输出结果（脚本友好；提示信息仍走 stderr）
       --server <SERVER>  frps 地址，例如 frp.example.com
@@ -2124,17 +2178,17 @@ Options:
 Usage: gld frp update [OPTIONS] <ID>
 
 Arguments:
-  <ID>  
+  <ID>
 
 Options:
-      --name <NAME>      
+      --name <NAME>
   -w, --workspace <WS>   目标项目：id、id 前缀（≥4 位）、名称或路径；省略时按当前目录推断 [env: GLD_WORKSPACE=]
       --json             以 JSON 输出结果（脚本友好；提示信息仍走 stderr）
-      --server <SERVER>  
+      --server <SERVER>
       --no-autostart     守护进程未运行时不要自动拉起（需要它时以退出码 3 报错）
-      --port <PORT>      
+      --port <PORT>
       --timeout <SECS>   等待守护进程响应的秒数（默认 30，启动服务 / 隧道类为 180）
-      --token <TOKEN>    
+      --token <TOKEN>
       --home <DIR>       数据目录（等价于环境变量 GLD_HOME，默认 ~/.config/gld） [env: GLD_HOME=]
       --no-color         关闭彩色输出（也可设置环境变量 NO_COLOR）
   -h, --help             Print help
@@ -2149,7 +2203,7 @@ Options:
 Usage: gld frp remove [OPTIONS] <ID>
 
 Arguments:
-  <ID>  
+  <ID>
 
 Options:
       --force           照删不误，留下悬空引用（那些工作区下次 start 会报"引用的 FRP 配置不存在"）
@@ -2278,8 +2332,8 @@ Usage: gld planning [OPTIONS] <COMMAND>
 Commands:
   list  显示当前模式、Goal / Plan 与执行台账 [alias: ls]
   mode  切换模式：direct（自由改）| plan（只读，AI 先出计划）| goal（写操作须绑定 Goal）
-  goal  
-  plan  
+  goal
+  plan
 
 Options:
   -w, --workspace <WS>  目标项目：id、id 前缀（≥4 位）、名称或路径；省略时按当前目录推断 [env: GLD_WORKSPACE=]
@@ -2318,7 +2372,7 @@ Options:
 Usage: gld planning mode [OPTIONS] <MODE>
 
 Arguments:
-  <MODE>  
+  <MODE>
 
 Options:
   -w, --workspace <WS>  目标项目：id、id 前缀（≥4 位）、名称或路径；省略时按当前目录推断 [env: GLD_WORKSPACE=]
@@ -2337,8 +2391,8 @@ Options:
 Usage: gld planning goal [OPTIONS] <COMMAND>
 
 Commands:
-  create  
-  update  
+  create
+  update
   accept  人工验收通过并归档
   reject  驳回验收，Goal 回到 active
 
@@ -2359,13 +2413,13 @@ Options:
 Usage: gld planning goal create [OPTIONS] --title <TITLE> --objective <OBJECTIVE>
 
 Options:
-      --title <TITLE>             
+      --title <TITLE>
   -w, --workspace <WS>            目标项目：id、id 前缀（≥4 位）、名称或路径；省略时按当前目录推断 [env: GLD_WORKSPACE=]
       --json                      以 JSON 输出结果（脚本友好；提示信息仍走 stderr）
-      --objective <OBJECTIVE>     
+      --objective <OBJECTIVE>
       --criterion <CRITERIA>      可多次给出
       --no-autostart              守护进程未运行时不要自动拉起（需要它时以退出码 3 报错）
-      --constraint <CONSTRAINTS>  
+      --constraint <CONSTRAINTS>
       --timeout <SECS>            等待守护进程响应的秒数（默认 30，启动服务 / 隧道类为 180）
       --home <DIR>                数据目录（等价于环境变量 GLD_HOME，默认 ~/.config/gld） [env: GLD_HOME=]
       --no-color                  关闭彩色输出（也可设置环境变量 NO_COLOR）
@@ -2379,17 +2433,17 @@ Options:
 Usage: gld planning goal update [OPTIONS] <GOAL_ID>
 
 Arguments:
-  <GOAL_ID>  
+  <GOAL_ID>
 
 Options:
-      --title <TITLE>             
+      --title <TITLE>
   -w, --workspace <WS>            目标项目：id、id 前缀（≥4 位）、名称或路径；省略时按当前目录推断 [env: GLD_WORKSPACE=]
       --json                      以 JSON 输出结果（脚本友好；提示信息仍走 stderr）
-      --objective <OBJECTIVE>     
+      --objective <OBJECTIVE>
       --no-autostart              守护进程未运行时不要自动拉起（需要它时以退出码 3 报错）
       --status <STATUS>           active | paused | completed | awaiting_acceptance | archived |
                                   cancelled
-      --constraint <CONSTRAINTS>  
+      --constraint <CONSTRAINTS>
       --timeout <SECS>            等待守护进程响应的秒数（默认 30，启动服务 / 隧道类为 180）
       --done <DONE>               已完成的验收项 id，逗号分隔
       --home <DIR>                数据目录（等价于环境变量 GLD_HOME，默认 ~/.config/gld） [env: GLD_HOME=]
@@ -2407,7 +2461,7 @@ Options:
 Usage: gld planning goal accept [OPTIONS] <GOAL_ID>
 
 Arguments:
-  <GOAL_ID>  
+  <GOAL_ID>
 
 Options:
   -w, --workspace <WS>  目标项目：id、id 前缀（≥4 位）、名称或路径；省略时按当前目录推断 [env: GLD_WORKSPACE=]
@@ -2428,10 +2482,10 @@ Options:
 Usage: gld planning goal reject [OPTIONS] <GOAL_ID>
 
 Arguments:
-  <GOAL_ID>  
+  <GOAL_ID>
 
 Options:
-      --feedback <FEEDBACK>  
+      --feedback <FEEDBACK>
   -w, --workspace <WS>       目标项目：id、id 前缀（≥4 位）、名称或路径；省略时按当前目录推断 [env: GLD_WORKSPACE=]
       --json                 以 JSON 输出结果（脚本友好；提示信息仍走 stderr）
       --no-autostart         守护进程未运行时不要自动拉起（需要它时以退出码 3 报错）
@@ -2448,10 +2502,10 @@ Options:
 Usage: gld planning plan [OPTIONS] <COMMAND>
 
 Commands:
-  create  
-  update  
-  accept  
-  reject  
+  create
+  update
+  accept
+  reject
 
 Options:
   -w, --workspace <WS>  目标项目：id、id 前缀（≥4 位）、名称或路径；省略时按当前目录推断 [env: GLD_WORKSPACE=]
@@ -2470,11 +2524,11 @@ Options:
 Usage: gld planning plan create [OPTIONS] --title <TITLE> --objective <OBJECTIVE>
 
 Options:
-      --title <TITLE>          
+      --title <TITLE>
   -w, --workspace <WS>         目标项目：id、id 前缀（≥4 位）、名称或路径；省略时按当前目录推断 [env: GLD_WORKSPACE=]
       --json                   以 JSON 输出结果（脚本友好；提示信息仍走 stderr）
-      --objective <OBJECTIVE>  
-      --goal <GOAL>            
+      --objective <OBJECTIVE>
+      --goal <GOAL>
       --no-autostart           守护进程未运行时不要自动拉起（需要它时以退出码 3 报错）
       --step <STEPS>           可多次给出
       --timeout <SECS>         等待守护进程响应的秒数（默认 30，启动服务 / 隧道类为 180）
@@ -2490,7 +2544,7 @@ Options:
 Usage: gld planning plan update [OPTIONS] <PLAN_ID>
 
 Arguments:
-  <PLAN_ID>  
+  <PLAN_ID>
 
 Options:
       --status <STATUS>  draft | active | paused | completed | awaiting_acceptance | archived |
@@ -2514,7 +2568,7 @@ Options:
 Usage: gld planning plan accept [OPTIONS] <PLAN_ID>
 
 Arguments:
-  <PLAN_ID>  
+  <PLAN_ID>
 
 Options:
   -w, --workspace <WS>  目标项目：id、id 前缀（≥4 位）、名称或路径；省略时按当前目录推断 [env: GLD_WORKSPACE=]
@@ -2533,10 +2587,10 @@ Options:
 Usage: gld planning plan reject [OPTIONS] <PLAN_ID>
 
 Arguments:
-  <PLAN_ID>  
+  <PLAN_ID>
 
 Options:
-      --feedback <FEEDBACK>  
+      --feedback <FEEDBACK>
   -w, --workspace <WS>       目标项目：id、id 前缀（≥4 位）、名称或路径；省略时按当前目录推断 [env: GLD_WORKSPACE=]
       --json                 以 JSON 输出结果（脚本友好；提示信息仍走 stderr）
       --no-autostart         守护进程未运行时不要自动拉起（需要它时以退出码 3 报错）

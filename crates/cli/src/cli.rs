@@ -220,9 +220,18 @@ pub enum Command {
     ///   gld upgrade --off                                 关掉公网入口
     ///   gld upgrade api --path ~/code/api-v2              项目搬了目录
     ///
-    /// 项目的其余字段见 gld fields 与 gld set。
+    /// 项目的其余字段见 gld fields 与 gld set。换 gld 版本用 gld update。
     #[command(verbatim_doc_comment)]
     Upgrade(UpgradeArgs),
+    /// 换 gld 版本：下载对应 Release 的安装脚本，核对、替换，按需重启守护进程
+    ///
+    ///   gld update                  装最新发布
+    ///   gld update --version v0.11.0  装指定版本
+    ///   gld update --check          只看当前和最新版本
+    ///
+    /// ChatGPT 连接器不用删，也不用重新授权；工具表变了才需要在连接器里点一次 Refresh。
+    #[command(verbatim_doc_comment, disable_version_flag = true)]
+    Update(UpdateArgs),
 
     /// 远端项目：另一台机器上由 ccnm 管着的 workspace，经 ccnm mcp bridge 访问
     #[command(subcommand)]
@@ -1016,6 +1025,25 @@ pub struct ShareArgs {
     /// 暴露哪个：mcp（默认，服务）| actions（当前项目的 GPT Actions）
     #[arg(short = 's', long, value_enum, default_value = "mcp")]
     pub service: TunnelService,
+}
+
+#[derive(Debug, Args)]
+pub struct UpdateArgs {
+    /// 装这个版本（v0.11.0 或 0.11.0）；不写就查最新发布
+    #[arg(long, value_name = "VERSION")]
+    pub version: Option<String>,
+
+    /// 只打印当前和最新版本，不下载安装
+    #[arg(long)]
+    pub check: bool,
+
+    /// 只换二进制，不重启守护进程
+    #[arg(long)]
+    pub no_restart: bool,
+
+    /// 版本相同也重装；低于当前版本时允许降级
+    #[arg(long)]
+    pub force: bool,
 }
 
 #[derive(Debug, Args)]

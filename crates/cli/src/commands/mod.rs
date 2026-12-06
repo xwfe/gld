@@ -24,6 +24,7 @@ mod settings;
 mod share;
 mod tool;
 mod tunnel;
+mod update;
 mod upgrade;
 mod workspace;
 
@@ -57,6 +58,10 @@ pub async fn run(cli: Cli) -> CliResult {
     if let Command::Completions { shell } = &cli.command {
         clap_complete::generate(*shell, &mut Cli::command(), "gld", &mut std::io::stdout());
         return Ok(());
+    }
+    // 换二进制不能经过 Backend：装完后当前进程已是被替换的旧 inode，后面的步骤必须用新二进制子进程。
+    if let Command::Update(args) = &cli.command {
+        return update::run(args, out).await;
     }
     // 诊断新版执行器不应要求先升级正在跑的旧服务，也不读取该服务的配置或凭据。
     if let Command::Computer(command) = &cli.command {
@@ -116,7 +121,8 @@ pub async fn run(cli: Cli) -> CliResult {
         | Command::Completions { .. }
         | Command::Computer(_)
         | Command::Join(_)
-        | Command::Leave(_) => {
+        | Command::Leave(_)
+        | Command::Update(_) => {
             unreachable!("handled above")
         }
         Command::Start(args) => service::start(&mut ctx, args).await,

@@ -42,7 +42,7 @@ unset GLD_HOME GLD_WORKSPACE
 # 命令树：一行一个，子命令用空格分隔。
 COMMANDS=(
   ""
-  "start" "stop" "restart" "status" "list" "add" "remove" "prune" "set" "fields" "share" "upgrade"
+  "start" "stop" "restart" "status" "list" "add" "remove" "prune" "set" "fields" "share" "upgrade" "update"
   "remote" "remote add" "remote remove"
   "join"
   "node" "node invite" "node register" "node revoke" "node remove" "node rotate-credential" "node shares" "node run" "node doctor" "node autostart" "node autostart enable" "node autostart disable" "node autostart status"
@@ -121,6 +121,9 @@ run() {
   run secret keys
   echo '```'
 } > "$TMP_OUT"
+
+# clap 的帮助会在空行里留行尾空格；文档里去掉，git diff --check 才过，重跑生成也稳定。
+sed -i.bak 's/[[:space:]]\+$//' "$TMP_OUT" && rm -f "$TMP_OUT.bak"
 
 # 退出 0 不等于内容完整：每条命令的帮助都得有 Usage，两张表都得有表头和内容。
 expected=${#COMMANDS[@]}

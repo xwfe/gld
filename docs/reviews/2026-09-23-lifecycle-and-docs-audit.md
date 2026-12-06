@@ -6730,4 +6730,31 @@ D18 统一授权切换（RFC-0015）合并后，旧 bearer / oauth_password 的�
 预审后复核记录：
 
 - concepts.md「托管空间要求 grant 带 `managed_workspaces` 服务能力和 write」已对码核实：判定在 `crates/policy/src/context.rs` 的 `may_manage_workspaces`（`may_write_project()` 且 MCP 授予的 `service.managed_workspaces`，Operator 恒真、Actions 恒否），入口检查在 `crates/core/src/hub/work_sessions.rs` 的 `check_work_access`；write 确实必需，原文保留。
- (docs: 按预审意见再校正四处接入表述)
+
+## 177. 2026-11-30：一键安装默认最新版本，`gld update` 换版
+
+安装文档和两个安装脚本的头注释改成默认追 `releases/latest`：Unix 用
+`curl -fsSL https://github.com/xwfe/gld/releases/latest/download/install.sh | sh`，Windows 用
+`irm https://github.com/xwfe/gld/releases/latest/download/install.ps1 | iex`；固定版本写法保留为第二行，
+并注明脚本从 v0.10.0 起才随 Release 上传。`release.yml` 确认把两个脚本拷进 `dist/`，由 `gh release create` 一起上传。
+
+新增 `gld update [--version vX.Y.Z] [--check] [--no-restart] [--force]`。它不自己下载包：目标版本的安装脚本负责
+查 `SHA256SUMS`、试跑和原子替换，`GLD_BASE_URL` 可指到镜像或测试目录（此时必须带 `--version`）。装完后每一步都用
+预先算好的新二进制路径起子进程：有命令在跑就复用 `refuse_while_commands_run` 拦下重启；launchd / systemd 管着时
+分别用 `launchctl kickstart` / `systemctl --user restart`，否则 `daemon restart`；节点自启动仍在就用新二进制再 enable
+一次；最后比较换前换后的工具表指纹，变了提示到连接器点一次 Refresh，macOS 上提示截图功能要重跑 `gld desktop authorize`。
+没有改 daemon `Request` / `Response`，协议号不变。预审补三处：`--version` 低于当前版本时没有 `--force` 就拒绝；
+launchd / systemd 探测不再把状态打到终端；节点自启动刷新先于在跑命令检查，被拦下时仍非零退出。
+删除 §176 末尾 rebase 残留行，内容未改。
+
+验证：隔离 `GLD_HOME` 与临时目录里用假 Release（`GLD_BASE_URL=file://…`，包是打印 `gld 9.9.9` 的 stub）跑了
+`--check` 不动二进制、`--version v9.9.9 --no-restart` 只换临时目录里的 gld、坏 `SHA256SUMS` 原字节不动且非零退出、
+目标等于当前版本报「已是最新」。重放到微信合入后的 main 后，全仓 `cargo test --workspace --all-targets --locked`
+78 个目标、1614 passed / 0 failed；严格 Clippy、`cargo fmt --all -- --check`、`git diff --check` 通过，
+`npm test --prefix integrations/wechat`（Node 24.9.0）66 passed / 0 failed / 0 skipped。Linux 上完整测试需要 PATH 里有 `node`；没有换本机 gld，也没有重启本机守护进程。
+
+PR #26 复审后按审查清单补齐：Windows 下最终移除 `Stdio` import，launchd / systemd 探测改用 `.output()` 且只认当前守护进程 pid；Windows 安装命令改为 `$ErrorActionPreference='Stop'; irm '<url>' | iex`，下载失败由 PowerShell 非零退出；节点自启动在已装但节点在跑时不再 enable，提示确认空闲后手动 `gld node autostart enable`，`--json` 增加 `node_autostart`（`refreshed` / `skipped_running` / `not_installed`）；Unix 先把安装脚本 curl 到临时文件再执行，curl 失败或下载为空即报错，并新增不存在 `file://` 脚本地址的集成测试（非零退出、临时 gld 字节不变、输出无「已更新」）；`--force` 帮助改为「版本相同也重装；低于当前版本时允许降级」并重生成 `docs/cli.md`；节点刷新保留原服务定义里的 PATH/LANG/代理变量，代理值不打印，测试用假值断言。
+
+Windows 命令修正后的最终头在隔离 `GLD_HOME` 重跑：`cargo test --workspace --all-targets --locked` 78 个目标、1618 passed / 0 failed / 0 ignored；`cargo clippy --workspace --all-targets --locked -- -D warnings`、`cargo fmt --all -- --check`、`git diff --check origin/main...HEAD`、`scripts/gen-cli-docs.sh` 后工作区干净均通过；`npm test --prefix integrations/wechat` 66 passed / 0 failed，`GLD_TEST_BIN` 指向本次构建跑 `npm run test:gld --prefix integrations/wechat` 1 passed / 0 failed。首轮 workspace test 撞到 native_nodes 已知的隔离 `GLD_HOME` 并发偶发（`Node configuration is in use`），换新隔离 home 重跑通过，未改相关代码。本机没有 Windows Rust target，`cargo check --target x86_64-pc-windows-msvc` 未跑，由 Windows CI 覆盖；仍未换本机 gld、未重启守护进程、未发版。
+
+PR #26 头 `d734d52` 之后又按预审/复审改了三处：Unix 安装脚本改用 `tempfile::tempdir()` 并在 Unix 强制 0700，TempDir 在成功或失败退出时都清理，不再手拼系统临时目录路径；`--json` 下安装脚本、daemon restart、node autostart enable 的子进程输出只在非 JSON 模式回放，失败错误带 `command_error_details`，并新增 `gld_update_json_stdout_is_one_json_object` 断言 `--json --no-restart` 的 stdout 是单个 JSON 对象；`daemon_manager` 在非 macOS/Linux 显式 `let _ = daemon_pid`，修掉 Windows CI 的 unused variable。Windows 用 mingw 交叉检查复核：`gcc-mingw-w64-x86-64` + `x86_64-pc-windows-gnu`，`RUSTFLAGS="-D warnings" cargo check --workspace --all-targets --locked --target x86_64-pc-windows-gnu` 通过；`x86_64-pc-windows-msvc` 本机仍卡在 ring 构建脚本找不到 `lib.exe`，由 Windows CI 覆盖。最终头门禁：`cargo test --workspace --all-targets --locked` 78 个目标、1620 passed / 0 failed / 0 ignored；`cargo clippy --workspace --all-targets --locked -- -D warnings`、`cargo fmt --all -- --check`、`git diff --check origin/main...HEAD`、`scripts/gen-cli-docs.sh` 后工作区干净均通过；`npm test --prefix integrations/wechat` 66 passed / 0 failed，`GLD_TEST_BIN` 指向本次构建跑 `npm run test:gld --prefix integrations/wechat` 1 passed / 0 failed。仍未换本机 gld、未重启守护进程、未发版。
