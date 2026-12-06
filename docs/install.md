@@ -168,7 +168,7 @@ gld --version
 
 `gld update` 把下面这些步骤合成一条命令：查最新 Release（或 `--version` 指定），下载**那个版本自己的**
 `install.sh` / `install.ps1`，由脚本核对 `SHA256SUMS`、试跑、原子替换；装完如果守护进程在跑且没有命令在跑，
-就用新二进制重启（launchd / systemd 管着时走对应管理器），刷新节点自启动，比较工具表指纹并告诉你 ChatGPT
+就用新二进制重启（launchd / systemd 管着时走对应管理器），再刷新节点自启动并比较工具表指纹，告诉你 ChatGPT
 要不要 Refresh。任何一步失败都不动原来的 gld。
 
 ```bash
@@ -180,6 +180,7 @@ gld update --force            # 版本相同也重装
 ```
 
 - 有命令在跑时它会把二进制换好但不重启，列出命令；跑完再 `gld daemon restart`，确定要停就 `gld daemon restart --force`。
+- 节点自启动已装但节点正在跑时，它不会停节点（可能在执行 Hub 命令）；确认空闲后跑 `gld node autostart enable`。`--json` 的 `node_autostart` 是 `refreshed`、`skipped_running` 或 `not_installed`。
 - 守护进程没在跑就只换二进制，不会替你拉起。
 - `GLD_BASE_URL` 指向镜像或测试目录时必须带 `--version`，脚本也从这个前缀取。
 - 装到 `~/.cargo/bin` 会先提示：发布版会直接覆盖 cargo install 的开发版。

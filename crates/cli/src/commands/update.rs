@@ -40,6 +40,31 @@ enum DaemonManager {
     Direct,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NodeAutostartAction {
+    NotInstalled,
+    Refreshed,
+    SkippedRunning,
+}
+
+impl NodeAutostartAction {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::NotInstalled => "not_installed",
+            Self::Refreshed => "refreshed",
+            Self::SkippedRunning => "skipped_running",
+        }
+    }
+}
+
+fn node_autostart_action(installed: bool, running: bool) -> NodeAutostartAction {
+    match (installed, running) {
+        (false, _) => NodeAutostartAction::NotInstalled,
+        (true, true) => NodeAutostartAction::SkippedRunning,
+        (true, false) => NodeAutostartAction::Refreshed,
+    }
+}
+
 pub async fn run(args: &UpdateArgs, out: Output) -> CliResult {
     let target = resolve_target(args)?;
     let current = format!("v{}", bare_version(gld_core::VERSION));
@@ -84,11 +109,18 @@ pub async fn run(args: &UpdateArgs, out: Output) -> CliResult {
             "已把 gld 从 {current} 换成 {}；这次没重启守护进程。",
             target.version
         ));
+        if out.json {
+            out.json_or(&serde_json::json!({
+                "current": current.as_str(),
+                "target": target.version.as_str(),
+                "restarted": false,
+            }));
+        }
         print_release_notes(&target.version, out);
         return Ok(());
     }
 
-    refresh_node_autostart(&new_exe, out)?;
+    let node_autostart = refresh_node_autostart(&new_exe, out)?;
     if let Some(pid) = daemon_pid {
         refuse_while_commands_run(&paths, out, Pending::Update).await?;
         restart_daemon(&new_exe, pid)?;
@@ -96,6 +128,14 @@ pub async fn run(args: &UpdateArgs, out: Output) -> CliResult {
         report_fingerprint(before.as_deref(), after.as_deref(), out);
     }
     out.line(format!("已把 gld 从 {current} 更新到 {}。", target.version));
+    if out.json {
+        out.json_or(&serde_json::json!({
+            "current": current.as_str(),
+            "target": target.version.as_str(),
+            "restarted": daemon_pid.is_some(),
+            "node_autostart": node_autostart.as_str(),
+        }));
+    }
     print_release_notes(&target.version, out);
     Ok(())
 }
@@ -396,46 +436,52 @@ fn restart_plan(manager: &DaemonManager, new_exe: &Path) -> Vec<Vec<String>> {
     }
 }
 
-fn refresh_node_autostart(new_exe: &Path, out: Output) -> CliResult {
+fn refresh_node_autostart(new_exe: &Path, out: Output) -> CliResult<NodeAutostartAction> {
     let Ok(config) = gld_core::nodes::local_config::find(None) else {
-        return Ok(());
+        return Ok(NodeAutostartAction::NotInstalled);
     };
     let Ok(autostart) = gld_core::nodes::autostart::status(&config) else {
-        return Ok(());
+        return Ok(NodeAutostartAction::NotInstalled);
     };
-    if !autostart.installed {
-        return Ok(());
-    }
-    let preserved = preserved_env(autostart.definition.as_deref(), autostart.manager);
-    let mut command = Command::new(new_exe);
-    command
-        .args(["node", "autostart", "enable", "--config"])
-        .arg(&config);
-    if cfg!(unix) {
-        for name in REFRESH_ENV {
-            if let Some(value) = preserved
-                .iter()
-                .find(|(key, _)| key.as_str() == name)
-                .map(|(_, value)| value.clone())
-            {
-                command.env(name, value);
-            } else if name.to_ascii_uppercase().contains("PROXY") {
-                command.env_remove(name);
+    match node_autostart_action(autostart.installed, autostart.running) {
+        NodeAutostartAction::NotInstalled => Ok(NodeAutostartAction::NotInstalled),
+        NodeAutostartAction::SkippedRunning => {
+            out.note("节点还在用旧版运行；它正在执行 Hub 发来的命令时重启会打断这些命令，确认空闲后运行 `gld node autostart enable` 换成新版");
+            Ok(NodeAutostartAction::SkippedRunning)
+        }
+        NodeAutostartAction::Refreshed => {
+            let preserved = preserved_env(autostart.definition.as_deref(), autostart.manager);
+            let mut command = Command::new(new_exe);
+            command
+                .args(["node", "autostart", "enable", "--config"])
+                .arg(&config);
+            if cfg!(unix) {
+                for name in REFRESH_ENV {
+                    if let Some(value) = preserved
+                        .iter()
+                        .find(|(key, _)| key.as_str() == name)
+                        .map(|(_, value)| value.clone())
+                    {
+                        command.env(name, value);
+                    } else if name.to_ascii_uppercase().contains("PROXY") {
+                        command.env_remove(name);
+                    }
+                }
             }
+            let status = command
+                .status()
+                .map_err(|error| CliError::new(format!("运行节点自启动刷新失败：{error}")))?;
+            if !status.success() {
+                return Err(CliError::new(
+                    "节点自启动没换上新版；新二进制已装好，可稍后跑 gld node autostart enable。",
+                ));
+            }
+            if !out.json {
+                out.note("节点自启动已改用新二进制。");
+            }
+            Ok(NodeAutostartAction::Refreshed)
         }
     }
-    let status = command
-        .status()
-        .map_err(|error| CliError::new(format!("运行节点自启动刷新失败：{error}")))?;
-    if !status.success() {
-        return Err(CliError::new(
-            "节点自启动没换上新版；新二进制已装好，可稍后跑 gld node autostart enable。",
-        ));
-    }
-    if !out.json {
-        out.note("节点自启动已改用新二进制。");
-    }
-    Ok(())
 }
 
 fn preserved_env(definition: Option<&Path>, manager: &str) -> Vec<(String, String)> {
@@ -627,5 +673,58 @@ mod tests {
                 "restart".into()
             ]]
         );
+    }
+
+    #[test]
+    fn node_autostart_action_skips_only_a_running_node() {
+        assert_eq!(
+            node_autostart_action(false, false),
+            NodeAutostartAction::NotInstalled
+        );
+        assert_eq!(
+            node_autostart_action(false, true),
+            NodeAutostartAction::NotInstalled
+        );
+        assert_eq!(
+            node_autostart_action(true, false),
+            NodeAutostartAction::Refreshed
+        );
+        assert_eq!(
+            node_autostart_action(true, true),
+            NodeAutostartAction::SkippedRunning
+        );
+        assert_eq!(
+            NodeAutostartAction::SkippedRunning.as_str(),
+            "skipped_running"
+        );
+    }
+
+    #[test]
+    fn preserved_env_reads_generated_service_definitions() {
+        let dir = tempfile::tempdir().unwrap();
+        let unit = dir.path().join("gld-node.service");
+        std::fs::write(
+            &unit,
+            "[Service]\nExecStart=\"/opt/gld\" \"node\" \"run\"\nEnvironment=\"PATH=/usr/bin:/bin\"\nEnvironment=\"HTTPS_PROXY=http://user:fake@proxy:8080\"\n",
+        )
+        .unwrap();
+        let plist = dir.path().join("gld-node.plist");
+        std::fs::write(
+            &plist,
+            "<plist><dict><key>EnvironmentVariables</key><dict>\n<key>ALL_PROXY</key><string>http://fake:1</string>\n</dict></dict></plist>\n",
+        )
+        .unwrap();
+        let systemd = preserved_env(Some(&unit), "systemd");
+        assert!(systemd
+            .iter()
+            .any(|(key, value)| key.as_str() == "HTTPS_PROXY"
+                && value.as_str() == "http://user:fake@proxy:8080"));
+        assert!(systemd
+            .iter()
+            .any(|(key, value)| key.as_str() == "PATH" && value.as_str() == "/usr/bin:/bin"));
+        let launchd = preserved_env(Some(&plist), "launchd");
+        assert!(launchd
+            .iter()
+            .any(|(key, value)| key.as_str() == "ALL_PROXY" && value.as_str() == "http://fake:1"));
     }
 }
