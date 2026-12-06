@@ -1405,7 +1405,7 @@ Agent 或模型。
 | `tasks`、`evidence_assessment.verification_refs` | 显式关联任务的状态及已有验证记录 ID，仅供后续核验引用 |
 | `evidence_assessment.status: not_assessed`、`gaps` | 明示当前缺少的证据核验能力，不能当作“已完成”或“可自动验收” |
 
-Goal 检查验收条目及显式关联的 Plan；Plan 检查步骤及 `Plan.task_ids`，不会拿执行账本里的
+Goal 检查验收条目及显式关联的 Plan；Plan 检查步骤及未撤销的 task 关联，不会拿执行账本里的
 “最近任务”代替关联。读取任务前验证 ID 格式，读取后核对任务 ID 与 workspace ID；缺失、
 损坏、身份不符、未完成、`completed_unverified`、仍有待执行步骤或没有验证引用，都明确
 列为阻塞。一次评估最多读取 100 个任务记录，超出部分同样返回阻塞，不静默跳过。
@@ -1417,10 +1417,18 @@ Goal 检查验收条目及显式关联的 Plan；Plan 检查步骤及 `Plan.task
 推进 revision，撤销后同键再声明会新建记录。`source` 由调用方身份推导，调用方不能自带
 `source`；waiver 经 MCP 只能申请，回包固定 `approved: false`，人工批准入口留给后续切片。
 
+completion 回包每个 Plan 仍给 `task_ids`，但只从未撤销的 task 关联推导；另给 `requirements`
+列表（`verified: false`）。关联目标后来被删或 criterion 不存在时，读时返回
+`LINK_TARGET_NOT_FOUND` / `LINK_CRITERION_NOT_FOUND`，Plan 已归档或取消仍照常报告并带
+`target_status`；`plan_revision` 只记录供后续核验，不因 Plan 更新自动判过期。
+
 即使有 `latest_verification_id`，当前也只返回引用，不证明该记录对应最新代码。现有人工
 `request_review` / `accept` / Harness `finish` 行为保持；本能力是
-[RFC-0017 的 A1.1](rfc/0017-main-bot-and-channel-orchestration.md)，显式检查与豁免关联、
-当前快照证据核验和正式完成门槛分别由后续 A1.2–A1.4 交付。
+[RFC-0017 的 A1.1](rfc/0017-main-bot-and-channel-orchestration.md)，当前快照证据核验和正式
+完成门槛分别由后续 A1.3–A1.4 交付。
+
+已知限制：旧版 gld（v1 代码）读 v2 文件会忽略 `links`，再写一次就可能丢掉关联；降级到
+旧版本二进制前先确认没有需要保留的关联，必要时先升级回当前版本。
 
 ---
 

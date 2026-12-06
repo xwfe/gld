@@ -6,7 +6,10 @@ use serde_json::{json, Value};
 
 use crate::harness::{model::TaskStatus, Harness};
 
-use super::{Goal, Plan, PlanStepStatus, PlanningState};
+use super::{
+    Goal, Plan, PlanStepStatus, PlanningLink, PlanningLinkKind, PlanningLinkStatus,
+    PlanningLinkTarget, PlanningState,
+};
 
 pub(crate) enum CompletionTarget<'a> {
     Goal(&'a Goal),
@@ -19,10 +22,12 @@ pub(crate) fn completion_report(
     harness: &Harness,
 ) -> Value {
     let mut assessment = Assessment {
+        state,
         harness,
         blockers: Vec::new(),
         plans: Vec::new(),
         tasks: Vec::new(),
+        requirements: Vec::new(),
         verification_refs: Vec::new(),
     };
     let target = match target {
@@ -40,6 +45,7 @@ pub(crate) fn completion_report(
                     }));
                 }
             }
+            assessment.goal_links(goal);
             if goal.plan_ids.is_empty() {
                 assessment.blockers.push(json!({
                     "code": "GOAL_PLAN_LINKS_MISSING", "kind": "goal", "id": goal.id
@@ -89,32 +95,50 @@ pub(crate) fn completion_report(
         "blockers": assessment.blockers,
         "plans": assessment.plans,
         "tasks": assessment.tasks,
+        "requirements": assessment.requirements,
         "evidence_assessment": {
             "status": "not_assessed",
-            "gaps": [
-                "required_checks_not_declared",
-                "waivers_not_declared",
-                "current_snapshot_not_checked",
-                "review_not_assessed",
-                "artifacts_not_assessed"
-            ],
+            "gaps": evidence_gaps(&assessment),
             "verification_refs": assessment.verification_refs
         }
     })
 }
 
 struct Assessment<'a> {
+    state: &'a PlanningState,
     harness: &'a Harness,
     blockers: Vec<Value>,
     plans: Vec<Value>,
     tasks: Vec<Value>,
+    requirements: Vec<Value>,
     verification_refs: Vec<Value>,
 }
 
 impl Assessment<'_> {
     fn plan(&mut self, plan: &Plan) {
+        let state = self.state;
+        let task_links = state
+            .links
+            .iter()
+            .filter(|link| {
+                link.kind == PlanningLinkKind::Task
+                    && link.status == PlanningLinkStatus::Declared
+                    && link.target.plan_id.as_deref() == Some(plan.id.as_str())
+            })
+            .collect::<Vec<_>>();
+        let task_ids = task_links
+            .iter()
+            .filter_map(|link| link.task_id.clone())
+            .collect::<Vec<_>>();
+        for link in state.links.iter().filter(|link| {
+            link.status == PlanningLinkStatus::Declared
+                && link.kind != PlanningLinkKind::Task
+                && link.target.plan_id.as_deref() == Some(plan.id.as_str())
+        }) {
+            self.requirement(link);
+        }
         self.plans.push(json!({
-            "plan_id": plan.id, "status": plan.status, "task_ids": plan.task_ids
+            "plan_id": plan.id, "status": plan.status, "task_ids": task_ids
         }));
         if plan.steps.is_empty() {
             self.blockers.push(json!({
@@ -134,13 +158,13 @@ impl Assessment<'_> {
                 }));
             }
         }
-        if plan.task_ids.is_empty() {
+        if task_ids.is_empty() {
             self.blockers.push(json!({
                 "code": "PLAN_TASK_LINKS_MISSING", "kind": "plan", "id": plan.id
             }));
         }
         let mut seen = HashSet::new();
-        for task_id in &plan.task_ids {
+        for task_id in &task_ids {
             if !seen.insert(task_id) {
                 self.task_blocker("DUPLICATE_TASK_REFERENCE", &plan.id, task_id);
                 continue;
@@ -155,6 +179,110 @@ impl Assessment<'_> {
             }
             self.task(&plan.id, task_id);
         }
+    }
+
+    fn goal_links(&mut self, goal: &Goal) {
+        let state = self.state;
+        for link in state.links.iter().filter(|link| {
+            link.status == PlanningLinkStatus::Declared
+                && link.kind != PlanningLinkKind::Task
+                && link.target.goal_id.as_deref() == Some(goal.id.as_str())
+        }) {
+            self.requirement(link);
+        }
+    }
+
+    fn requirement(&mut self, link: &PlanningLink) {
+        self.check_link_target(link);
+        let mut value = json!({
+            "link_id": link.id,
+            "kind": link.kind,
+            "target": link.target,
+            "status": "declared",
+            "verified": false,
+            "plan_revision": link.plan_revision,
+        });
+        if let Some(required) = link.required {
+            value["required"] = json!(required);
+        }
+        if let Some(status) = self.target_status(&link.target) {
+            value["target_status"] = json!(status);
+        }
+        match link.kind {
+            PlanningLinkKind::Check => {
+                value["title"] = json!(link.title);
+                value["command"] = json!(link.command);
+            }
+            PlanningLinkKind::Review => value["title"] = json!(link.title),
+            PlanningLinkKind::Artifact => {
+                value["title"] = json!(link.title);
+                value["path"] = json!(link.path);
+            }
+            PlanningLinkKind::Waiver => {
+                value["requirement_id"] = json!(link.requirement_id);
+                value["reason"] = json!(link.reason);
+                value["approved"] = json!(false);
+            }
+            PlanningLinkKind::Task => {}
+        }
+        self.requirements.push(value);
+    }
+
+    fn check_link_target(&mut self, link: &PlanningLink) {
+        let state = self.state;
+        match (&link.target.plan_id, &link.target.goal_id) {
+            (Some(plan_id), None) => {
+                if !state.plans.iter().any(|plan| &plan.id == plan_id) {
+                    self.link_blocker("LINK_TARGET_NOT_FOUND", link);
+                }
+            }
+            (None, Some(goal_id)) => match state.goals.iter().find(|goal| &goal.id == goal_id) {
+                Some(goal) => {
+                    if let Some(criterion_id) = &link.target.criterion_id {
+                        if !goal
+                            .success_criteria
+                            .iter()
+                            .any(|criterion| &criterion.id == criterion_id)
+                        {
+                            self.link_blocker("LINK_CRITERION_NOT_FOUND", link);
+                        }
+                    }
+                }
+                None => self.link_blocker("LINK_TARGET_NOT_FOUND", link),
+            },
+            _ => self.link_blocker("LINK_TARGET_INVALID", link),
+        }
+    }
+
+    fn link_blocker(&mut self, code: &str, link: &PlanningLink) {
+        self.blockers.push(json!({
+            "code": code, "kind": "link", "id": link.id
+        }));
+    }
+
+    fn target_status(&self, target: &PlanningLinkTarget) -> Option<String> {
+        fn status_string<T: serde::Serialize>(status: &T) -> Option<String> {
+            serde_json::to_value(status)
+                .ok()
+                .and_then(|value| value.as_str().map(str::to_string))
+        }
+        if let Some(plan_id) = &target.plan_id {
+            return self
+                .state
+                .plans
+                .iter()
+                .find(|plan| &plan.id == plan_id)
+                .and_then(|plan| status_string(&plan.status));
+        }
+        if let Some(goal_id) = &target.goal_id {
+            return self
+                .state
+                .goals
+                .iter()
+                .find(|goal| &goal.id == goal_id)
+                .and_then(|goal| status_string(&goal.status));
+        }
+        None
     }
 
     fn task_blocker(&mut self, code: &str, plan_id: &str, task_id: &str) {
@@ -222,7 +350,33 @@ impl Assessment<'_> {
     }
 }
 
-fn valid_record_id(id: &str) -> bool {
+fn evidence_gaps(assessment: &Assessment<'_>) -> Vec<&'static str> {
+    let checks = assessment
+        .requirements
+        .iter()
+        .any(|requirement| requirement["kind"] == "check");
+    let waivers = assessment
+        .requirements
+        .iter()
+        .any(|requirement| requirement["kind"] == "waiver");
+    vec![
+        if checks {
+            "required_checks_not_verified"
+        } else {
+            "required_checks_not_declared"
+        },
+        if waivers {
+            "waivers_not_approved"
+        } else {
+            "waivers_not_declared"
+        },
+        "current_snapshot_not_checked",
+        "review_not_assessed",
+        "artifacts_not_assessed",
+    ]
+}
+
+pub(crate) fn valid_record_id(id: &str) -> bool {
     id.len() == 32
         && id
             .bytes()

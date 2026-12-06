@@ -1,7 +1,10 @@
 use std::fs;
 
 use crate::harness::{HarnessStore, TaskSession};
-use crate::planning::{PlanningService, PLANNING_RELATIVE_PATH};
+use crate::planning::{
+    PlanningLink, PlanningLinkKind, PlanningLinkStatus, PlanningLinkTarget, PlanningService,
+    PLANNING_RELATIVE_PATH,
+};
 
 use super::*;
 
@@ -68,8 +71,34 @@ impl Fixture {
         task.status = TaskStatus::Completed;
         task.latest_verification_id = Some("a".repeat(32));
         self.save_task(&task);
-        self.state.plans[0].task_ids.push(task.id.clone());
+        let plan_id = self.state.plans[0].id.clone();
+        self.state.links.push(task_link(&plan_id, &task.id));
         task
+    }
+}
+
+fn task_link(plan_id: &str, task_id: &str) -> PlanningLink {
+    PlanningLink {
+        id: uuid::Uuid::new_v4().simple().to_string(),
+        kind: PlanningLinkKind::Task,
+        target: PlanningLinkTarget {
+            plan_id: Some(plan_id.to_string()),
+            goal_id: None,
+            criterion_id: None,
+        },
+        required: Some(true),
+        task_id: Some(task_id.to_string()),
+        title: None,
+        command: None,
+        path: None,
+        requirement_id: None,
+        reason: None,
+        source: json!({"kind": "test"}),
+        plan_revision: None,
+        status: PlanningLinkStatus::Declared,
+        created_at: "1".into(),
+        revoked_at: None,
+        revoked_source: None,
     }
 }
 
@@ -216,9 +245,10 @@ fn completion_rejects_path_references_and_mismatched_task_records() {
         .join("tasks")
         .join(format!("{}.json", task.id));
     fs::write(&task_path, serde_json::to_vec(&task).unwrap()).unwrap();
-    f.state.plans[0]
-        .task_ids
-        .extend(["../outside".into(), "b".repeat(32), task.id.clone()]);
+    let plan_id = f.state.plans[0].id.clone();
+    for task_id in ["../outside".to_string(), "b".repeat(32), task.id.clone()] {
+        f.state.links.push(task_link(&plan_id, &task_id));
+    }
     let report = f.report();
     for code in [
         "TASK_RECORD_MISMATCH",
@@ -243,7 +273,12 @@ fn completion_rejects_path_references_and_mismatched_task_records() {
 #[test]
 fn completion_bounds_task_record_reads() {
     let mut f = Fixture::new();
-    f.state.plans[0].task_ids = (0..101).map(|id| format!("{id:032x}")).collect();
+    let plan_id = f.state.plans[0].id.clone();
+    for id in 0..101 {
+        f.state
+            .links
+            .push(task_link(&plan_id, &format!("{id:032x}")));
+    }
     let report = f.report();
     assert_eq!(report["tasks"].as_array().unwrap().len(), 100);
     assert!(codes(&report).contains(&"TASK_REFERENCE_LIMIT_REACHED"));
