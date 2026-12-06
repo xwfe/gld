@@ -3,8 +3,6 @@
 use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-use std::process::Stdio;
 
 use gld_daemon::lifecycle::{self, DaemonPaths, DaemonProbe};
 use serde_json::Value;
@@ -60,8 +58,12 @@ pub async fn run(args: &UpdateArgs, out: Output) -> CliResult {
     let exe = exe.canonicalize().unwrap_or(exe);
     let (install_dir, new_exe) = install_paths(&exe)?;
     let paths = DaemonPaths::resolve()?;
-    let running = matches!(lifecycle::probe(&paths).await, DaemonProbe::Running(_));
-    let before = running.then(|| fingerprint_with_binary(&exe)).flatten();
+    let probe = lifecycle::probe(&paths).await;
+    let daemon_pid = match &probe {
+        DaemonProbe::Running(info) => Some(info.pid),
+        _ => None,
+    };
+    let before = daemon_pid.map(|_| fingerprint_with_binary(&exe)).flatten();
     warn_if_cargo_bin(&install_dir, out);
 
     run_install_script(&target, &install_dir, out)?;
@@ -75,9 +77,9 @@ pub async fn run(args: &UpdateArgs, out: Output) -> CliResult {
     }
 
     refresh_node_autostart(&new_exe, out)?;
-    if running {
+    if let Some(pid) = daemon_pid {
         refuse_while_commands_run(&paths, out, Pending::Update).await?;
-        restart_daemon(&new_exe)?;
+        restart_daemon(&new_exe, pid)?;
         let after = fingerprint_with_binary(&new_exe);
         report_fingerprint(before.as_deref(), after.as_deref(), out);
     }
@@ -275,17 +277,17 @@ fn restart_daemon(new_exe: &Path) -> CliResult {
     Ok(())
 }
 
-fn daemon_manager() -> DaemonManager {
+fn daemon_manager(daemon_pid: u32) -> DaemonManager {
     #[cfg(target_os = "macos")]
     {
         let uid = unsafe { libc::getuid() };
         let target = format!("gui/{uid}/dev.gld.daemon");
         if Command::new("launchctl")
             .args(["print", &target])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|status| status.success())
+            .output()
+            .is_ok_and(|output| {
+                output.status.success() && launchd_output_names_pid(&output.stdout, daemon_pid)
+            })
         {
             return DaemonManager::Launchd(target);
         }
@@ -293,16 +295,34 @@ fn daemon_manager() -> DaemonManager {
     #[cfg(target_os = "linux")]
     {
         if Command::new("systemctl")
-            .args(["--user", "is-active", "--quiet", "gld.service"])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|status| status.success())
+            .args([
+                "--user",
+                "show",
+                "gld.service",
+                "--property=MainPID",
+                "--value",
+            ])
+            .output()
+            .is_ok_and(|output| {
+                output.status.success() && systemd_main_pid(&output.stdout) == Some(daemon_pid)
+            })
         {
             return DaemonManager::Systemd;
         }
     }
     DaemonManager::Direct
+}
+
+#[cfg(target_os = "macos")]
+fn launchd_output_names_pid(output: &[u8], pid: u32) -> bool {
+    String::from_utf8_lossy(output)
+        .lines()
+        .any(|line| line.trim() == format!("pid = {pid}"))
+}
+
+#[cfg(target_os = "linux")]
+fn systemd_main_pid(output: &[u8]) -> Option<u32> {
+    String::from_utf8_lossy(output).trim().parse().ok()
 }
 
 fn restart_plan(manager: &DaemonManager, new_exe: &Path) -> Vec<Vec<String>> {
