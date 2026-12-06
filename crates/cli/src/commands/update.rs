@@ -220,47 +220,15 @@ fn warn_if_cargo_bin(install_dir: &Path, out: Output) {
 }
 
 fn run_install_script(target: &Target, install_dir: &Path, out: Output) -> CliResult {
-    let mut command = if cfg!(windows) {
-        let url = target.script.replace('\'', "''");
-        let mut command = Command::new("powershell");
-        command
-            .args([
-                "-NoProfile",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-Command",
-                &format!("irm '{url}' | iex"),
-            ])
-            .env("GLD_VERSION", &target.version)
-            .env("GLD_INSTALL_DIR", install_dir)
-            .env("GLD_BASE_URL", &target.base);
-        command
+    let output = if cfg!(windows) {
+        run_windows_install(target, install_dir)?
     } else {
-        let mut command = Command::new("sh");
-        command
-            .arg("-c")
-            .arg("curl -fsSL \"$1\" | sh")
-            .arg("sh")
-            .arg(&target.script)
-            .env("GLD_VERSION", &target.version)
-            .env("GLD_INSTALL_DIR", install_dir)
-            .env("GLD_BASE_URL", &target.base);
-        command
+        run_unix_install(target, install_dir)?
     };
-    let output = command.output().map_err(|error| {
-        CliError::new(format!(
-            "运行安装脚本失败：{error}；没换，原来的 gld 还在。"
-        ))
-    })?;
     if !output.status.success() {
-        let details = if output.stderr.is_empty() {
-            &output.stdout
-        } else {
-            &output.stderr
-        };
         return Err(CliError::new(format!(
             "安装脚本失败，没换，原来的 gld 还在。\n{}",
-            String::from_utf8_lossy(details).trim()
+            command_error_details(&output)
         )));
     }
     if !out.json {
@@ -271,8 +239,82 @@ fn run_install_script(target: &Target, install_dir: &Path, out: Output) -> CliRe
     Ok(())
 }
 
-fn restart_daemon(new_exe: &Path) -> CliResult {
-    let manager = daemon_manager();
+fn run_windows_install(target: &Target, install_dir: &Path) -> CliResult<std::process::Output> {
+    let url = target.script.replace('\'', "''");
+    Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            &format!("irm '{url}' | iex"),
+        ])
+        .env("GLD_VERSION", &target.version)
+        .env("GLD_INSTALL_DIR", install_dir)
+        .env("GLD_BASE_URL", &target.base)
+        .output()
+        .map_err(|error| {
+            CliError::new(format!(
+                "运行安装脚本失败：{error}；没换，原来的 gld 还在。"
+            ))
+        })
+}
+
+fn run_unix_install(target: &Target, install_dir: &Path) -> CliResult<std::process::Output> {
+    let script = download_install_script(target)?;
+    let result = Command::new("sh")
+        .arg(&script)
+        .env("GLD_VERSION", &target.version)
+        .env("GLD_INSTALL_DIR", install_dir)
+        .env("GLD_BASE_URL", &target.base)
+        .output();
+    let _ = std::fs::remove_file(&script);
+    result.map_err(|error| {
+        CliError::new(format!(
+            "运行安装脚本失败：{error}；没换，原来的 gld 还在。"
+        ))
+    })
+}
+
+fn download_install_script(target: &Target) -> CliResult<PathBuf> {
+    let script = std::env::temp_dir().join(format!(
+        "gld-install-{}-{}.sh",
+        std::process::id(),
+        target.version
+    ));
+    let output = Command::new("curl")
+        .args(["-fsSL", &target.script, "-o"])
+        .arg(&script)
+        .output()
+        .map_err(|error| {
+            CliError::new(format!(
+                "下载安装脚本失败：{error}；没换，原来的 gld 还在。"
+            ))
+        })?;
+    let empty = std::fs::metadata(&script)
+        .map(|metadata| metadata.len() == 0)
+        .unwrap_or(true);
+    if !output.status.success() || empty {
+        let _ = std::fs::remove_file(&script);
+        let detail = command_error_details(&output);
+        return Err(CliError::new(format!(
+            "下载安装脚本失败，没换，原来的 gld 还在。{detail}"
+        )));
+    }
+    Ok(script)
+}
+
+fn command_error_details(output: &std::process::Output) -> String {
+    let details = if output.stderr.is_empty() {
+        &output.stdout
+    } else {
+        &output.stderr
+    };
+    String::from_utf8_lossy(details).trim().to_string()
+}
+
+fn restart_daemon(new_exe: &Path, daemon_pid: u32) -> CliResult {
+    let manager = daemon_manager(daemon_pid);
     for argv in restart_plan(&manager, new_exe) {
         let mut parts = argv.iter();
         let program = parts.next().expect("restart argv");
