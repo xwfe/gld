@@ -290,6 +290,10 @@ fn update_fixture(release: Release) -> UpdateFixture {
 
 fn run_update(fixture: &UpdateFixture, args: &[&str]) -> Output {
     let base = format!("file://{}", fixture.release.dir.path().display());
+    run_update_with_base(fixture, args, base)
+}
+
+fn run_update_with_base(fixture: &UpdateFixture, args: &[&str], base: String) -> Output {
     Command::new(&fixture.gld)
         .args(args)
         .env("GLD_HOME", fixture.home.path())
@@ -357,5 +361,26 @@ fn gld_update_bad_checksum_leaves_the_binary_byte_identical() {
     let output = run_update(&fixture, &["update", "--version", "v9.9.9", "--no-restart"]);
     assert!(!output.status.success());
     assert!(stderr(&output).contains("没换"), "{}", stderr(&output));
+    assert_eq!(std::fs::read(&fixture.gld).unwrap(), before);
+}
+
+#[test]
+fn gld_update_missing_script_leaves_the_binary_byte_identical() {
+    let fixture = update_fixture(Release::new());
+    let before = std::fs::read(&fixture.gld).unwrap();
+    let missing = fixture.release.dir.path().join("missing");
+    let output = run_update_with_base(
+        &fixture,
+        &["update", "--version", "v9.9.9", "--no-restart"],
+        format!("file://{}", missing.display()),
+    );
+    assert!(!output.status.success());
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(text.contains("下载安装脚本失败"), "{text}");
+    assert!(!text.contains("已更新"), "{text}");
     assert_eq!(std::fs::read(&fixture.gld).unwrap(), before);
 }
