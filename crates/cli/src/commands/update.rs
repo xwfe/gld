@@ -14,6 +14,18 @@ use crate::output::Output;
 
 const LATEST_RELEASE: &str = "https://github.com/xwfe/gld/releases/latest";
 const RELEASE_DOWNLOAD: &str = "https://github.com/xwfe/gld/releases/download";
+const REFRESH_ENV: [&str; 10] = [
+    "PATH",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "HTTPS_PROXY",
+    "https_proxy",
+    "ALL_PROXY",
+    "all_proxy",
+    "NO_PROXY",
+    "no_proxy",
+];
 
 struct Target {
     version: String,
@@ -346,15 +358,31 @@ fn refresh_node_autostart(new_exe: &Path, out: Output) -> CliResult {
     let Ok(config) = gld_core::nodes::local_config::find(None) else {
         return Ok(());
     };
-    let Ok(status) = gld_core::nodes::autostart::status(&config) else {
+    let Ok(autostart) = gld_core::nodes::autostart::status(&config) else {
         return Ok(());
     };
-    if !status.installed {
+    if !autostart.installed {
         return Ok(());
     }
-    let status = Command::new(new_exe)
+    let preserved = preserved_env(autostart.definition.as_deref(), autostart.manager);
+    let mut command = Command::new(new_exe);
+    command
         .args(["node", "autostart", "enable", "--config"])
-        .arg(&config)
+        .arg(&config);
+    if cfg!(unix) {
+        for name in REFRESH_ENV {
+            if let Some(value) = preserved
+                .iter()
+                .find(|(key, _)| key.as_str() == name)
+                .map(|(_, value)| value.clone())
+            {
+                command.env(name, value);
+            } else if name.to_ascii_uppercase().contains("PROXY") {
+                command.env_remove(name);
+            }
+        }
+    }
+    let status = command
         .status()
         .map_err(|error| CliError::new(format!("运行节点自启动刷新失败：{error}")))?;
     if !status.success() {
@@ -366,6 +394,71 @@ fn refresh_node_autostart(new_exe: &Path, out: Output) -> CliResult {
         out.note("节点自启动已改用新二进制。");
     }
     Ok(())
+}
+
+fn preserved_env(definition: Option<&Path>, manager: &str) -> Vec<(String, String)> {
+    let Some(path) = definition else {
+        return Vec::new();
+    };
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    REFRESH_ENV
+        .iter()
+        .filter_map(|name| {
+            let value = match manager {
+                "systemd" => systemd_env_value(&text, name),
+                "launchd" => launchd_env_value(&text, name),
+                _ => None,
+            }?;
+            Some((name.to_string(), value))
+        })
+        .collect()
+}
+
+fn systemd_env_value(text: &str, name: &str) -> Option<String> {
+    for line in text.lines() {
+        let Some(rest) = line.strip_prefix("Environment=") else {
+            continue;
+        };
+        let rest = rest.trim();
+        let rest = rest
+            .strip_prefix('"')
+            .and_then(|value| value.strip_suffix('"'))
+            .unwrap_or(rest);
+        if let Some((key, value)) = rest.split_once('=') {
+            if key == name {
+                return Some(
+                    value
+                        .replace("$$", "$")
+                        .replace("%%", "%")
+                        .replace("\\\"", "\"")
+                        .replace("\\\\", "\\"),
+                );
+            }
+        }
+    }
+    None
+}
+
+fn launchd_env_value(text: &str, name: &str) -> Option<String> {
+    let needle = format!("<key>{name}</key><string>");
+    for line in text.lines() {
+        let Some(rest) = line.split(&needle).nth(1) else {
+            continue;
+        };
+        if let Some(value) = rest.split("</string>").next() {
+            return Some(
+                value
+                    .replace("&lt;", "<")
+                    .replace("&gt;", ">")
+                    .replace("&quot;", "\"")
+                    .replace("&apos;", "'")
+                    .replace("&amp;", "&"),
+            );
+        }
+    }
+    None
 }
 
 fn fingerprint_with_binary(exe: &Path) -> Option<String> {
