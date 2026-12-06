@@ -122,6 +122,9 @@ run() {
   echo '```'
 } > "$TMP_OUT"
 
+# clap 的帮助会在空行里留行尾空格；文档里去掉，git diff --check 才过，重跑生成也稳定。
+sed -i.bak 's/[[:space:]]\+$//' "$TMP_OUT" && rm -f "$TMP_OUT.bak"
+
 # 退出 0 不等于内容完整：每条命令的帮助都得有 Usage，两张表都得有表头和内容。
 expected=${#COMMANDS[@]}
 usages=$(grep -c '^Usage: gld' "$TMP_OUT" || true)
