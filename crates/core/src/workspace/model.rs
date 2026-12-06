@@ -53,10 +53,6 @@ impl AuthConfig {
         self.auth_type == "oauth"
     }
 
-    pub fn bearer_enabled(&self) -> bool {
-        self.auth_type == "bearer"
-    }
-
     pub fn auth_enabled(&self) -> bool {
         self.auth_type != "noauth"
     }

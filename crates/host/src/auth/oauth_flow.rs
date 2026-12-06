@@ -64,6 +64,7 @@ pub struct AccessIdentity {
 fn registration_error(error: &str, description: &str) -> Response {
     (
         StatusCode::BAD_REQUEST,
+        NO_STORE_HEADERS,
         axum::Json(json!({
             "error": error,
             "error_description": description
@@ -75,7 +76,7 @@ fn registration_error(error: &str, description: &str) -> Response {
 fn registration_unavailable(error: RegistrationError) -> Response {
     (
         StatusCode::SERVICE_UNAVAILABLE,
-        [(axum::http::header::CACHE_CONTROL, "no-store")],
+        NO_STORE_HEADERS,
         axum::Json(json!({
             "error": "temporarily_unavailable",
             "error_description": error.to_string()
@@ -260,10 +261,6 @@ impl OAuthRuntime {
         self.clients.insert(client_id, client)
     }
 
-    pub fn verify_access_token(&self, token: &str, server_url: &str) -> bool {
-        self.identify_access_token(token, server_url).is_some()
-    }
-
     pub fn identify_access_token(&self, token: &str, _server_url: &str) -> Option<AccessIdentity> {
         if !self.actions_enabled() {
             return None;
@@ -371,7 +368,7 @@ pub fn register_client(oauth: &OAuthRuntime, request: ClientRegistrationRequest)
     if let Some(secret) = client_secret {
         body["client_secret"] = Value::String(secret);
     }
-    (StatusCode::CREATED, axum::Json(body)).into_response()
+    (StatusCode::CREATED, NO_STORE_HEADERS, axum::Json(body)).into_response()
 }
 
 /// Verify an Actions access token and return only its signed, registered client ID.
@@ -393,10 +390,9 @@ pub fn verify_oauth_bearer_header(
     let refused = || -> Box<Response> {
         Box::new((StatusCode::UNAUTHORIZED, "Invalid bearer token").into_response())
     };
+    // 上面已经确认恰好一个 Authorization 头；万一计数检查被改坏，这里也只回 401，不 panic。
     let Some(header_value) = headers.get(AUTHORIZATION) else {
-        return Err(Box::new(
-            (StatusCode::UNAUTHORIZED, "Missing Authorization header").into_response(),
-        ));
+        return Err(refused());
     };
     let Ok(header_str) = header_value.to_str() else {
         return Err(Box::new(
@@ -824,6 +820,33 @@ fn create_token(
     sign_token(server_url, token_secret, ttl, client_id, token_use)
 }
 
+/// 测试专用：绕开授权流程，按给定 ttl 签一个 MCP access token。
+/// ttl 传负数就得到"签名、受众都对但已过期"的 token，用来覆盖期限拒绝路径。
+#[cfg(test)]
+pub(crate) fn create_mcp_access_token(
+    oauth: &OAuthRuntime,
+    client_id: &str,
+    binding: &OAuthBinding,
+    ttl: i64,
+) -> String {
+    let now = unix_now() as i64;
+    sign_claims(
+        &McpTokenClaims {
+            version: MCP_CLAIMS_VERSION,
+            iss: oauth.audience.clone(),
+            aud: oauth.audience.clone(),
+            iat: now,
+            exp: now + ttl,
+            client_id: client_id.to_string(),
+            grant_id: binding.grant_id.clone(),
+            credential_revision: binding.credential_revision,
+            token_use: mcp_token_use("access"),
+        },
+        &oauth.token_secret,
+    )
+    .expect("test token signing")
+}
+
 fn token_use(kind: &str) -> String {
     format!("actions_{kind}_v2")
 }
@@ -915,7 +938,8 @@ fn basic_auth_credentials(headers: &HeaderMap) -> Option<(String, String)> {
     Some((id.to_string(), secret.to_string()))
 }
 
-/// 授权页、授权码跳转和 token 响应都带口令或凭据的上下文：不缓存，不外带 Referer。
+/// 授权页、授权码跳转、注册和 token 响应（含错误）都带口令、凭据或 client_secret 的上下文：
+/// 不缓存，不外带 Referer。
 const NO_STORE_HEADERS: [(axum::http::HeaderName, &str); 2] = [
     (axum::http::header::CACHE_CONTROL, "no-store"),
     (axum::http::header::REFERRER_POLICY, "no-referrer"),
@@ -954,6 +978,7 @@ fn pending_codes_full() -> Response {
 fn token_error(error: &str, description: &str) -> Response {
     (
         StatusCode::BAD_REQUEST,
+        NO_STORE_HEADERS,
         axum::Json(json!({
             "error": error,
             "error_description": description

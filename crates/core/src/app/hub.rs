@@ -522,7 +522,7 @@ impl App {
         Ok(joined)
     }
 
-    /// 服务的逐项检查：本地 /mcp、公网 /mcp，OAuth 时再看两份元数据。
+    /// 服务的逐项检查：本地 /mcp、公网 /mcp，有公网入口再看两份 OAuth 元数据。
     pub async fn hub_health(
         &self,
         listeners: &ListenerManager,
@@ -533,12 +533,7 @@ impl App {
             .strip_suffix("/mcp")
             .unwrap_or(&status.public_endpoint)
             .to_string();
-        Ok(crate::health::run_service_health_checks(
-            &status.local_endpoint,
-            &public_base,
-            status.config.auth_type == "oauth",
-        )
-        .await)
+        Ok(crate::health::run_service_health_checks(&status.local_endpoint, &public_base).await)
     }
 
     /// 重新生成一项凭据；hub 在跑就重启，否则监听器里还是旧值。
@@ -577,9 +572,7 @@ impl App {
         let openai = config.tunnel_type == "openai";
         let secrets = self.with_data(|store| {
             Ok(HubSecrets {
-                bearer_token: store.get_or_create_app_secret(HUB_SCOPE, "bearer_token")?,
                 oauth_client_id: store.get_or_create_app_secret(HUB_SCOPE, "oauth_client_id")?,
-                oauth_password: store.get_or_create_app_secret(HUB_SCOPE, "oauth_password")?,
                 oauth_token_secret: store
                     .get_or_create_app_secret(HUB_SCOPE, "oauth_token_secret")?,
                 openai_tunnel_key: if openai {

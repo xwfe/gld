@@ -97,9 +97,7 @@ pub const HUB_SECRET_KEYS: &[&str] = &[
 
 /// 启动监听器要的凭据，由调用方（`App`）从它的数据存储里取出来传进来。
 pub struct HubSecrets {
-    pub bearer_token: String,
     pub oauth_client_id: String,
-    pub oauth_password: String,
     pub oauth_token_secret: String,
     /// 只有公网入口是 OpenAI 隧道时才有：tunnel-client 给每个转发进来的请求带上
     /// [`OPENAI_TUNNEL_HEADER`]，监听器认出它就放行，ChatGPT 那边不用再授权。

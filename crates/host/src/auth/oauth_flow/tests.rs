@@ -40,6 +40,18 @@ fn body_json(response: Response) -> Value {
     serde_json::from_slice(&bytes).expect("json body")
 }
 
+/// 注册和 token 响应（含错误）都带口令、凭据或 client_secret 的上下文：不缓存，不外带 Referer。
+fn assert_no_store_headers(response: &Response) {
+    assert_eq!(
+        response.headers()[axum::http::header::CACHE_CONTROL],
+        "no-store"
+    );
+    assert_eq!(
+        response.headers()[axum::http::header::REFERRER_POLICY],
+        "no-referrer"
+    );
+}
+
 /// 走完一次授权码流程，返回 (access_token, refresh_token)。
 fn authorize_and_exchange(oauth: &OAuthRuntime, client_id: &str, base: &str) -> (String, String) {
     let code = authorize_code(oauth, client_id, base, PASSWORD);
@@ -308,6 +320,7 @@ fn rotation_and_revocation_reject_old_access_refresh_and_codes_without_restart()
         exchange_code(oauth, "chatgpt-client-test", base, stale_code),
     ] {
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_no_store_headers(&response);
         assert_eq!(body_json(response)["error"], "invalid_grant");
     }
     assert_eq!(
@@ -329,6 +342,8 @@ fn rotation_and_revocation_reject_old_access_refresh_and_codes_without_restart()
         "chatgpt-client-test",
         body["refresh_token"].as_str().unwrap().to_string(),
     );
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+    assert_no_store_headers(&refused);
     assert_eq!(body_json(refused)["error"], "invalid_grant");
 }
 
@@ -473,29 +488,37 @@ fn legacy_optional_grant_and_missing_claims_are_rejected() {
     legacy.as_object_mut().unwrap().remove("version");
     legacy["scope"] = json!("mcp");
     legacy["token_use"] = json!("access");
-    assert!(!oauth.verify_access_token(&sign_claim_value(&legacy), "https://service.example.com"));
+    assert!(oauth
+        .identify_access_token(&sign_claim_value(&legacy), "https://service.example.com")
+        .is_none());
     legacy["grant"] = json!("old-grant");
     legacy["token_use"] = json!("grant_access");
-    assert!(!oauth.verify_access_token(&sign_claim_value(&legacy), "https://service.example.com"));
+    assert!(oauth
+        .identify_access_token(&sign_claim_value(&legacy), "https://service.example.com")
+        .is_none());
     for missing in ["version", "scope", "client_id", "token_use"] {
         let mut value = current_claim_value();
         value.as_object_mut().unwrap().remove(missing);
-        assert!(
-            !oauth.verify_access_token(&sign_claim_value(&value), "https://service.example.com")
-        );
+        assert!(oauth
+            .identify_access_token(&sign_claim_value(&value), "https://service.example.com")
+            .is_none());
     }
     let mut unknown = current_claim_value();
     unknown["grant"] = json!("ignored-authority-is-forbidden");
-    assert!(!oauth.verify_access_token(&sign_claim_value(&unknown), "https://service.example.com"));
+    assert!(oauth
+        .identify_access_token(&sign_claim_value(&unknown), "https://service.example.com")
+        .is_none());
 }
 
 #[test]
 fn signed_claims_must_match_version_scope_use_client_and_expiry() {
     let oauth = runtime("chatgpt-client-test");
-    assert!(oauth.verify_access_token(
-        &sign_claim_value(&current_claim_value()),
-        "https://service.example.com"
-    ));
+    assert!(oauth
+        .identify_access_token(
+            &sign_claim_value(&current_claim_value()),
+            "https://service.example.com"
+        )
+        .is_some());
     for (field, invalid) in [
         ("version", json!(1)),
         ("scope", json!("mcp")),
@@ -508,7 +531,9 @@ fn signed_claims_must_match_version_scope_use_client_and_expiry() {
         let mut value = current_claim_value();
         value[field] = invalid;
         assert!(
-            !oauth.verify_access_token(&sign_claim_value(&value), "https://service.example.com"),
+            oauth
+                .identify_access_token(&sign_claim_value(&value), "https://service.example.com")
+                .is_none(),
             "{field}"
         );
     }
@@ -615,7 +640,7 @@ fn confidential_registration(oauth: &OAuthRuntime) -> Response {
 
 fn assert_registration_unavailable(response: Response, description: &str) {
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(response.headers()["cache-control"], "no-store");
+    assert_no_store_headers(&response);
     assert_eq!(
         body_json(response),
         json!({
@@ -624,6 +649,63 @@ fn assert_registration_unavailable(response: Response, description: &str) {
         }),
         "an unsuccessful registration must not expose a client id, secret, or I/O detail"
     );
+}
+
+/// 成功和失败的注册、token 错误响应都带 no-store/no-referrer：
+/// 成功体里有 client_secret，错误体带错误细节，都不能进缓存或外带 Referer。
+#[test]
+fn register_and_token_error_responses_never_cache_or_leak_referer() {
+    let oauth = runtime("chatgpt-client-test");
+
+    let success = register_client(
+        &oauth,
+        ClientRegistrationRequest {
+            redirect_uris: vec![REDIRECT_URI.into()],
+            token_endpoint_auth_method: "none".into(),
+            grant_types: vec!["authorization_code".into(), "refresh_token".into()],
+            response_types: vec!["code".into()],
+            client_name: "ChatGPT".into(),
+        },
+    );
+    assert_eq!(success.status(), StatusCode::CREATED);
+    assert_no_store_headers(&success);
+    let client_id = body_json(success)["client_id"]
+        .as_str()
+        .expect("client_id")
+        .to_string();
+
+    let invalid = register_client(
+        &oauth,
+        ClientRegistrationRequest {
+            redirect_uris: vec!["ftp://example.com/callback".into()],
+            token_endpoint_auth_method: "none".into(),
+            grant_types: Vec::new(),
+            response_types: Vec::new(),
+            client_name: String::new(),
+        },
+    );
+    assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+    assert_no_store_headers(&invalid);
+    assert_eq!(body_json(invalid)["error"], "invalid_redirect_uri");
+
+    let bad_refresh = refresh_with(&oauth, &client_id, "not-a-refresh-token".into());
+    assert_eq!(bad_refresh.status(), StatusCode::BAD_REQUEST);
+    assert_no_store_headers(&bad_refresh);
+    assert_eq!(body_json(bad_refresh)["error"], "invalid_grant");
+
+    let unsupported = token_exchange(
+        &oauth,
+        &HeaderMap::new(),
+        TokenForm {
+            grant_type: "client_credentials".into(),
+            client_id,
+            ..TokenForm::default()
+        },
+        "https://lb.example.com",
+    );
+    assert_eq!(unsupported.status(), StatusCode::BAD_REQUEST);
+    assert_no_store_headers(&unsupported);
+    assert_eq!(body_json(unsupported)["error"], "unsupported_grant_type");
 }
 
 #[test]
@@ -663,7 +745,7 @@ fn registration_storage_failure_does_not_acknowledge_or_publish_a_client() {
                 Arc::new(ClientRegistry::load(scope, scope)),
             );
             assert!(after.client_id_allowed(&existing_id));
-            assert!(after.verify_access_token(&access, base));
+            assert!(after.identify_access_token(&access, base).is_some());
             assert_eq!(
                 refresh_with(&after, &existing_id, refresh).status(),
                 StatusCode::OK
@@ -889,7 +971,7 @@ fn static_client_id_exchange_does_not_require_a_registry_record() {
     let oauth = runtime("chatgpt-client-test");
     let base = "https://service.example.com";
     let (access, refresh) = authorize_and_exchange(&oauth, "chatgpt-client-test", base);
-    assert!(oauth.verify_access_token(&access, base));
+    assert!(oauth.identify_access_token(&access, base).is_some());
     let renewed = refresh_with(&oauth, "chatgpt-client-test", refresh);
     assert_eq!(renewed.status(), StatusCode::OK);
 }
@@ -943,7 +1025,9 @@ fn refresh_token_cannot_authenticate_as_an_access_token() {
     )
     .expect("refresh token");
 
-    assert!(!oauth.verify_access_token(&refresh, "https://lb.example.com"));
+    assert!(oauth
+        .identify_access_token(&refresh, "https://lb.example.com")
+        .is_none());
 }
 
 #[test]
@@ -1008,7 +1092,9 @@ fn restart_keeps_registered_clients_usable() {
                 Arc::new(ClientRegistry::load(scope, scope)),
             );
             assert!(after.client_id_allowed(&client_id));
-            assert!(after.verify_access_token(&access, "https://lb.example.com"));
+            assert!(after
+                .identify_access_token(&access, "https://lb.example.com")
+                .is_some());
             let response = token_exchange(
                 &after,
                 &HeaderMap::new(),
@@ -1059,7 +1145,9 @@ fn tokens_survive_a_public_url_change() {
     let (access, refresh) =
         authorize_and_exchange(&oauth, "chatgpt-client-test", "https://old.example.com");
 
-    assert!(oauth.verify_access_token(&access, "https://brand-new.example.com/w/ws1"));
+    assert!(oauth
+        .identify_access_token(&access, "https://brand-new.example.com/w/ws1")
+        .is_some());
     let response = token_exchange(
         &oauth,
         &HeaderMap::new(),
@@ -1087,8 +1175,12 @@ fn legacy_public_url_audiences_are_rejected() {
     )
     .expect("legacy access token");
 
-    assert!(!oauth.verify_access_token(&legacy_access, "https://lb.example.com"));
-    assert!(!oauth.verify_access_token(&legacy_access, "https://other.example.com"));
+    assert!(oauth
+        .identify_access_token(&legacy_access, "https://lb.example.com")
+        .is_none());
+    assert!(oauth
+        .identify_access_token(&legacy_access, "https://other.example.com")
+        .is_none());
 }
 
 /// 另一个工作区的令牌不能拿来打这个工作区，哪怕开了共享密钥池
@@ -1105,7 +1197,9 @@ fn tokens_from_another_workspace_are_rejected() {
     )
     .expect("token");
 
-    assert!(!oauth.verify_access_token(&other_workspace, "https://lb.example.com"));
+    assert!(oauth
+        .identify_access_token(&other_workspace, "https://lb.example.com")
+        .is_none());
 }
 
 #[test]

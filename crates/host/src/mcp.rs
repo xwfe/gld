@@ -214,10 +214,7 @@ async fn oauth_register_post(
     State(state): State<ListenerState>,
     Json(request): Json<ClientRegistrationRequest>,
 ) -> Response {
-    let Some(oauth) = state.oauth.as_ref() else {
-        return oauth_not_configured();
-    };
-    register_client(oauth, request)
+    register_client(&state.oauth, request)
 }
 
 #[derive(Clone)]
@@ -237,7 +234,7 @@ struct ListenerState {
     /// OpenAI 隧道）由它兜底；其余情况每次请求按当前配置重算，见
     /// [`configured_oauth_base`]。
     spawn_public_url: String,
-    oauth: Option<Arc<OAuthRuntime>>,
+    oauth: Arc<OAuthRuntime>,
     oauth_client_secret: Option<String>,
     /// 这个入口认的隧道来源。只有公网入口配成 OpenAI 隧道的 Hub 才有；
     /// 单工作区入口和没配这种隧道的 Hub 是 `None`，带隧道头的请求一律 401。
@@ -266,7 +263,6 @@ pub fn spawn_listener(
     auth: AuthConfig,
     public_base_url: String,
     oauth_client_secret: Option<String>,
-    _oauth_password: Option<String>,
     oauth_token_secret: Option<String>,
     runtime: RuntimeConfig,
     usage: Arc<ServiceUsage>,
@@ -286,7 +282,7 @@ pub fn spawn_listener(
         usage,
     )?);
     let spawn_public_url = public_base_url.trim().to_string();
-    let oauth = Some(Arc::new(OAuthRuntime::new_mcp(
+    let oauth = Arc::new(OAuthRuntime::new_mcp(
         workspace_audience(&workspace_id),
         workspace_id.clone(),
         auth.oauth_client_id.clone(),
@@ -294,7 +290,7 @@ pub fn spawn_listener(
         oauth_token_secret.unwrap_or_default(),
         Arc::new(ClientRegistry::load(&workspace_id, &workspace_id)),
         access.clone(),
-    )));
+    ));
     listen(ListenerState {
         endpoint: Endpoint::Workspace(mcp),
         access,
@@ -320,7 +316,6 @@ pub fn spawn_hub_listener(
     port: u16,
     hub: Arc<Hub>,
     nodes: Arc<Nodes>,
-    _auth_type: &str,
     openai_tunnel_id: &str,
     public_base_url: String,
     secrets: HubSecrets,
@@ -333,7 +328,7 @@ pub fn spawn_hub_listener(
         .filter(|key| !key.is_empty())
         .zip(gld_core::auth::openai_tunnel_name(openai_tunnel_id))
         .map(|(key, name)| TunnelSource { name, key });
-    let oauth = Some(Arc::new(OAuthRuntime::new_mcp(
+    let oauth = Arc::new(OAuthRuntime::new_mcp(
         hub_audience(),
         HUB_SCOPE.into(),
         secrets.oauth_client_id,
@@ -341,7 +336,7 @@ pub fn spawn_hub_listener(
         secrets.oauth_token_secret,
         Arc::new(ClientRegistry::load(HUB_SCOPE, HUB_SCOPE)),
         access.clone(),
-    )));
+    ));
     listen(ListenerState {
         endpoint: Endpoint::Hub { hub, nodes },
         access,
@@ -1095,10 +1090,7 @@ fn require_mcp_auth(
         }
         // 验签、用途、受众、期限、client 注册和当前 grant/修订号都在 OAuth 运行时里核对；
         // 不通过就是 401，不把这串 Bearer 再当成别的凭据。
-        Some(CredentialSource::OAuthBearer(token)) => state
-            .oauth
-            .as_ref()
-            .and_then(|oauth| oauth.authenticate_mcp_access(token)),
+        Some(CredentialSource::OAuthBearer(token)) => state.oauth.authenticate_mcp_access(token),
         // 没带凭据：401 里的发现信息让 OAuth 客户端知道去哪里授权。
         _ => None,
     };
@@ -1227,9 +1219,6 @@ async fn oauth_authorization_server_metadata(
     State(state): State<ListenerState>,
     headers: HeaderMap,
 ) -> Response {
-    if state.oauth.is_none() {
-        return oauth_not_configured();
-    }
     let base = resolve_oauth_base(&state, &headers);
     Json(authorization_server_metadata(
         &base,
@@ -1242,9 +1231,6 @@ async fn oauth_protected_resource_metadata(
     State(state): State<ListenerState>,
     headers: HeaderMap,
 ) -> Response {
-    if state.oauth.is_none() {
-        return oauth_not_configured();
-    }
     Json(protected_resource_metadata(&resolve_oauth_base(
         &state, &headers,
     )))
@@ -1256,11 +1242,8 @@ async fn oauth_authorize_get(
     headers: HeaderMap,
     Query(params): Query<AuthorizeParams>,
 ) -> Response {
-    let Some(oauth) = state.oauth.as_ref() else {
-        return oauth_not_configured();
-    };
     authorize_get(
-        oauth,
+        &state.oauth,
         params,
         Some(state.authorize_label.as_str()),
         &resolve_oauth_base(&state, &headers),
@@ -1272,10 +1255,7 @@ async fn oauth_authorize_post(
     headers: HeaderMap,
     Form(form): Form<AuthorizeForm>,
 ) -> Response {
-    let Some(oauth) = state.oauth.as_ref() else {
-        return oauth_not_configured();
-    };
-    authorize_post(oauth, form, &resolve_oauth_base(&state, &headers))
+    authorize_post(&state.oauth, form, &resolve_oauth_base(&state, &headers))
 }
 
 async fn oauth_token_post(
@@ -1283,22 +1263,12 @@ async fn oauth_token_post(
     headers: HeaderMap,
     Form(form): Form<TokenForm>,
 ) -> Response {
-    let Some(oauth) = state.oauth.as_ref() else {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "unsupported_grant_type" })),
-        )
-            .into_response();
-    };
-    token_exchange(oauth, &headers, form, &resolve_oauth_base(&state, &headers))
-}
-
-fn oauth_not_configured() -> Response {
-    (
-        StatusCode::NOT_FOUND,
-        Json(json!({ "error": "OAuth not configured" })),
+    token_exchange(
+        &state.oauth,
+        &headers,
+        form,
+        &resolve_oauth_base(&state, &headers),
     )
-        .into_response()
 }
 
 /// 转发调用（`call_mcp_tool`、`remote_call_mcp_tool`）实际调的是哪个 server 的哪个工具，记进请求日志。
@@ -1336,7 +1306,7 @@ mod tests {
     use std::sync::Arc;
 
     use axum::extract::State;
-    use axum::http::header::CACHE_CONTROL;
+    use axum::http::header::{CACHE_CONTROL, REFERRER_POLICY};
     use axum::response::IntoResponse;
     use gld_core::auth::{
         AccessReader, AccessStore, CredentialKind, GrantCreation, GrantPermissions, ProjectScope,
@@ -1370,6 +1340,7 @@ mod tests {
         )
         .expect("tool context")
         .with_workspace_name(workspace_name);
+        let oauth = test_oauth(&access, super::workspace_audience("w1"), "w1");
         ListenerState {
             endpoint: Endpoint::Workspace(Arc::new(context)),
             access,
@@ -1379,10 +1350,28 @@ mod tests {
             authorize_label: "/tmp/x".into(),
             bind_port: 0,
             spawn_public_url: String::new(),
-            oauth: None,
+            oauth,
             oauth_client_secret: None,
             tunnel: None,
         }
+    }
+
+    /// 测试用的 OAuth 运行时：签名密钥非空，但库里没有任何已签发的 token，
+    /// 没走 OAuth 的用例里 Bearer 一律 401，和生产入口一致。
+    fn test_oauth(
+        access: &AccessReader,
+        audience: String,
+        scope: &str,
+    ) -> Arc<super::OAuthRuntime> {
+        Arc::new(super::OAuthRuntime::new_mcp(
+            audience,
+            scope.into(),
+            "test-client".into(),
+            None,
+            "test-signing-secret".into(),
+            Arc::new(gld_core::auth::ClientRegistry::in_memory()),
+            access.clone(),
+        ))
     }
 
     /// 配置能表达的入口（手填地址、全局入口）一律以当前配置为准，入口停用后是空串
@@ -1617,7 +1606,7 @@ mod tests {
                     Arc::new(gld_core::auth::ClientRegistry::in_memory()),
                     store.reader(),
                 ));
-                state.oauth = Some(oauth.clone());
+                state.oauth = oauth.clone();
                 let (access, refresh) = oauth_tokens(&oauth, &confirmation);
                 let bearer = |value: &str| {
                     let mut headers = axum::http::HeaderMap::new();
@@ -1684,10 +1673,78 @@ mod tests {
                 assert_eq!(caller.id(), after.id());
                 store.revoke(&issued.record.grant.id).unwrap();
                 unauthorized(&state, &bearer(&renewed));
+            },
+        );
+    }
 
-                // 没有 OAuth 运行时的入口不接受任何 OAuth Bearer。
-                state.oauth = None;
-                unauthorized(&state, &bearer(&renewed));
+    /// 签名、受众、client 都对、只是已经过期的 MCP token：和任何无效凭据一样是
+    /// 带 OAuth 发现信息的 401，绝不回退到别的凭据类型。
+    #[test]
+    fn expired_oauth_bearer_is_refused_with_the_oauth_challenge() {
+        run_isolated(
+            module_path!(),
+            "expired_oauth_bearer_is_refused_with_the_oauth_challenge",
+            || {
+                let root = tempfile::tempdir().unwrap();
+                let store = AccessStore::open_in(root.path()).unwrap();
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_secs();
+                let issued = store
+                    .create_grant(
+                        GrantCreation {
+                            name: "Chat".into(),
+                            scope: ProjectScope::Selected(vec!["w1".into()]),
+                            permissions: GrantPermissions::default(),
+                            kind: CredentialKind::OAuth,
+                            ttl: None,
+                            allowed_origins: vec![],
+                        },
+                        now,
+                    )
+                    .unwrap();
+                let mut state = state_with_access(root.path(), "api", store.reader());
+                let oauth = Arc::new(super::OAuthRuntime::new_mcp(
+                    "gld:mcp:w1".into(),
+                    "w1".into(),
+                    "static-client".into(),
+                    None,
+                    "signing-secret".into(),
+                    Arc::new(gld_core::auth::ClientRegistry::in_memory()),
+                    store.reader(),
+                ));
+                state.oauth = oauth.clone();
+                let expired = crate::auth::create_mcp_access_token(
+                    &oauth,
+                    "static-client",
+                    &gld_core::auth::OAuthBinding {
+                        grant_id: issued.record.grant.id.clone(),
+                        credential_revision: issued.record.credential.revision,
+                    },
+                    -60,
+                );
+                let mut headers = axum::http::HeaderMap::new();
+                headers.insert(
+                    axum::http::header::AUTHORIZATION,
+                    format!("Bearer {expired}").parse().unwrap(),
+                );
+                let failure = super::require_mcp_auth(&state, &headers).unwrap_err();
+                assert_eq!(failure.status(), axum::http::StatusCode::UNAUTHORIZED);
+                assert_eq!(failure.headers()[CACHE_CONTROL], "no-store");
+                assert_eq!(failure.headers()[REFERRER_POLICY], "no-referrer");
+                let challenge = failure.headers()[axum::http::header::WWW_AUTHENTICATE]
+                    .to_str()
+                    .unwrap()
+                    .to_string();
+                assert!(challenge.contains("resource_metadata="), "{challenge}");
+                let bytes = gld_core::async_rt::block_on(async {
+                    axum::body::to_bytes(failure.into_body(), 65_536)
+                        .await
+                        .unwrap()
+                });
+                let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(body["error"], "AUTHENTICATION_FAILED");
             },
         );
     }
@@ -1984,6 +2041,7 @@ mod tests {
             &gld_core::settings::HubConfig::default(),
             nodes.clone(),
         ));
+        let oauth = test_oauth(&access, super::hub_audience(), gld_core::hub::HUB_SCOPE);
         ListenerState {
             endpoint: Endpoint::Hub { hub, nodes },
             access,
@@ -1993,7 +2051,7 @@ mod tests {
             authorize_label: "hub".into(),
             bind_port: 0,
             spawn_public_url: String::new(),
-            oauth: None,
+            oauth,
             oauth_client_secret: None,
             tunnel: key.map(|key| super::TunnelSource {
                 name: gld_core::auth::openai_tunnel_name(tunnel_id).unwrap(),

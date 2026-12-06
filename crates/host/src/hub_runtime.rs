@@ -85,7 +85,6 @@ pub async fn start(
         config.local_port,
         hub.clone(),
         nodes.clone(),
-        &config.auth_type,
         &config.openai_tunnel_id,
         outcome.public_base.clone(),
         secrets,

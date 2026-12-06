@@ -412,7 +412,8 @@ AllProjects 默认覆盖当前与以后登记的项目，write 和服务能力�
 URL 地址走自己的路径 `/mcp/connect/<secret>`，同样逐请求验证当前授权，另加 Origin 名单；它不能当 Bearer 用，
 API token 和 OAuth token 也不能放进这个路径。未绑定隧道仍明确拒绝，不能从旧服务口令回退为本机操作员。
 
-OAuth 的授权页只接受 OAuth 用途 grant 的确认口令，且只从 POST 正文读取；授权页、授权码跳转和 token 回包都带
+OAuth 的授权页只接受 OAuth 用途 grant 的确认口令，且只从 POST 正文读取；授权页、授权码跳转、注册回包
+（成功与失败都带，成功体里有 client_secret）和 token 回包（所有错误路径也带）都带
 `Cache-Control: no-store` 与 `Referrer-Policy: no-referrer`，错误页不回显提交的内容，
 也不区分「没有这条凭据」和「秘密不对」。服务口令（`oauth_password`）不再能授权 MCP。
 access 和 refresh 里签着 GrantId、client_id 和签发时的凭据修订号，每次使用都对照当前授权。
