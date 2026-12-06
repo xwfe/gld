@@ -279,15 +279,20 @@ fn run_install_script(target: &Target, install_dir: &Path, out: Output) -> CliRe
     Ok(())
 }
 
+fn windows_install_command(url: &str) -> String {
+    let url = url.replace('\'', "''");
+    format!("$ErrorActionPreference='Stop'; irm '{url}' | iex")
+}
+
 fn run_windows_install(target: &Target, install_dir: &Path) -> CliResult<std::process::Output> {
-    let url = target.script.replace('\'', "''");
+    let command = windows_install_command(&target.script);
     Command::new("powershell")
         .args([
             "-NoProfile",
             "-ExecutionPolicy",
             "Bypass",
             "-Command",
-            &format!("irm '{url}' | iex"),
+            command.as_str(),
         ])
         .env("GLD_VERSION", &target.version)
         .env("GLD_INSTALL_DIR", install_dir)
@@ -726,5 +731,15 @@ mod tests {
         assert!(launchd
             .iter()
             .any(|(key, value)| key.as_str() == "ALL_PROXY" && value.as_str() == "http://fake:1"));
+    }
+
+    #[test]
+    fn windows_install_command_stops_on_download_errors() {
+        let command = windows_install_command("https://example.test/it's/install.ps1");
+        assert!(command.starts_with("$ErrorActionPreference='Stop'; irm '"));
+        assert_eq!(
+            command,
+            "$ErrorActionPreference='Stop'; irm 'https://example.test/it''s/install.ps1' | iex"
+        );
     }
 }
