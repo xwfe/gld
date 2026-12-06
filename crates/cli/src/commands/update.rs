@@ -306,14 +306,17 @@ fn run_windows_install(target: &Target, install_dir: &Path) -> CliResult<std::pr
 }
 
 fn run_unix_install(target: &Target, install_dir: &Path) -> CliResult<std::process::Output> {
-    let script = download_install_script(target)?;
-    let result = Command::new("sh")
-        .arg(&script)
-        .env("GLD_VERSION", &target.version)
-        .env("GLD_INSTALL_DIR", install_dir)
-        .env("GLD_BASE_URL", &target.base)
-        .output();
-    let _ = std::fs::remove_file(&script);
+    let temp = install_script_temp_dir()?;
+    let script = temp.path().join("install.sh");
+    let result = match download_install_script(target, &script) {
+        Ok(()) => Command::new("sh")
+            .arg(&script)
+            .env("GLD_VERSION", &target.version)
+            .env("GLD_INSTALL_DIR", install_dir)
+            .env("GLD_BASE_URL", &target.base)
+            .output(),
+        Err(error) => return Err(error),
+    };
     result.map_err(|error| {
         CliError::new(format!(
             "运行安装脚本失败：{error}；没换，原来的 gld 还在。"
@@ -321,32 +324,41 @@ fn run_unix_install(target: &Target, install_dir: &Path) -> CliResult<std::proce
     })
 }
 
-fn download_install_script(target: &Target) -> CliResult<PathBuf> {
-    let script = std::env::temp_dir().join(format!(
-        "gld-install-{}-{}.sh",
-        std::process::id(),
-        target.version
-    ));
+fn install_script_temp_dir() -> CliResult<tempfile::TempDir> {
+    let temp = tempfile::tempdir().map_err(|error| {
+        CliError::new(format!(
+            "创建临时目录失败：{error}；没换，原来的 gld 还在。"
+        ))
+    })?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(temp.path(), std::fs::Permissions::from_mode(0o700));
+    }
+    Ok(temp)
+}
+
+fn download_install_script(target: &Target, script: &Path) -> CliResult<()> {
     let output = Command::new("curl")
         .args(["-fsSL", &target.script, "-o"])
-        .arg(&script)
+        .arg(script)
         .output()
         .map_err(|error| {
             CliError::new(format!(
                 "下载安装脚本失败：{error}；没换，原来的 gld 还在。"
             ))
         })?;
-    let empty = std::fs::metadata(&script)
+    let empty = std::fs::metadata(script)
         .map(|metadata| metadata.len() == 0)
         .unwrap_or(true);
     if !output.status.success() || empty {
-        let _ = std::fs::remove_file(&script);
+        let _ = std::fs::remove_file(script);
         let detail = command_error_details(&output);
         return Err(CliError::new(format!(
             "下载安装脚本失败，没换，原来的 gld 还在。{detail}"
         )));
     }
-    Ok(script)
+    Ok(())
 }
 
 fn command_error_details(output: &std::process::Output) -> String {
@@ -741,5 +753,24 @@ mod tests {
             command,
             "$ErrorActionPreference='Stop'; irm 'https://example.test/it''s/install.ps1' | iex"
         );
+    }
+
+    #[test]
+    fn install_script_temp_dir_is_unique_and_private() {
+        let first = install_script_temp_dir().unwrap();
+        let second = install_script_temp_dir().unwrap();
+        assert_ne!(first.path(), second.path());
+        assert!(first.path().is_dir());
+        assert!(second.path().is_dir());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(first.path())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o700);
+        }
     }
 }
