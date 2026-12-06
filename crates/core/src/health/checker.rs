@@ -149,11 +149,22 @@ async fn check_json_field(client: &reqwest::Client, url: &str, field: &str) -> (
             }
             match response.json::<serde_json::Value>().await {
                 Ok(payload) => {
+                    // 反代把请求误转到别的 JSON 服务（比如 /mcp 的发现文档）时，
+                    // 光解析得动 JSON 不算数：关键字段必须真的在。
                     let value = payload
                         .get(field)
-                        .map(format_field_value)
-                        .unwrap_or_default();
-                    (true, format!("HTTP {}; {field}={value}", status.as_u16()))
+                        .filter(|value| !value.is_null() && value.as_str() != Some(""));
+                    let Some(value) = value else {
+                        return (false, format!("HTTP {}; 缺少字段 {field}", status.as_u16()));
+                    };
+                    (
+                        true,
+                        format!(
+                            "HTTP {}; {field}={}",
+                            status.as_u16(),
+                            format_field_value(value)
+                        ),
+                    )
                 }
                 Err(err) => (false, err.to_string()),
             }
@@ -644,5 +655,38 @@ mod tests {
                 .any(|path| path.starts_with("/hub/.well-known")),
             "不该探测 /hub/ 前缀下的别名：{paths:?}"
         );
+    }
+
+    /// 反代把元数据请求误转到别处、回 200 普通 JSON（比如 /mcp 的发现文档）时，
+    /// 光解析得动 JSON 不算数：关键字段缺失、null 或空串都要判不健康。
+    #[tokio::test]
+    async fn service_health_rejects_metadata_without_the_expected_field() {
+        for (as_body, protected_body) in [
+            // 完全没有关键字段（/mcp 发现文档的样子）。
+            (r#"{"unexpected":true}"#, r#"{"unexpected":true}"#),
+            // 字段在但值是 null / 空串。
+            (
+                r#"{"token_endpoint_auth_methods_supported":null}"#,
+                r#"{"authorization_servers":""}"#,
+            ),
+        ] {
+            let (server, _seen) = server_recording_paths(as_body, protected_body);
+            let items = run_service_health_checks(&format!("{server}/mcp"), &server).await;
+            for (label, field) in [
+                ("OAuth 授权元数据", "token_endpoint_auth_methods_supported"),
+                ("OAuth 受保护资源", "authorization_servers"),
+            ] {
+                let item = items
+                    .iter()
+                    .find(|item| item.label == label)
+                    .expect("health item");
+                assert!(!item.ok, "{label} 不该通过：{}", item.detail);
+                assert!(
+                    item.detail.contains(&format!("缺少字段 {field}")),
+                    "{label} 的详情要点名缺的字段：{}",
+                    item.detail
+                );
+            }
+        }
     }
 }
