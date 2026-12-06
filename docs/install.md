@@ -176,7 +176,7 @@ gld update                    # 装最新发布
 gld update --check            # 只看当前和最新版本
 gld update --version v0.11.0  # 装指定版本
 gld update --no-restart       # 只换二进制，守护进程稍后自己重启
-gld update --force            # 版本相同也重装
+gld update --force            # 版本相同也重装；低于当前版本时允许降级
 ```
 
 - 有命令在跑时它会把二进制换好但不重启，列出命令；跑完再 `gld daemon restart`，确定要停就 `gld daemon restart --force`。

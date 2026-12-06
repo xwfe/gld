@@ -1041,7 +1041,7 @@ pub struct UpdateArgs {
     #[arg(long)]
     pub no_restart: bool,
 
-    /// 版本相同也重新安装
+    /// 版本相同也重装；低于当前版本时允许降级
     #[arg(long)]
     pub force: bool,
 }
