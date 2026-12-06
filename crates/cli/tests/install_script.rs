@@ -2,7 +2,6 @@
 //! 用本地目录冒充 Release（curl 能读 file://），发布包是个假的 shell 脚本。install.ps1 在 CI 的 Windows 任务里跑真实发布包。
 #![cfg(unix)]
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -123,9 +122,19 @@ impl Release {
     }
 }
 
+fn install_executable(src: &Path, dst: &Path) {
+    let copy = Command::new("cp").arg(src).arg(dst).status().unwrap();
+    assert!(copy.success(), "cp {src:?} {dst:?}");
+    let chmod = Command::new("chmod").arg("755").arg(dst).status().unwrap();
+    assert!(chmod.success(), "chmod {dst:?}");
+}
+
 fn write_executable(path: &Path, content: &str) {
-    std::fs::write(path, content).unwrap();
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let name = path.file_name().unwrap().to_string_lossy();
+    let staging = path.with_file_name(format!(".{name}.src"));
+    std::fs::write(&staging, content).unwrap();
+    install_executable(&staging, path);
+    std::fs::remove_file(&staging).unwrap();
 }
 
 fn run_in(dir: &Path, program: &str, arguments: &[&str]) {
@@ -278,8 +287,7 @@ fn update_fixture(release: Release) -> UpdateFixture {
     let home = tempfile::tempdir().unwrap();
     let bindir = tempfile::tempdir().unwrap();
     let gld = bindir.path().join("gld");
-    std::fs::copy(env!("CARGO_BIN_EXE_gld"), &gld).unwrap();
-    std::fs::set_permissions(&gld, std::fs::Permissions::from_mode(0o755)).unwrap();
+    install_executable(Path::new(env!("CARGO_BIN_EXE_gld")), &gld);
     UpdateFixture {
         home,
         bindir,
