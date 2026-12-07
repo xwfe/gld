@@ -2,7 +2,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::auth::AuthContext;
-use crate::planning::completion::{completion_report, CompletionTarget};
+use crate::planning::completion::{completion_report, valid_record_id, CompletionTarget};
 use crate::planning::{
     GoalStatus, PlanStatus, PlanStepStatus, PlanningLinkKind, PlanningLinkTarget, PlanningService,
     PlanningState, PLANNING_RELATIVE_PATH,
@@ -229,6 +229,15 @@ pub fn link_task(ctx: &ToolContext, caller: &AuthContext, args: &Value) -> Works
     let plan_id = required_string(args, "plan_id")?.to_string();
     let task_id = required_string(args, "task_id")?.to_string();
     let required = optional_bool(args, "required")?.unwrap_or(true);
+    // Harness 按 `<task_id>.json` 拼路径读记录；不合格式的 ID 不能交给它。
+    if !valid_record_id(&task_id) {
+        return Err(WorkspaceError::Tool {
+            code: "TASK_RECORD_MISMATCH",
+            message: "task_id must be a Harness task id".into(),
+            category: "validation",
+            retryable: false,
+        });
+    }
     let task = ctx
         .harness
         .task(&task_id)
@@ -612,6 +621,23 @@ mod tests {
             &json!({"plan_id": plan_id, "task_id": "0".repeat(32)}),
         )
         .is_err());
+        for task_id in ["../../outside", "../outside", "a/b", ""] {
+            assert_eq!(
+                link_task(
+                    &ctx,
+                    &caller,
+                    &json!({"plan_id": plan_id, "task_id": task_id}),
+                )
+                .unwrap_err()
+                .code(),
+                if task_id.is_empty() {
+                    "INVALID_ARGUMENT"
+                } else {
+                    "TASK_RECORD_MISMATCH"
+                },
+                "{task_id} must be rejected before reading a record"
+            );
+        }
         assert_eq!(
             link_task(
                 &ctx,
