@@ -208,6 +208,8 @@ ccnm 的 remote_* 接法继续兼容，浏览器继续复用 Playwright。OpenAI
 
 **待办：**架构图数据 `docs/diagrams/gld-architecture/records.json` 的 completion 说明仍停在 A1.1，需同步到 A1.3（当前快照证据、五种结论、`evidence_satisfied` 不等于正式完成）并重新生成 `records.svg`（§181）。
 
+**待办：**check 声明的 `command` 原样存进 `state.json` 并在 state / completion 里显示，带密钥的命令会把密钥落盘；需决定声明时脱敏存储还是直接拒收（§181）。
+
 当前优先完成 D18 的远端授权与切换，进度以[上面的阶段表](#d18统一客户端授权与动态项目范围)为准。
 M0 → M1 → M2 → M3 → L0 → L1 的顺序不变。D19 可先完善协议样例与局部设计；
 D20 无桌面路径可在自身前置完成后并行推进，不必等待所有 GUI 后端。

@@ -1463,6 +1463,7 @@ check 要求只按命令原文（去掉首尾空白后完全相同）匹配目�
 命令（非零退出、运行期间 gld 写过工作区）没有验收记录，所以匹配它的 check 只会是 `not_run`。
 验收记录里的命令原文截到 500 个字符并脱敏（像口令、token 的值换成 `[REDACTED]`），声明的命令
 先照同样处理再比，所以带密钥的命令照原样声明也能匹配；只差在被抹掉那部分的两条命令会被当成同一条。
+check 证据里不带密钥，但声明的 `command` 本身原样存进 `state.json`，`state` 和 `completion` 也原样显示，所以别把真实密钥写进 check 命令。
 必需 check 不是 `pass` 时进 `blockers`，`required: false` 只报告。
 
 artifact 要求看现在工作区里那个相对路径：不存在报 `ARTIFACT_MISSING`；路径上任何一段是符号链接
