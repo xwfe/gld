@@ -358,3 +358,23 @@ fn real_evidence_satisfies_the_plan_without_formal_completion() {
     assert_eq!(requirement_evidence(&report, &artifact)["status"], "pass");
     assert_eq!(fs::read(&state_path).expect("state"), before);
 }
+
+/// 验收记录里的命令原文是脱敏过的；声明的 check 照写原命令也要能匹配上。
+#[test]
+fn a_check_matches_a_command_whose_record_was_redacted() {
+    let fx = fixture();
+    let command = "git -c user.password=abc123 --version";
+    let task_id = start_task(&fx.ctx);
+    let passed = session_id(&exec(&fx.ctx, command));
+    assert_eq!(
+        finish(&fx.ctx, &task_id, &[&passed])["task"]["status"],
+        "completed"
+    );
+    link_task(&fx, &task_id);
+    let check = declare_check(&fx, command);
+
+    let report = completion(&fx);
+    let evidence = requirement_evidence(&report, &check);
+    assert_eq!(evidence["status"], "pass", "{report}");
+    assert!(!evidence.to_string().contains("abc123"), "{evidence}");
+}

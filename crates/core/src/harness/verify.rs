@@ -380,6 +380,15 @@ impl Harness {
     }
 }
 
+/// 验收记录里留下的命令原文：截到 500 个字符再脱敏。记录和对它做原文匹配的地方都经过这里，
+/// 两边才对得上。
+pub fn recorded_command_text(command: &str) -> String {
+    const COMMAND_TEXT_CHARS: usize = 500;
+    let mut text: String = command.chars().take(COMMAND_TEXT_CHARS).collect();
+    crate::tools::history::redact_text(&mut text);
+    text
+}
+
 /// 任务事件里被接受的验收记录，按时间先后。
 pub fn verification_records(events: &[HarnessEvent]) -> Vec<VerificationRecord> {
     events
