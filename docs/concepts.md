@@ -1406,7 +1406,7 @@ Agent 或模型。
 | `assessment: evidence_blocked` | 结构满足，但有必需证据在当前快照上不成立；原因见 `blockers` |
 | `assessment: evidence_satisfied` | 结构满足，所有必需证据在当前快照上 `pass`；不等于 Goal 已验收 |
 | `formal_completion: false`、`formal_completion_note` | 始终为 `false`：正式完成与人工批准不在这里判定 |
-| `snapshot` | 本次评估时的 `branch`、`head`、`fingerprint`，所有证据都对它核对 |
+| `snapshot` | 本次评估时的 `branch`、`head`、`fingerprint`，所有证据都对它核对；`complete` 说明这次扫描读到了每个文件，`unreadable_count` 和 `unreadable`（最多前 20 条）列出没读到的 |
 | `tasks[].evidence`、`requirements[].evidence` | 证据结论：`pass`、`fail`、`not_run`、`blocked`、`unknown`，非 `pass` 带 `code`；要求的 `verified` 只在 `pass` 时为 `true` |
 | `evidence_assessment.verification_refs` | 显式关联任务的已有验证记录 ID |
 | `evidence_assessment.status`、`gaps` | `satisfied` 或 `blocked`；`gaps` 列出仍没覆盖的项：没声明 check 时 `required_checks_not_declared`，有 waiver 时 `waivers_not_approved`，有 review 时 `review_not_assessed` |
@@ -1465,6 +1465,12 @@ check 要求只按命令原文（去掉首尾空白后完全相同）匹配目�
 先照同样处理再比，所以带密钥的命令照原样声明也能匹配；只差在被抹掉那部分的两条命令会被当成同一条。
 check 证据里不带密钥，但声明的 `command` 本身原样存进 `state.json`，`state` 和 `completion` 也原样显示，所以别把真实密钥写进 check 命令。
 必需 check 不是 `pass` 时进 `blockers`，`required: false` 只报告。
+
+这次扫描有读不到的文件（权限不够等）时，`snapshot.complete` 为 `false`，指纹不覆盖那些文件，
+所以本来会 `pass` 的 task 和 check 证据改报 `unknown`（`SNAPSHOT_INCOMPLETE`），必需项进 `blockers`，
+`required: false` 只报告；本来就是 `fail` 的（空命令、执行失败、`EVIDENCE_STALE`）照原样报。
+artifact 直接看文件本身，不受影响。`finish` 遇到读不到的文件照旧只给警告；把文件权限恢复后，
+那时记的指纹和现在对不上，证据会变成 `EVIDENCE_STALE`，在当前内容上重跑验收即可。
 
 artifact 要求看现在工作区里那个相对路径：不存在报 `ARTIFACT_MISSING`；路径上任何一段是符号链接
 （不跟随，指向哪里都一样）报 `ARTIFACT_OUTSIDE_WORKSPACE`，所以工作区外的文件存在与否不会影响结论；`state.json` 里的路径若有盘符、反斜杠、`.`/`..` 或空段（手改或旧版本写的），不论在哪个平台也报 `ARTIFACT_OUTSIDE_WORKSPACE`；不是普通文件（比如目录）报

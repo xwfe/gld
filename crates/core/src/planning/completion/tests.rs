@@ -68,7 +68,7 @@ impl Fixture {
     }
 
     fn record(&self, task_id: &str) -> VerificationRecord {
-        let position = self.harness.current_position();
+        let (position, _) = self.harness.current_position();
         VerificationRecord {
             id: uuid::Uuid::new_v4().simple().to_string(),
             task_id: task_id.to_string(),
@@ -465,7 +465,7 @@ fn task_evidence_passes_only_while_the_record_matches_the_current_snapshot() {
     assert_ne!(report["assessment"], "evidence_blocked");
     assert_eq!(
         report["snapshot"]["fingerprint"],
-        f.harness.current_position().fingerprint
+        f.harness.current_position().0.fingerprint
     );
     let evidence = task_evidence(&report, &task.id);
     assert_eq!(evidence["status"], "pass", "{report}");

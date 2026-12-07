@@ -378,3 +378,78 @@ fn a_check_matches_a_command_whose_record_was_redacted() {
     assert_eq!(evidence["status"], "pass", "{report}");
     assert!(!evidence.to_string().contains("abc123"), "{evidence}");
 }
+
+/// 快照没扫全时，本来会通过的证据不能算数：读不到的文件可能正好被改过。
+#[cfg(unix)]
+#[test]
+fn an_incomplete_snapshot_turns_passing_evidence_into_unknown() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fx = fixture();
+    let secret = fx.workspace.join("secret.txt");
+    fs::write(&secret, "x").expect("file");
+    fs::set_permissions(&secret, fs::Permissions::from_mode(0o000)).expect("chmod");
+    // root 跑测试时权限挡不住，这条用例没法说明问题。
+    if fs::File::open(&secret).is_ok() {
+        return;
+    }
+    let task_id = start_task(&fx.ctx);
+    let passed = session_id(&exec(&fx.ctx, PASSING));
+    let done = finish(&fx.ctx, &task_id, &[&passed]);
+    assert_eq!(done["task"]["status"], "completed", "{done}");
+    assert!(done.to_string().contains("secret.txt"), "{done}");
+    link_task(&fx, &task_id);
+    let check = declare_check(&fx, PASSING);
+    let optional = planning(
+        &fx,
+        json!({"action": "declare_requirement", "kind": "check", "plan_id": fx.plan_id,
+            "title": "optional", "command": PASSING, "required": false}),
+    )["link"]["id"]
+        .as_str()
+        .expect("link id")
+        .to_string();
+
+    let report = completion(&fx);
+    fs::set_permissions(&secret, fs::Permissions::from_mode(0o644)).expect("chmod back");
+    let incomplete = json!("SNAPSHOT_INCOMPLETE");
+    assert_eq!(task_evidence(&report)["status"], "unknown", "{report}");
+    assert_eq!(task_evidence(&report)["code"], incomplete, "{report}");
+    for id in [&check, &optional] {
+        assert_eq!(
+            requirement_evidence(&report, id)["status"],
+            "unknown",
+            "{report}"
+        );
+        assert_eq!(
+            requirement_evidence(&report, id)["code"],
+            incomplete,
+            "{report}"
+        );
+    }
+    assert_eq!(report["assessment"], "evidence_blocked", "{report}");
+    assert_eq!(report["snapshot"]["complete"], false, "{report}");
+    assert_eq!(report["snapshot"]["unreadable_count"], 1, "{report}");
+    assert_eq!(
+        report["snapshot"]["unreadable"],
+        json!(["secret.txt"]),
+        "{report}"
+    );
+    let blocked: Vec<&Value> = report["blockers"]
+        .as_array()
+        .expect("blockers")
+        .iter()
+        .map(|blocker| &blocker["id"])
+        .collect();
+    assert!(blocked.contains(&&json!(task_id)), "{report}");
+    assert!(blocked.contains(&&json!(check)), "{report}");
+    assert!(!blocked.contains(&&json!(optional)), "{report}");
+
+    let report = completion(&fx);
+    assert_eq!(report["snapshot"]["complete"], true, "{report}");
+    assert_eq!(task_evidence(&report)["code"], "EVIDENCE_STALE", "{report}");
+    assert_eq!(
+        requirement_evidence(&report, &check)["code"],
+        "EVIDENCE_STALE",
+        "{report}"
+    );
+}

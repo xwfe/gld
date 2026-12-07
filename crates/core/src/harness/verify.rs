@@ -269,9 +269,11 @@ impl Harness {
         })
     }
 
-    /// 现在工作区的位置（分支、HEAD、文件指纹），只读，不刷新 baseline。
-    pub fn current_position(&self) -> WorktreePosition {
-        self.scan_position().1
+    /// 现在工作区的位置（分支、HEAD、文件指纹）和这次没读到的文件（已排序的相对路径），
+    /// 只读，不刷新 baseline。没读到的文件不在指纹里，列表非空时指纹对得上也不代表内容没变。
+    pub fn current_position(&self) -> (WorktreePosition, Vec<String>) {
+        let (scan, position) = self.scan_position();
+        (position, scan.unreadable)
     }
 
     fn scan_position(&self) -> (WorktreeScan, WorktreePosition) {
@@ -609,7 +611,7 @@ mod tests {
     #[test]
     fn record_freshness_rejects_empty_failed_and_stale_records() {
         let (workspace, _storage, harness) = harness();
-        let current = harness.current_position();
+        let (current, _) = harness.current_position();
         let passed = record(&current);
         assert_eq!(harness.record_freshness(&passed, &current), Ok(()));
 
@@ -634,7 +636,7 @@ mod tests {
         }
 
         fs::write(workspace.path().join("README.md"), "changed\n").unwrap();
-        let now = harness.current_position();
+        let (now, _) = harness.current_position();
         assert_ne!(now, current);
         assert_eq!(
             harness.record_freshness(&passed, &now),
@@ -646,7 +648,7 @@ mod tests {
     fn task_verification_records_reports_unreadable_logs() {
         let (_workspace, storage, harness) = harness();
         let task = harness.start_task("evidence").unwrap();
-        let mut accepted = record(&harness.current_position());
+        let mut accepted = record(&harness.current_position().0);
         accepted.task_id = task.id.clone();
         harness
             .record_event(

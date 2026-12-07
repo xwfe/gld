@@ -18,6 +18,9 @@ use super::{
     PlanningLinkTarget, PlanningState,
 };
 
+/// 回包 `snapshot.unreadable` 最多列这么多条，总数看 `unreadable_count`。
+const UNREADABLE_SHOWN: usize = 20;
+
 pub(crate) enum CompletionTarget<'a> {
     Goal(&'a Goal),
     Plan(&'a Plan),
@@ -28,10 +31,12 @@ pub(crate) fn completion_report(
     target: CompletionTarget<'_>,
     harness: &Harness,
 ) -> Value {
+    let (current, unreadable) = harness.current_position();
     let mut assessment = Assessment {
         state,
         harness,
-        current: harness.current_position(),
+        current,
+        unreadable,
         records: HashMap::new(),
         blockers: Vec::new(),
         evidence_blockers: Vec::new(),
@@ -111,6 +116,9 @@ pub(crate) fn completion_report(
             "branch": assessment.current.branch,
             "head": assessment.current.head,
             "fingerprint": assessment.current.fingerprint,
+            "complete": assessment.unreadable.is_empty(),
+            "unreadable_count": assessment.unreadable.len(),
+            "unreadable": assessment.unreadable.iter().take(UNREADABLE_SHOWN).collect::<Vec<_>>(),
         },
         "assessment": verdict,
         "blockers": blockers,
@@ -132,6 +140,8 @@ struct Assessment<'a> {
     harness: &'a Harness,
     /// 本次评估开始时扫描一次的工作区位置，所有证据都对它核对。
     current: WorktreePosition,
+    /// 这次扫描没读到的文件。非空时指纹不覆盖它们，本来会通过的证据改报 `SNAPSHOT_INCOMPLETE`。
+    unreadable: Vec<String>,
     /// 按任务缓存的验收记录；读不了时记下原因码。
     records: HashMap<String, Result<Vec<VerificationRecord>, &'static str>>,
     blockers: Vec<Value>,
@@ -327,7 +337,7 @@ impl Assessment<'_> {
         let mut newest_failure = None;
         for record in matched.iter().rev() {
             match self.harness.record_freshness(record, &self.current) {
-                Ok(()) => return record_evidence("pass", None, record),
+                Ok(()) => return self.fresh_evidence(record),
                 Err(code) => {
                     newest_failure.get_or_insert((code, record));
                 }
@@ -587,13 +597,28 @@ impl Assessment<'_> {
             return evidence("blocked", Some("VERIFICATION_RECORD_NOT_FOUND"));
         };
         match self.harness.record_freshness(record, &self.current) {
-            Ok(()) => record_evidence("pass", None, record),
+            Ok(()) => {
+                let evidence = self.fresh_evidence(record);
+                if required && evidence["status"] != "pass" {
+                    self.evidence_task_blocker("SNAPSHOT_INCOMPLETE", plan_id, &task.id);
+                }
+                evidence
+            }
             Err(code) => {
                 if required {
                     self.evidence_task_blocker(code, plan_id, &task.id);
                 }
                 record_evidence("fail", Some(code), record)
             }
+        }
+    }
+
+    /// 对当前快照有效的记录：快照扫全了才是 `pass`，否则说不准，报 `unknown`。
+    fn fresh_evidence(&self, record: &VerificationRecord) -> Value {
+        if self.unreadable.is_empty() {
+            record_evidence("pass", None, record)
+        } else {
+            record_evidence("unknown", Some("SNAPSHOT_INCOMPLETE"), record)
         }
     }
 
