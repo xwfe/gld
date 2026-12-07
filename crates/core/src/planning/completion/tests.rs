@@ -277,14 +277,15 @@ fn completion_does_not_turn_recorded_success_into_current_evidence() {
     assert_eq!(report["state_changed"], false);
     assert_eq!(
         report["evaluation_scope"],
-        "planning_structure_and_record_references"
+        "planning_structure_and_current_snapshot_evidence"
     );
     assert_eq!(codes(&report), ["VERIFICATION_RECORD_NOT_FOUND"]);
     assert_eq!(
         task_evidence(&report, &task.id),
         &json!({"status": "blocked", "code": "VERIFICATION_RECORD_NOT_FOUND"})
     );
-    assert_eq!(report["evidence_assessment"]["status"], "not_assessed");
+    assert_eq!(report["evidence_assessment"]["status"], "blocked");
+    assert_eq!(report["formal_completion"], false);
     assert!(report["evidence_assessment"]["gaps"]
         .as_array()
         .unwrap()
@@ -725,4 +726,56 @@ fn artifact_evidence_rejects_symlinks_out_of_the_workspace() {
             "{report}"
         );
     }
+}
+
+#[test]
+fn reviews_are_not_assessable_and_waivers_never_satisfy_them() {
+    let mut f = Fixture::new();
+    f.verified_task(|_| {});
+    let plan_id = f.state.plans[0].id.clone();
+    let review = requirement_link(&plan_id, PlanningLinkKind::Review);
+    let mut optional = requirement_link(&plan_id, PlanningLinkKind::Review);
+    optional.required = Some(false);
+    let mut waiver = requirement_link(&plan_id, PlanningLinkKind::Waiver);
+    waiver.title = None;
+    waiver.required = None;
+    waiver.requirement_id = Some(review.id.clone());
+    waiver.reason = Some("accepted risk".into());
+    let ids = [review.id.clone(), optional.id.clone(), waiver.id.clone()];
+    f.state.links.extend([review, optional, waiver]);
+    let report = f.report();
+    for id in &ids[..2] {
+        assert_eq!(
+            requirement_evidence(&report, id),
+            &json!({"status": "unknown", "code": "REVIEW_NOT_ASSESSABLE"})
+        );
+    }
+    let waiver = report["requirements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["link_id"] == ids[2])
+        .unwrap();
+    assert_eq!(waiver["approved"], false);
+    assert_eq!(codes(&report), ["REVIEW_NOT_ASSESSABLE"], "{report}");
+    assert_eq!(report["assessment"], "evidence_blocked");
+    assert_eq!(report["evidence_assessment"]["status"], "blocked");
+    let gaps = report["evidence_assessment"]["gaps"].as_array().unwrap();
+    assert!(gaps.contains(&json!("review_not_assessed")));
+    assert!(gaps.contains(&json!("waivers_not_approved")));
+}
+
+#[test]
+fn satisfied_evidence_is_still_not_formal_completion() {
+    let mut f = Fixture::new();
+    f.verified_task(|_| {});
+    let report = f.report();
+    assert_eq!(report["assessment"], "evidence_satisfied", "{report}");
+    assert_eq!(report["evidence_assessment"]["status"], "satisfied");
+    assert_eq!(report["formal_completion"], false);
+    assert!(report["formal_completion_note"].is_string());
+    assert_eq!(
+        report["evidence_assessment"]["gaps"],
+        json!(["required_checks_not_declared"])
+    );
 }

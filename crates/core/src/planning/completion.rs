@@ -96,14 +96,14 @@ pub(crate) fn completion_report(
     } else if !assessment.evidence_blockers.is_empty() {
         "evidence_blocked"
     } else {
-        "evidence_not_assessed"
+        "evidence_satisfied"
     };
     let mut blockers = assessment.blockers;
     blockers.extend(assessment.evidence_blockers);
     json!({
         "evaluation_only": true,
         "state_changed": false,
-        "evaluation_scope": "planning_structure_and_record_references",
+        "evaluation_scope": "planning_structure_and_current_snapshot_evidence",
         "planning_revision": state.revision,
         "target": target,
         "snapshot": {
@@ -116,8 +116,10 @@ pub(crate) fn completion_report(
         "plans": assessment.plans,
         "tasks": assessment.tasks,
         "requirements": assessment.requirements,
+        "formal_completion": false,
+        "formal_completion_note": "evidence_satisfied only means the declared evidence holds on this snapshot; it is not Goal acceptance",
         "evidence_assessment": {
-            "status": "not_assessed",
+            "status": if verdict == "evidence_satisfied" { "satisfied" } else { "blocked" },
             "gaps": gaps,
             "verification_refs": assessment.verification_refs
         }
@@ -249,7 +251,12 @@ impl Assessment<'_> {
                 let evidence = self.check_evidence(link);
                 self.attach_evidence(&mut value, link, evidence);
             }
-            PlanningLinkKind::Review => value["title"] = json!(link.title),
+            PlanningLinkKind::Review => {
+                value["title"] = json!(link.title);
+                // 审查记录要等 B8 才有来源；现在说不出它对应哪份快照，不能当通过。
+                let evidence = evidence("unknown", Some("REVIEW_NOT_ASSESSABLE"));
+                self.attach_evidence(&mut value, link, evidence);
+            }
             PlanningLinkKind::Artifact => {
                 value["title"] = json!(link.title);
                 value["path"] = json!(link.path);
@@ -639,18 +646,18 @@ fn evidence_gaps(assessment: &Assessment<'_>) -> Vec<&'static str> {
     if !checks {
         gaps.push("required_checks_not_declared");
     }
-    let waivers = assessment
-        .requirements
-        .iter()
-        .any(|requirement| requirement["kind"] == "waiver");
-    gaps.extend([
-        if waivers {
-            "waivers_not_approved"
-        } else {
-            "waivers_not_declared"
-        },
-        "review_not_assessed",
-    ]);
+    let declared = |kind: &str| {
+        assessment
+            .requirements
+            .iter()
+            .any(|requirement| requirement["kind"] == kind)
+    };
+    if declared("waiver") {
+        gaps.push("waivers_not_approved");
+    }
+    if declared("review") {
+        gaps.push("review_not_assessed");
+    }
     gaps
 }
 

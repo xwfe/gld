@@ -324,3 +324,37 @@ fn a_command_with_writes_during_its_run_stays_rejected() {
         "{report}"
     );
 }
+
+/// 一个能通过的真实案例：命令真跑过、check 原文匹配、产物在工作区里。仍不是正式完成。
+#[test]
+fn real_evidence_satisfies_the_plan_without_formal_completion() {
+    let fx = fixture();
+    let task_id = start_task(&fx.ctx);
+    let passed = session_id(&exec(&fx.ctx, PASSING));
+    assert_eq!(
+        finish(&fx.ctx, &task_id, &[&passed])["task"]["status"],
+        "completed"
+    );
+    link_task(&fx, &task_id);
+    let check = declare_check(&fx, PASSING);
+    let artifact = planning(
+        &fx,
+        json!({"action": "declare_requirement", "kind": "artifact", "plan_id": fx.plan_id,
+            "title": "readme", "path": "README.md"}),
+    )["link"]["id"]
+        .as_str()
+        .expect("link id")
+        .to_string();
+    let state_path = fx.workspace.join(".gld/planning/state.json");
+    let before = fs::read(&state_path).expect("state");
+
+    let report = completion(&fx);
+    assert_eq!(report["assessment"], "evidence_satisfied", "{report}");
+    assert_eq!(report["evidence_assessment"]["status"], "satisfied");
+    assert_eq!(report["formal_completion"], false);
+    assert_eq!(report["blockers"], json!([]));
+    assert_eq!(task_evidence(&report)["status"], "pass");
+    assert_eq!(requirement_evidence(&report, &check)["status"], "pass");
+    assert_eq!(requirement_evidence(&report, &artifact)["status"], "pass");
+    assert_eq!(fs::read(&state_path).expect("state"), before);
+}

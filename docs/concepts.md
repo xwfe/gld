@@ -1395,19 +1395,21 @@ Agent 或模型。
 `planning_state` 查询，不能因此调用整个 `planning_manage`；默认 compact 工具集没有新增
 `planning_state`。
 
-当前检查规划结构，并在**当前工作区快照**上核对关联任务的验收记录；仍不是最终完成证明。
+当前检查规划结构，并在**当前工作区快照**上核对显式关联的任务、check、artifact 和 review 证据；
+仍不是最终完成证明。
 每次评估只扫描一次工作区，不写规划状态、执行账本或任务记录，不刷新 baseline，也不替你跑命令：
 
 | 返回内容 | 含义 |
 | --- | --- |
-| `evaluation_only: true`、`state_changed: false` | 本次仅评估，不改变状态 |
+| `evaluation_only: true`、`state_changed: false` | 本次仅评估，不改变状态；`evaluation_scope` 为 `planning_structure_and_current_snapshot_evidence` |
 | `assessment: structure_blocked` | criteria、Goal→Plan 关联、步骤、任务关联或任务记录存在未满足项；具体原因见 `blockers` |
 | `assessment: evidence_blocked` | 结构满足，但有必需证据在当前快照上不成立；原因见 `blockers` |
-| `assessment: evidence_not_assessed` | 上述检查未发现阻塞；审查仍未核验 |
+| `assessment: evidence_satisfied` | 结构满足，所有必需证据在当前快照上 `pass`；不等于 Goal 已验收 |
+| `formal_completion: false`、`formal_completion_note` | 始终为 `false`：正式完成与人工批准不在这里判定 |
 | `snapshot` | 本次评估时的 `branch`、`head`、`fingerprint`，所有证据都对它核对 |
 | `tasks[].evidence`、`requirements[].evidence` | 证据结论：`pass`、`fail`、`not_run`、`blocked`、`unknown`，非 `pass` 带 `code`；要求的 `verified` 只在 `pass` 时为 `true` |
 | `evidence_assessment.verification_refs` | 显式关联任务的已有验证记录 ID |
-| `evidence_assessment.status: not_assessed`、`gaps` | 明示当前缺少的证据核验能力，不能当作“已完成”或“可自动验收” |
+| `evidence_assessment.status`、`gaps` | `satisfied` 或 `blocked`；`gaps` 列出仍没覆盖的项：没声明 check 时 `required_checks_not_declared`，有 waiver 时 `waivers_not_approved`，有 review 时 `review_not_assessed` |
 
 Goal 检查验收条目及显式关联的 Plan；Plan 检查步骤及未撤销的 task 关联，不会拿执行账本里的
 “最近任务”代替关联。读取任务前验证 ID 格式，读取后核对任务 ID 与 workspace ID；缺失、
@@ -1438,7 +1440,7 @@ artifact 的 `path` 只做词法校验：必须是 `/` 分隔的相对路径，�
 自带 `source`；waiver 经 MCP 只能申请，回包固定 `approved: false`，人工批准入口留给后续切片。
 
 completion 回包每个 Plan 仍给 `task_ids`，但只从未撤销的 task 关联推导；另给 `requirements`
-列表（`verified: false`）。关联目标后来被删或 criterion 不存在时，读时返回
+列表（每项带 `evidence`，`verified` 只在 `pass` 时为 `true`）。关联目标后来被删或 criterion 不存在时，读时返回
 `LINK_TARGET_NOT_FOUND` / `LINK_CRITERION_NOT_FOUND`，Plan 已归档或取消仍照常报告并带
 `target_status`；`plan_revision` 只记录供后续核验，不因 Plan 更新自动判过期。waiver 带
 `requirement_status`，所豁免的要求已撤销或不存在时为 `revoked`，并返回阻塞
@@ -1465,7 +1467,11 @@ artifact 要求看现在工作区里那个相对路径：不存在报 `ARTIFACT_
 目录链接解析到工作区外，报 `ARTIFACT_OUTSIDE_WORKSPACE`；不是普通文件（比如目录）报
 `ARTIFACT_NOT_FILE`，都是 `fail`；读不了元数据报 `unknown`；工作区内存在的普通文件 `pass`，
 带 `bytes`。不读文件内容，也不判断它是谁生成的。必需 artifact 不是 `pass` 时进 `blockers`，
-`required: false` 只报告。现有人工
+`required: false` 只报告。
+
+review 要求暂时都报 `unknown`（`REVIEW_NOT_ASSESSABLE`）：审查记录还没有来源，说不出它对应哪份
+快照，必需 review 因此一直阻塞。waiver 仍只是申请（`approved: false`），不改变被豁免要求的
+结论，也不能抵掉任何阻塞。现有人工
 `request_review` / `accept` / Harness `finish` 行为保持；本能力是
 [RFC-0017 的 A1.1–A1.3](rfc/0017-main-bot-and-channel-orchestration.md)，正式完成门槛由后续
 A1.4 交付。

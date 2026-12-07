@@ -838,7 +838,8 @@ mod tests {
         assert!(!gaps.contains(&json!("required_checks_not_declared")));
         assert!(gaps.contains(&json!("waivers_not_approved")));
         assert!(!gaps.contains(&json!("current_snapshot_not_checked")));
-        assert_eq!(report["evidence_assessment"]["status"], "not_assessed");
+        assert_eq!(report["evidence_assessment"]["status"], "blocked");
+        assert_eq!(report["formal_completion"], false);
     }
 
     #[test]
