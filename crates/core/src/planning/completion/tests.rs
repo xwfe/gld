@@ -202,6 +202,12 @@ fn requirement_evidence<'a>(report: &'a Value, link_id: &str) -> &'a Value {
         .unwrap_or_else(|| panic!("no requirement {link_id}: {report}"))["evidence"]
 }
 
+fn artifact_link(plan_id: &str, path: &str) -> PlanningLink {
+    let mut link = requirement_link(plan_id, PlanningLinkKind::Artifact);
+    link.path = Some(path.to_string());
+    link
+}
+
 fn codes(report: &Value) -> Vec<&str> {
     report["blockers"]
         .as_array()
@@ -644,4 +650,79 @@ fn check_evidence_is_unknown_when_a_task_log_is_unreadable() {
         requirement_evidence(&f.report(), &id),
         &json!({"status": "unknown", "code": "EVIDENCE_LOG_UNREADABLE"})
     );
+}
+
+#[test]
+fn artifact_evidence_requires_a_regular_file_in_the_workspace() {
+    let mut f = Fixture::new();
+    f.verified_task(|_| {});
+    let plan_id = f.state.plans[0].id.clone();
+    let root = f.workspace.path();
+    fs::create_dir_all(root.join("dist/site")).unwrap();
+    fs::write(root.join("dist/report.html"), "<html></html>").unwrap();
+    let present = artifact_link(&plan_id, "dist/report.html");
+    let missing = artifact_link(&plan_id, "dist/missing.html");
+    let directory = artifact_link(&plan_id, "dist/site");
+    let mut optional = artifact_link(&plan_id, "dist/optional.html");
+    optional.required = Some(false);
+    let ids = [
+        present.id.clone(),
+        missing.id.clone(),
+        directory.id.clone(),
+        optional.id.clone(),
+    ];
+    f.state
+        .links
+        .extend([present, missing, directory, optional]);
+    let report = f.report();
+    assert_eq!(requirement_evidence(&report, &ids[0])["status"], "pass");
+    assert_eq!(
+        requirement_evidence(&report, &ids[1]),
+        &json!({"status": "fail", "code": "ARTIFACT_MISSING"})
+    );
+    assert_eq!(
+        requirement_evidence(&report, &ids[2]),
+        &json!({"status": "fail", "code": "ARTIFACT_NOT_FILE"})
+    );
+    assert_eq!(
+        requirement_evidence(&report, &ids[3])["code"],
+        "ARTIFACT_MISSING"
+    );
+    assert_eq!(
+        codes(&report),
+        ["ARTIFACT_MISSING", "ARTIFACT_NOT_FILE"],
+        "{report}"
+    );
+
+    fs::remove_file(root.join("dist/report.html")).unwrap();
+    assert_eq!(
+        requirement_evidence(&f.report(), &ids[0])["code"],
+        "ARTIFACT_MISSING"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn artifact_evidence_rejects_symlinks_out_of_the_workspace() {
+    let mut f = Fixture::new();
+    f.verified_task(|_| {});
+    let plan_id = f.state.plans[0].id.clone();
+    let outside = tempfile::tempdir().unwrap();
+    fs::write(outside.path().join("report.html"), "outside").unwrap();
+    let root = f.workspace.path();
+    std::os::unix::fs::symlink(outside.path().join("report.html"), root.join("report.html"))
+        .unwrap();
+    std::os::unix::fs::symlink(outside.path(), root.join("linked")).unwrap();
+    let file_link = artifact_link(&plan_id, "report.html");
+    let dir_link = artifact_link(&plan_id, "linked/report.html");
+    let ids = [file_link.id.clone(), dir_link.id.clone()];
+    f.state.links.extend([file_link, dir_link]);
+    let report = f.report();
+    for id in &ids {
+        assert_eq!(
+            requirement_evidence(&report, id),
+            &json!({"status": "fail", "code": "ARTIFACT_OUTSIDE_WORKSPACE"}),
+            "{report}"
+        );
+    }
 }

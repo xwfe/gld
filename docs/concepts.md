@@ -1403,7 +1403,7 @@ Agent 或模型。
 | `evaluation_only: true`、`state_changed: false` | 本次仅评估，不改变状态 |
 | `assessment: structure_blocked` | criteria、Goal→Plan 关联、步骤、任务关联或任务记录存在未满足项；具体原因见 `blockers` |
 | `assessment: evidence_blocked` | 结构满足，但有必需证据在当前快照上不成立；原因见 `blockers` |
-| `assessment: evidence_not_assessed` | 上述检查未发现阻塞；审查和产物仍未核验 |
+| `assessment: evidence_not_assessed` | 上述检查未发现阻塞；审查仍未核验 |
 | `snapshot` | 本次评估时的 `branch`、`head`、`fingerprint`，所有证据都对它核对 |
 | `tasks[].evidence`、`requirements[].evidence` | 证据结论：`pass`、`fail`、`not_run`、`blocked`、`unknown`，非 `pass` 带 `code`；要求的 `verified` 只在 `pass` 时为 `true` |
 | `evidence_assessment.verification_refs` | 显式关联任务的已有验证记录 ID |
@@ -1459,7 +1459,13 @@ check 要求只按命令原文（去掉首尾空白后完全相同）匹配目�
 匹配记录就 `pass`（取最新那条）；匹配到的都不成立报 `fail`，`code` 取最新一条的原因；涉及的任务
 记录或事件日志读不了报 `unknown`；没有匹配记录报 `not_run`（`CHECK_NOT_RUN`）。`finish` 拒收的
 命令（非零退出、运行期间 gld 写过工作区）没有验收记录，所以匹配它的 check 只会是 `not_run`。
-必需 check 不是 `pass` 时进 `blockers`，`required: false` 只报告。现有人工
+必需 check 不是 `pass` 时进 `blockers`，`required: false` 只报告。
+
+artifact 要求看现在工作区里那个相对路径：不存在报 `ARTIFACT_MISSING`；本身是符号链接，或经过
+目录链接解析到工作区外，报 `ARTIFACT_OUTSIDE_WORKSPACE`；不是普通文件（比如目录）报
+`ARTIFACT_NOT_FILE`，都是 `fail`；读不了元数据报 `unknown`；工作区内存在的普通文件 `pass`，
+带 `bytes`。不读文件内容，也不判断它是谁生成的。必需 artifact 不是 `pass` 时进 `blockers`，
+`required: false` 只报告。现有人工
 `request_review` / `accept` / Harness `finish` 行为保持；本能力是
 [RFC-0017 的 A1.1–A1.3](rfc/0017-main-bot-and-channel-orchestration.md)，正式完成门槛由后续
 A1.4 交付。

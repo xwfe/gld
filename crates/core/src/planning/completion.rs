@@ -4,6 +4,8 @@
 //! 只有在现在这份内容上仍然成立才算证据。
 
 use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::io::ErrorKind;
 
 use serde_json::{json, Value};
 
@@ -251,6 +253,8 @@ impl Assessment<'_> {
             PlanningLinkKind::Artifact => {
                 value["title"] = json!(link.title);
                 value["path"] = json!(link.path);
+                let evidence = self.artifact_evidence(link);
+                self.attach_evidence(&mut value, link, evidence);
             }
             PlanningLinkKind::Waiver => {
                 value["requirement_id"] = json!(link.requirement_id);
@@ -326,6 +330,39 @@ impl Assessment<'_> {
             return record_evidence("fail", Some(code), record);
         }
         evidence("not_run", Some("CHECK_NOT_RUN"))
+    }
+
+    /// 产物要求只看现在工作区里那个路径：必须是工作区内的普通文件，不跟随符号链接。
+    fn artifact_evidence(&self, link: &PlanningLink) -> Value {
+        let Some(path) = link.path.as_deref() else {
+            return evidence("unknown", Some("ARTIFACT_PATH_MISSING"));
+        };
+        let root = self.harness.workspace_root();
+        let full = root.join(path);
+        let metadata = match fs::symlink_metadata(&full) {
+            Ok(metadata) => metadata,
+            Err(error)
+                if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) =>
+            {
+                return evidence("fail", Some("ARTIFACT_MISSING"))
+            }
+            Err(_) => return evidence("unknown", Some("ARTIFACT_UNREADABLE")),
+        };
+        if metadata.file_type().is_symlink() {
+            return evidence("fail", Some("ARTIFACT_OUTSIDE_WORKSPACE"));
+        }
+        let (Ok(root), Ok(full)) = (root.canonicalize(), full.canonicalize()) else {
+            return evidence("unknown", Some("ARTIFACT_UNREADABLE"));
+        };
+        if !full.starts_with(&root) {
+            return evidence("fail", Some("ARTIFACT_OUTSIDE_WORKSPACE"));
+        }
+        if !metadata.is_file() {
+            return evidence("fail", Some("ARTIFACT_NOT_FILE"));
+        }
+        let mut value = evidence("pass", None);
+        value["bytes"] = json!(metadata.len());
+        value
     }
 
     /// 目标下未撤销 task 关联的任务：Plan 目标取该 Plan；Goal 目标取它关联的各 Plan。
@@ -613,7 +650,6 @@ fn evidence_gaps(assessment: &Assessment<'_>) -> Vec<&'static str> {
             "waivers_not_declared"
         },
         "review_not_assessed",
-        "artifacts_not_assessed",
     ]);
     gaps
 }
