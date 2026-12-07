@@ -6,6 +6,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::ErrorKind;
+use std::path::{Component, Path};
 
 use serde_json::{json, Value};
 
@@ -339,31 +340,38 @@ impl Assessment<'_> {
         evidence("not_run", Some("CHECK_NOT_RUN"))
     }
 
-    /// 产物要求只看现在工作区里那个路径：必须是工作区内的普通文件，不跟随符号链接。
+    /// 产物要求只看现在工作区里那个路径：必须是工作区内的普通文件。
+    ///
+    /// 从工作区根一段一段往下看，任何一段是符号链接就停，不跟随：先跟随再查边界的话，
+    /// 工作区外的路径存在与否会得到不同结论，completion 就成了探测工作区外文件的口子。
     fn artifact_evidence(&self, link: &PlanningLink) -> Value {
         let Some(path) = link.path.as_deref() else {
             return evidence("unknown", Some("ARTIFACT_PATH_MISSING"));
         };
-        let root = self.harness.workspace_root();
-        let full = root.join(path);
-        let metadata = match fs::symlink_metadata(&full) {
-            Ok(metadata) => metadata,
-            Err(error)
-                if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) =>
-            {
-                return evidence("fail", Some("ARTIFACT_MISSING"))
+        let mut full = self.harness.workspace_root().to_path_buf();
+        let mut metadata = None;
+        for part in Path::new(path).components() {
+            let Component::Normal(part) = part else {
+                return evidence("fail", Some("ARTIFACT_OUTSIDE_WORKSPACE"));
+            };
+            full.push(part);
+            let current = match fs::symlink_metadata(&full) {
+                Ok(current) => current,
+                Err(error)
+                    if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) =>
+                {
+                    return evidence("fail", Some("ARTIFACT_MISSING"))
+                }
+                Err(_) => return evidence("unknown", Some("ARTIFACT_UNREADABLE")),
+            };
+            if current.file_type().is_symlink() {
+                return evidence("fail", Some("ARTIFACT_OUTSIDE_WORKSPACE"));
             }
-            Err(_) => return evidence("unknown", Some("ARTIFACT_UNREADABLE")),
-        };
-        if metadata.file_type().is_symlink() {
-            return evidence("fail", Some("ARTIFACT_OUTSIDE_WORKSPACE"));
+            metadata = Some(current);
         }
-        let (Ok(root), Ok(full)) = (root.canonicalize(), full.canonicalize()) else {
-            return evidence("unknown", Some("ARTIFACT_UNREADABLE"));
+        let Some(metadata) = metadata else {
+            return evidence("unknown", Some("ARTIFACT_PATH_MISSING"));
         };
-        if !full.starts_with(&root) {
-            return evidence("fail", Some("ARTIFACT_OUTSIDE_WORKSPACE"));
-        }
         if !metadata.is_file() {
             return evidence("fail", Some("ARTIFACT_NOT_FILE"));
         }

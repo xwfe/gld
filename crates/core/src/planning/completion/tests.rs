@@ -714,10 +714,21 @@ fn artifact_evidence_rejects_symlinks_out_of_the_workspace() {
     std::os::unix::fs::symlink(outside.path().join("report.html"), root.join("report.html"))
         .unwrap();
     std::os::unix::fs::symlink(outside.path(), root.join("linked")).unwrap();
-    let file_link = artifact_link(&plan_id, "report.html");
-    let dir_link = artifact_link(&plan_id, "linked/report.html");
-    let ids = [file_link.id.clone(), dir_link.id.clone()];
-    f.state.links.extend([file_link, dir_link]);
+    fs::create_dir(root.join("inner")).unwrap();
+    fs::write(root.join("inner/report.html"), "inside").unwrap();
+    std::os::unix::fs::symlink(root.join("inner"), root.join("inner-link")).unwrap();
+    // 工作区外存在与不存在的路径必须得到同一个结论，否则 completion 能用来探测工作区外的文件；
+    // 链接不跟随，指回工作区内的也一样拒。
+    let links = [
+        "report.html",
+        "linked/report.html",
+        "linked/missing.html",
+        "linked/missing/deeper.html",
+        "inner-link/report.html",
+    ]
+    .map(|path| artifact_link(&plan_id, path));
+    let ids = links.clone().map(|link| link.id);
+    f.state.links.extend(links);
     let report = f.report();
     for id in &ids {
         assert_eq!(

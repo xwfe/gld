@@ -1463,8 +1463,8 @@ check 要求只按命令原文（去掉首尾空白后完全相同）匹配目�
 命令（非零退出、运行期间 gld 写过工作区）没有验收记录，所以匹配它的 check 只会是 `not_run`。
 必需 check 不是 `pass` 时进 `blockers`，`required: false` 只报告。
 
-artifact 要求看现在工作区里那个相对路径：不存在报 `ARTIFACT_MISSING`；本身是符号链接，或经过
-目录链接解析到工作区外，报 `ARTIFACT_OUTSIDE_WORKSPACE`；不是普通文件（比如目录）报
+artifact 要求看现在工作区里那个相对路径：不存在报 `ARTIFACT_MISSING`；路径上任何一段是符号链接
+（不跟随，指向哪里都一样）报 `ARTIFACT_OUTSIDE_WORKSPACE`，所以工作区外的文件存在与否不会影响结论；不是普通文件（比如目录）报
 `ARTIFACT_NOT_FILE`，都是 `fail`；读不了元数据报 `unknown`；工作区内存在的普通文件 `pass`，
 带 `bytes`。不读文件内容，也不判断它是谁生成的。必需 artifact 不是 `pass` 时进 `blockers`，
 `required: false` 只报告。
