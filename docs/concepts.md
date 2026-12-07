@@ -1424,7 +1424,8 @@ v2，`state` / `completion` 查询不回写。schema 2 文件若仍带非空 `ta
 `revoke_requirement` 声明或撤销 check、review、artifact、waiver 要求。目标只能是同一项目里
 已存在的 Plan 或 Goal（可带 Goal 的 criterion）；`link_task` 先校验任务 ID 格式（不合格式返回
 `TASK_RECORD_MISMATCH`，不读任何文件）再读 Harness 记录；写入前核对引用，重复声明同一内容幂等且不再
-推进 revision，撤销后同键再声明会新建记录。`required` 只接受布尔，waiver 不接受该字段。
+推进 revision，撤销后同键再声明会新建记录。这四个动作不写执行账本（`execution`），重复或失败的
+声明不改 `state.json`。`required` 只接受布尔，waiver 不接受该字段。
 artifact 的 `path` 只做词法校验：必须是 `/` 分隔的相对路径，拒绝绝对路径、盘符/UNC、`..`
 和空段，统一存成规范相对路径，不要求文件或父目录已存在。waiver 的 `requirement_id` 必须指向
 同一 target 下未撤销的 check、review 或 artifact 关联。`source` 由调用方身份推导，调用方不能
