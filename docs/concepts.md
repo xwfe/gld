@@ -1403,9 +1403,9 @@ Agent 或模型。
 | `evaluation_only: true`、`state_changed: false` | 本次仅评估，不改变状态 |
 | `assessment: structure_blocked` | criteria、Goal→Plan 关联、步骤、任务关联或任务记录存在未满足项；具体原因见 `blockers` |
 | `assessment: evidence_blocked` | 结构满足，但有必需证据在当前快照上不成立；原因见 `blockers` |
-| `assessment: evidence_not_assessed` | 上述检查未发现阻塞；检查结果、审查和产物仍未核验 |
+| `assessment: evidence_not_assessed` | 上述检查未发现阻塞；审查和产物仍未核验 |
 | `snapshot` | 本次评估时的 `branch`、`head`、`fingerprint`，所有证据都对它核对 |
-| `tasks[].evidence` | 任务证据结论：`pass`、`fail`、`not_run`、`blocked`、`unknown`，非 `pass` 带 `code` |
+| `tasks[].evidence`、`requirements[].evidence` | 证据结论：`pass`、`fail`、`not_run`、`blocked`、`unknown`，非 `pass` 带 `code`；要求的 `verified` 只在 `pass` 时为 `true` |
 | `evidence_assessment.verification_refs` | 显式关联任务的已有验证记录 ID |
 | `evidence_assessment.status: not_assessed`、`gaps` | 明示当前缺少的证据核验能力，不能当作“已完成”或“可自动验收” |
 
@@ -1451,7 +1451,15 @@ completion 回包每个 Plan 仍给 `task_ids`，但只从未撤销的 task 关�
 失败或退出码不是 0 报 `EVIDENCE_FAILED`，之后改了文件、换了分支或 HEAD 往回走报
 `EVIDENCE_STALE`，都是 `fail`；只多了提交、文件没变照样 `pass`，和 `finish` 的规则一致。
 `changed_during_run` 原样报告，不拒收。必需任务的证据不是 `pass` 时进 `blockers`（结构上已报的
-问题不重复报）；`required: false` 的任务照常报告结论，不阻塞。现有人工
+问题不重复报）；`required: false` 的任务照常报告结论，不阻塞。
+
+check 要求只按命令原文（去掉首尾空白后完全相同）匹配目标下关联任务已接受的验收记录，completion
+不替你跑命令：Plan 目标看该 Plan 的 task 关联，Goal 目标看它各个 Plan 的 task 关联。只写
+`title` 没写 `command` 报 `unknown`（`CHECK_COMMAND_UNDECLARED`）；有一条在当前快照上仍成立的
+匹配记录就 `pass`（取最新那条）；匹配到的都不成立报 `fail`，`code` 取最新一条的原因；涉及的任务
+记录或事件日志读不了报 `unknown`；没有匹配记录报 `not_run`（`CHECK_NOT_RUN`）。`finish` 拒收的
+命令（非零退出、运行期间 gld 写过工作区）没有验收记录，所以匹配它的 check 只会是 `not_run`。
+必需 check 不是 `pass` 时进 `blockers`，`required: false` 只报告。现有人工
 `request_review` / `accept` / Harness `finish` 行为保持；本能力是
 [RFC-0017 的 A1.1–A1.3](rfc/0017-main-bot-and-channel-orchestration.md)，正式完成门槛由后续
 A1.4 交付。

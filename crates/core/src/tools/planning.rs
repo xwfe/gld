@@ -828,14 +828,14 @@ mod tests {
             ["completion"]
             .clone();
         let requirements = report["requirements"].as_array().unwrap();
-        assert!(requirements
-            .iter()
-            .any(|item| item["kind"] == "check" && item["verified"] == false));
+        assert!(requirements.iter().any(|item| item["kind"] == "check"
+            && item["verified"] == false
+            && item["evidence"]["code"] == "CHECK_NOT_RUN"));
         assert!(requirements
             .iter()
             .any(|item| item["kind"] == "waiver" && item["approved"] == false));
         let gaps = report["evidence_assessment"]["gaps"].as_array().unwrap();
-        assert!(gaps.contains(&json!("required_checks_not_verified")));
+        assert!(!gaps.contains(&json!("required_checks_not_declared")));
         assert!(gaps.contains(&json!("waivers_not_approved")));
         assert!(!gaps.contains(&json!("current_snapshot_not_checked")));
         assert_eq!(report["evidence_assessment"]["status"], "not_assessed");

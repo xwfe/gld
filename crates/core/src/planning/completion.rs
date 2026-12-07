@@ -244,6 +244,8 @@ impl Assessment<'_> {
             PlanningLinkKind::Check => {
                 value["title"] = json!(link.title);
                 value["command"] = json!(link.command);
+                let evidence = self.check_evidence(link);
+                self.attach_evidence(&mut value, link, evidence);
             }
             PlanningLinkKind::Review => value["title"] = json!(link.title),
             PlanningLinkKind::Artifact => {
@@ -268,6 +270,93 @@ impl Assessment<'_> {
             PlanningLinkKind::Task => {}
         }
         self.requirements.push(value);
+    }
+
+    /// 把证据结论挂到要求上；必需要求不是 `pass` 时报证据阻塞。
+    fn attach_evidence(&mut self, value: &mut Value, link: &PlanningLink, evidence: Value) {
+        let passed = evidence["status"] == "pass";
+        if !passed && link.required != Some(false) {
+            self.evidence_blockers.push(json!({
+                "code": evidence["code"], "kind": "link", "id": link.id
+            }));
+        }
+        value["verified"] = json!(passed);
+        value["evidence"] = evidence;
+    }
+
+    /// 检查要求只按命令原文匹配目标下关联任务已接受的验收记录，不替调用方跑命令。
+    fn check_evidence(&mut self, link: &PlanningLink) -> Value {
+        let Some(command) = link
+            .command
+            .as_deref()
+            .map(str::trim)
+            .filter(|command| !command.is_empty())
+        else {
+            return evidence("unknown", Some("CHECK_COMMAND_UNDECLARED"));
+        };
+        let mut matched = Vec::new();
+        let mut unreadable = None;
+        for task_id in self.target_task_ids(&link.target) {
+            match self.records(&task_id) {
+                Ok(records) => matched.extend(
+                    records
+                        .into_iter()
+                        .filter(|record| record.command.trim() == command),
+                ),
+                Err(code) => {
+                    unreadable.get_or_insert(code);
+                }
+            }
+        }
+        matched.sort_by_key(|record| record.created_at.parse::<u128>().unwrap_or(0));
+        let mut newest_failure = None;
+        for record in matched.iter().rev() {
+            match self.harness.record_freshness(record, &self.current) {
+                Ok(()) => return record_evidence("pass", None, record),
+                Err(code) => {
+                    newest_failure.get_or_insert((code, record));
+                }
+            }
+        }
+        // 读不了的任务里可能正好有通过的记录，不能说它失败或没跑。
+        if let Some(code) = unreadable {
+            return evidence("unknown", Some(code));
+        }
+        if let Some((code, record)) = newest_failure {
+            return record_evidence("fail", Some(code), record);
+        }
+        evidence("not_run", Some("CHECK_NOT_RUN"))
+    }
+
+    /// 目标下未撤销 task 关联的任务：Plan 目标取该 Plan；Goal 目标取它关联的各 Plan。
+    fn target_task_ids(&self, target: &PlanningLinkTarget) -> Vec<String> {
+        let plan_ids: Vec<&str> = match (&target.plan_id, &target.goal_id) {
+            (Some(plan_id), _) => vec![plan_id.as_str()],
+            (None, Some(goal_id)) => self
+                .state
+                .goals
+                .iter()
+                .find(|goal| &goal.id == goal_id)
+                .map(|goal| goal.plan_ids.iter().map(String::as_str).collect())
+                .unwrap_or_default(),
+            (None, None) => Vec::new(),
+        };
+        let mut seen = HashSet::new();
+        self.state
+            .links
+            .iter()
+            .filter(|link| {
+                link.kind == PlanningLinkKind::Task && link.status == PlanningLinkStatus::Declared
+            })
+            .filter(|link| {
+                link.target
+                    .plan_id
+                    .as_deref()
+                    .is_some_and(|plan_id| plan_ids.contains(&plan_id))
+            })
+            .filter_map(|link| link.task_id.clone())
+            .filter(|task_id| seen.insert(task_id.clone()))
+            .collect()
     }
 
     fn check_link_target(&mut self, link: &PlanningLink) {
@@ -509,16 +598,15 @@ fn evidence_gaps(assessment: &Assessment<'_>) -> Vec<&'static str> {
         .requirements
         .iter()
         .any(|requirement| requirement["kind"] == "check");
+    let mut gaps = Vec::new();
+    if !checks {
+        gaps.push("required_checks_not_declared");
+    }
     let waivers = assessment
         .requirements
         .iter()
         .any(|requirement| requirement["kind"] == "waiver");
-    vec![
-        if checks {
-            "required_checks_not_verified"
-        } else {
-            "required_checks_not_declared"
-        },
+    gaps.extend([
         if waivers {
             "waivers_not_approved"
         } else {
@@ -526,7 +614,8 @@ fn evidence_gaps(assessment: &Assessment<'_>) -> Vec<&'static str> {
         },
         "review_not_assessed",
         "artifacts_not_assessed",
-    ]
+    ]);
+    gaps
 }
 
 pub(crate) fn valid_record_id(id: &str) -> bool {

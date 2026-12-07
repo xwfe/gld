@@ -14,6 +14,8 @@ use serde_json::{json, Value};
 
 /// 一定退出 0、会真起一个子进程（有 session_id）的命令。
 const PASSING: &str = "git --version";
+/// 不在任何 Git 仓库里跑也一定退出 128 的命令。
+const FAILING: &str = "git rev-parse --verify refs/heads/no-such-branch-for-gld-test";
 
 struct Fixture {
     ctx: ToolContext,
@@ -131,6 +133,52 @@ fn completion(fx: &Fixture) -> Value {
     planning(fx, json!({"action": "completion", "plan_id": fx.plan_id}))["completion"].clone()
 }
 
+fn declare_check(fx: &Fixture, command: &str) -> String {
+    planning(
+        fx,
+        json!({"action": "declare_requirement", "kind": "check", "plan_id": fx.plan_id,
+            "title": "check", "command": command}),
+    )["link"]["id"]
+        .as_str()
+        .expect("link id")
+        .to_string()
+}
+
+fn requirement_evidence<'a>(report: &'a Value, link_id: &str) -> &'a Value {
+    &report["requirements"]
+        .as_array()
+        .expect("requirements")
+        .iter()
+        .find(|item| item["link_id"] == link_id)
+        .unwrap_or_else(|| panic!("no requirement {link_id}: {report}"))["evidence"]
+}
+
+fn rejected_codes(output: &Value) -> Vec<String> {
+    output["error"]["details"]["rejected"]
+        .as_array()
+        .unwrap_or_else(|| panic!("没有 rejected：{output}"))
+        .iter()
+        .map(|item| item["code"].as_str().unwrap_or_default().to_string())
+        .collect()
+}
+
+#[cfg(unix)]
+fn wait_until_finished(ctx: &ToolContext, session: &str) -> Value {
+    for _ in 0..100 {
+        let read = call_tool(
+            ctx,
+            "read_output",
+            &json!({"output_ref": format!("session:{session}:stdout")}),
+        );
+        assert_eq!(read["ok"], true, "{read}");
+        if read["running"] == false {
+            return read;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    panic!("命令 5 秒还没结束");
+}
+
 fn task_evidence(report: &Value) -> &Value {
     &report["tasks"][0]["evidence"]
 }
@@ -203,4 +251,76 @@ fn branch_changes_and_head_rollbacks_make_task_evidence_stale() {
     git(&fx.workspace, &["reset", "-q", "--soft", "HEAD~1"]);
     let report = completion(&fx);
     assert_eq!(task_evidence(&report)["code"], "EVIDENCE_STALE", "{report}");
+}
+
+#[test]
+fn a_rejected_nonzero_exit_is_not_check_evidence() {
+    let fx = fixture();
+    let task_id = start_task(&fx.ctx);
+    let failed = session_id(&exec(&fx.ctx, FAILING));
+    let rejected = finish(&fx.ctx, &task_id, &[&failed]);
+    assert_eq!(rejected_codes(&rejected), ["EVIDENCE_FAILED"], "{rejected}");
+    let passed = session_id(&exec(&fx.ctx, PASSING));
+    assert_eq!(
+        finish(&fx.ctx, &task_id, &[&passed])["task"]["status"],
+        "completed"
+    );
+    link_task(&fx, &task_id);
+    let failing_check = declare_check(&fx, FAILING);
+    let passing_check = declare_check(&fx, PASSING);
+    let unrun_check = declare_check(&fx, "cargo test --locked");
+
+    let report = completion(&fx);
+    assert_eq!(
+        requirement_evidence(&report, &failing_check),
+        &json!({"status": "not_run", "code": "CHECK_NOT_RUN"}),
+        "{report}"
+    );
+    assert_eq!(
+        requirement_evidence(&report, &passing_check)["status"],
+        "pass"
+    );
+    assert_eq!(
+        requirement_evidence(&report, &unrun_check)["code"],
+        "CHECK_NOT_RUN"
+    );
+    assert_eq!(report["assessment"], "evidence_blocked");
+}
+
+/// 命令运行期间 gld 往工作区写过：finish 照旧拒收，completion 也不会把它当成通过。
+#[cfg(unix)]
+#[test]
+fn a_command_with_writes_during_its_run_stays_rejected() {
+    let fx = fixture();
+    let task_id = start_task(&fx.ctx);
+    let slow = "python3 -c \"import time; time.sleep(0.5)\"";
+    let output = call_tool(
+        &fx.ctx,
+        "exec_command",
+        &json!({"cmd": slow, "yield_time_ms": 0}),
+    );
+    let session = session_id(&output);
+    let patched = call_tool(
+        &fx.ctx,
+        "apply_patch",
+        &json!({"patch": "--- a/README.md\n+++ b/README.md\n@@\n-初始内容\n+改过\n"}),
+    );
+    assert_eq!(patched["ok"], true, "{patched}");
+    wait_until_finished(&fx.ctx, &session);
+    let rejected = finish(&fx.ctx, &task_id, &[&session]);
+    assert_eq!(rejected_codes(&rejected), ["EVIDENCE_STALE"], "{rejected}");
+    let passed = session_id(&exec(&fx.ctx, PASSING));
+    assert_eq!(
+        finish(&fx.ctx, &task_id, &[&passed])["task"]["status"],
+        "completed"
+    );
+    link_task(&fx, &task_id);
+    let check = declare_check(&fx, slow);
+
+    let report = completion(&fx);
+    assert_eq!(
+        requirement_evidence(&report, &check)["code"],
+        "CHECK_NOT_RUN",
+        "{report}"
+    );
 }

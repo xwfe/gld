@@ -179,6 +179,29 @@ fn find_file(dir: &Path, name: &str) -> Option<PathBuf> {
     None
 }
 
+fn requirement_link(plan_id: &str, kind: PlanningLinkKind) -> PlanningLink {
+    let mut link = task_link(plan_id, "unused");
+    link.kind = kind;
+    link.task_id = None;
+    link.title = Some("requirement".into());
+    link
+}
+
+fn check_link(plan_id: &str, command: Option<&str>) -> PlanningLink {
+    let mut link = requirement_link(plan_id, PlanningLinkKind::Check);
+    link.command = command.map(str::to_string);
+    link
+}
+
+fn requirement_evidence<'a>(report: &'a Value, link_id: &str) -> &'a Value {
+    &report["requirements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|requirement| requirement["link_id"] == link_id)
+        .unwrap_or_else(|| panic!("no requirement {link_id}: {report}"))["evidence"]
+}
+
 fn codes(report: &Value) -> Vec<&str> {
     report["blockers"]
         .as_array()
@@ -528,4 +551,97 @@ fn completion_evidence_checks_do_not_write_state_or_task_records() {
         task_before
     );
     assert_eq!(f.event_count(&task.id), events);
+}
+
+#[test]
+fn check_evidence_matches_command_text_against_linked_task_records() {
+    let mut f = Fixture::new();
+    f.verified_task(|_| {});
+    let plan_id = f.state.plans[0].id.clone();
+    let goal_id = f.state.goals[0].id.clone();
+    let matching = check_link(&plan_id, Some("  git --version "));
+    let mut on_goal = check_link(&plan_id, Some("git --version"));
+    on_goal.target = PlanningLinkTarget {
+        plan_id: None,
+        goal_id: Some(goal_id),
+        criterion_id: None,
+    };
+    let other = check_link(&plan_id, Some("cargo test"));
+    let ids = [matching.id.clone(), on_goal.id.clone(), other.id.clone()];
+    f.state.links.extend([matching, on_goal, other]);
+    let report = f.report();
+    for id in &ids[..2] {
+        let evidence = requirement_evidence(&report, id);
+        assert_eq!(evidence["status"], "pass", "{report}");
+        assert_eq!(evidence["command"], "git --version");
+    }
+    assert_eq!(
+        requirement_evidence(&report, &ids[2]),
+        &json!({"status": "not_run", "code": "CHECK_NOT_RUN"})
+    );
+    assert_eq!(codes(&report), ["CHECK_NOT_RUN"]);
+    assert_eq!(report["assessment"], "evidence_blocked");
+
+    fs::write(f.workspace.path().join("after.txt"), "changed later").unwrap();
+    let report = f.report();
+    assert_eq!(requirement_evidence(&report, &ids[0])["status"], "fail");
+    assert_eq!(
+        requirement_evidence(&report, &ids[0])["code"],
+        "EVIDENCE_STALE"
+    );
+}
+
+#[test]
+fn checks_without_commands_or_with_failed_records_do_not_pass() {
+    let mut f = Fixture::new();
+    f.verified_task(|record| record.passed = false);
+    let plan_id = f.state.plans[0].id.clone();
+    f.state.links.last_mut().unwrap().required = Some(false);
+    let title_only = check_link(&plan_id, None);
+    let failed = check_link(&plan_id, Some("git --version"));
+    let mut optional = check_link(&plan_id, Some("cargo test"));
+    optional.required = Some(false);
+    let ids = [
+        title_only.id.clone(),
+        failed.id.clone(),
+        optional.id.clone(),
+    ];
+    f.state.links.extend([title_only, failed, optional]);
+    let report = f.report();
+    assert_eq!(
+        requirement_evidence(&report, &ids[0]),
+        &json!({"status": "unknown", "code": "CHECK_COMMAND_UNDECLARED"})
+    );
+    assert_eq!(requirement_evidence(&report, &ids[1])["status"], "fail");
+    assert_eq!(
+        requirement_evidence(&report, &ids[1])["code"],
+        "EVIDENCE_FAILED"
+    );
+    assert_eq!(
+        requirement_evidence(&report, &ids[2])["code"],
+        "CHECK_NOT_RUN"
+    );
+    assert_eq!(
+        codes(&report),
+        ["CHECK_COMMAND_UNDECLARED", "EVIDENCE_FAILED"],
+        "{report}"
+    );
+}
+
+#[test]
+fn check_evidence_is_unknown_when_a_task_log_is_unreadable() {
+    let mut f = Fixture::new();
+    let task = f.verified_task(|_| {});
+    let plan_id = f.state.plans[0].id.clone();
+    let check = check_link(&plan_id, Some("git --version"));
+    let id = check.id.clone();
+    f.state.links.push(check);
+    let log = find_file(f.harness.store_root(), &format!("{}.jsonl", task.id)).unwrap();
+    let mut bytes = fs::read(&log).unwrap();
+    bytes.extend_from_slice(b"not json\n");
+    fs::write(&log, bytes).unwrap();
+    assert_eq!(
+        requirement_evidence(&f.report(), &id),
+        &json!({"status": "unknown", "code": "EVIDENCE_LOG_UNREADABLE"})
+    );
 }
