@@ -230,6 +230,16 @@ impl Assessment<'_> {
                 value["requirement_id"] = json!(link.requirement_id);
                 value["reason"] = json!(link.reason);
                 value["approved"] = json!(false);
+                let active = link.requirement_id.as_deref().is_some_and(|id| {
+                    self.state
+                        .links
+                        .iter()
+                        .any(|other| other.id == id && other.status == PlanningLinkStatus::Declared)
+                });
+                value["requirement_status"] = json!(if active { "declared" } else { "revoked" });
+                if !active {
+                    self.link_blocker("LINK_REQUIREMENT_NOT_FOUND", link);
+                }
             }
             PlanningLinkKind::Task => {}
         }

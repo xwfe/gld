@@ -310,3 +310,41 @@ fn optional_task_links_do_not_block_completion() {
     assert_eq!(entry["required"], false);
     assert_eq!(entry["task_status"], json!(optional.status));
 }
+
+#[test]
+fn waivers_for_revoked_requirements_are_blocked() {
+    let mut f = Fixture::new();
+    let plan_id = f.state.plans[0].id.clone();
+    let mut check = task_link(&plan_id, "unused");
+    check.kind = PlanningLinkKind::Check;
+    check.task_id = None;
+    check.title = Some("cargo test".into());
+    check.status = PlanningLinkStatus::Revoked;
+    let mut waiver = task_link(&plan_id, "unused");
+    waiver.kind = PlanningLinkKind::Waiver;
+    waiver.task_id = None;
+    waiver.required = None;
+    waiver.requirement_id = Some(check.id.clone());
+    waiver.reason = Some("accepted risk".into());
+    let waiver_id = waiver.id.clone();
+    f.state.links.extend([check, waiver]);
+    let report = f.report();
+    assert!(
+        report["blockers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|blocker| {
+                blocker["code"] == "LINK_REQUIREMENT_NOT_FOUND" && blocker["id"] == waiver_id
+            }),
+        "{report}"
+    );
+    let entry = report["requirements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|requirement| requirement["link_id"] == waiver_id)
+        .unwrap();
+    assert_eq!(entry["requirement_status"], "revoked");
+    assert_eq!(entry["approved"], false);
+}

@@ -1435,7 +1435,9 @@ artifact 的 `path` 只做词法校验：必须是 `/` 分隔的相对路径，�
 completion 回包每个 Plan 仍给 `task_ids`，但只从未撤销的 task 关联推导；另给 `requirements`
 列表（`verified: false`）。关联目标后来被删或 criterion 不存在时，读时返回
 `LINK_TARGET_NOT_FOUND` / `LINK_CRITERION_NOT_FOUND`，Plan 已归档或取消仍照常报告并带
-`target_status`；`plan_revision` 只记录供后续核验，不因 Plan 更新自动判过期。
+`target_status`；`plan_revision` 只记录供后续核验，不因 Plan 更新自动判过期。waiver 带
+`requirement_status`，所豁免的要求已撤销或不存在时为 `revoked`，并返回阻塞
+`LINK_REQUIREMENT_NOT_FOUND`。
 
 即使有 `latest_verification_id`，当前也只返回引用，不证明该记录对应最新代码。现有人工
 `request_review` / `accept` / Harness `finish` 行为保持；本能力是
