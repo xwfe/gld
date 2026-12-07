@@ -436,7 +436,7 @@ fn normalize_artifact_path(raw: &str) -> WorkspaceResult<String> {
     }
     let mut parts = Vec::new();
     for segment in raw.split('/') {
-        if segment.is_empty() || segment == ".." {
+        if segment.is_empty() || segment == ".." || segment.contains(':') {
             return Err(invalid());
         }
         if segment == "." {
@@ -879,6 +879,8 @@ mod tests {
             "C:/report.html",
             "\\\\server\\share\\report.html",
             "a//report.html",
+            "a/C:/report.html",
+            "report.html:stream",
         ] {
             assert_eq!(
                 declare_requirement(

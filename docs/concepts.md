@@ -1434,8 +1434,8 @@ v2，`state` / `completion` 查询不回写。schema 2 文件若仍带非空 `ta
 推进 revision；同键但 `required` 或 `reason` 不同返回 `LINK_ALREADY_DECLARED`，要改先撤销再声明，
 撤销后同键再声明会新建记录。这四个动作不写执行账本（`execution`），重复或失败的
 声明不改 `state.json`。`required` 只接受布尔，waiver 不接受该字段。
-artifact 的 `path` 只做词法校验：必须是 `/` 分隔的相对路径，拒绝绝对路径、盘符/UNC、`..`
-和空段，统一存成规范相对路径，不要求文件或父目录已存在。waiver 的 `requirement_id` 必须指向
+artifact 的 `path` 只做词法校验：必须是 `/` 分隔的相对路径，拒绝绝对路径、盘符/UNC、`..`、
+空段和任何一段里的 `:`，统一存成规范相对路径，不要求文件或父目录已存在。waiver 的 `requirement_id` 必须指向
 同一 target 下未撤销的 check、review 或 artifact 关联。`source` 由调用方身份推导，调用方不能
 自带 `source`；waiver 经 MCP 只能申请，回包固定 `approved: false`，人工批准入口留给后续切片。
 
@@ -1467,7 +1467,7 @@ check 证据里不带密钥，但声明的 `command` 本身原样存进 `state.j
 必需 check 不是 `pass` 时进 `blockers`，`required: false` 只报告。
 
 artifact 要求看现在工作区里那个相对路径：不存在报 `ARTIFACT_MISSING`；路径上任何一段是符号链接
-（不跟随，指向哪里都一样）报 `ARTIFACT_OUTSIDE_WORKSPACE`，所以工作区外的文件存在与否不会影响结论；不是普通文件（比如目录）报
+（不跟随，指向哪里都一样）报 `ARTIFACT_OUTSIDE_WORKSPACE`，所以工作区外的文件存在与否不会影响结论；`state.json` 里的路径若有盘符、反斜杠、`.`/`..` 或空段（手改或旧版本写的），不论在哪个平台也报 `ARTIFACT_OUTSIDE_WORKSPACE`；不是普通文件（比如目录）报
 `ARTIFACT_NOT_FILE`，都是 `fail`；读不了元数据报 `unknown`；工作区内存在的普通文件 `pass`，
 带 `bytes`。不读文件内容，也不判断它是谁生成的。必需 artifact 不是 `pass` 时进 `blockers`，
 `required: false` 只报告。

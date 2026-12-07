@@ -740,6 +740,35 @@ fn artifact_evidence_rejects_symlinks_out_of_the_workspace() {
 }
 
 #[test]
+fn artifact_evidence_rejects_paths_that_are_not_plain_relative_segments() {
+    let mut f = Fixture::new();
+    f.verified_task(|_| {});
+    let plan_id = f.state.plans[0].id.clone();
+    // state.json 可能被手改或来自旧版本；在 Windows 上中间一段 `C:` 会让 push 换掉整条路径，
+    // 所以不管在哪个平台，带盘符、反斜杠、`.`/`..` 或空段的路径一律按工作区外处理。
+    let links = [
+        "a/C:/report.html",
+        "C:report.html",
+        "a\\..\\report.html",
+        "/report.html",
+        "../report.html",
+        "a/./report.html",
+        "a//report.html",
+    ]
+    .map(|path| artifact_link(&plan_id, path));
+    let ids = links.clone().map(|link| link.id);
+    f.state.links.extend(links);
+    let report = f.report();
+    for id in &ids {
+        assert_eq!(
+            requirement_evidence(&report, id),
+            &json!({"status": "fail", "code": "ARTIFACT_OUTSIDE_WORKSPACE"}),
+            "{report}"
+        );
+    }
+}
+
+#[test]
 fn reviews_are_not_assessable_and_waivers_never_satisfy_them() {
     let mut f = Fixture::new();
     f.verified_task(|_| {});

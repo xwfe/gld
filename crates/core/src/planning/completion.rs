@@ -353,10 +353,10 @@ impl Assessment<'_> {
         };
         let mut full = self.harness.workspace_root().to_path_buf();
         let mut metadata = None;
-        for part in Path::new(path).components() {
-            let Component::Normal(part) = part else {
-                return evidence("fail", Some("ARTIFACT_OUTSIDE_WORKSPACE"));
-            };
+        if !path.split('/').all(plain_segment) {
+            return evidence("fail", Some("ARTIFACT_OUTSIDE_WORKSPACE"));
+        }
+        for part in path.split('/') {
             full.push(part);
             let current = match fs::symlink_metadata(&full) {
                 Ok(current) => current,
@@ -681,3 +681,14 @@ pub(crate) fn valid_record_id(id: &str) -> bool {
 
 #[cfg(test)]
 mod tests;
+
+/// 产物路径的一段只能是本平台上的一个普通文件名。盘符、反斜杠、`.`/`..` 和空段都不算：
+/// 在 Windows 上中间一段 `C:` 会让 `PathBuf::push` 换掉整条路径，跑到工作区外。
+fn plain_segment(part: &str) -> bool {
+    !part.is_empty()
+        && !part.contains([':', '\\'])
+        && matches!(
+            Path::new(part).components().collect::<Vec<_>>()[..],
+            [Component::Normal(normal)] if normal == part
+        )
+}
