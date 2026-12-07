@@ -837,7 +837,7 @@ mod tests {
         let gaps = report["evidence_assessment"]["gaps"].as_array().unwrap();
         assert!(gaps.contains(&json!("required_checks_not_verified")));
         assert!(gaps.contains(&json!("waivers_not_approved")));
-        assert!(gaps.contains(&json!("current_snapshot_not_checked")));
+        assert!(!gaps.contains(&json!("current_snapshot_not_checked")));
         assert_eq!(report["evidence_assessment"]["status"], "not_assessed");
     }
 

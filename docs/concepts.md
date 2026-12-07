@@ -1395,14 +1395,18 @@ Agent 或模型。
 `planning_state` 查询，不能因此调用整个 `planning_manage`；默认 compact 工具集没有新增
 `planning_state`。
 
-当前检查的是 **规划结构和已有记录引用**，不是最终完成证明：
+当前检查规划结构，并在**当前工作区快照**上核对关联任务的验收记录；仍不是最终完成证明。
+每次评估只扫描一次工作区，不写规划状态、执行账本或任务记录，不刷新 baseline，也不替你跑命令：
 
 | 返回内容 | 含义 |
 | --- | --- |
 | `evaluation_only: true`、`state_changed: false` | 本次仅评估，不改变状态 |
 | `assessment: structure_blocked` | criteria、Goal→Plan 关联、步骤、任务关联或任务记录存在未满足项；具体原因见 `blockers` |
-| `assessment: evidence_not_assessed` | 上述结构检查未发现阻塞；当前快照、检查结果、审查和产物仍未核验 |
-| `tasks`、`evidence_assessment.verification_refs` | 显式关联任务的状态及已有验证记录 ID，仅供后续核验引用 |
+| `assessment: evidence_blocked` | 结构满足，但有必需证据在当前快照上不成立；原因见 `blockers` |
+| `assessment: evidence_not_assessed` | 上述检查未发现阻塞；检查结果、审查和产物仍未核验 |
+| `snapshot` | 本次评估时的 `branch`、`head`、`fingerprint`，所有证据都对它核对 |
+| `tasks[].evidence` | 任务证据结论：`pass`、`fail`、`not_run`、`blocked`、`unknown`，非 `pass` 带 `code` |
+| `evidence_assessment.verification_refs` | 显式关联任务的已有验证记录 ID |
 | `evidence_assessment.status: not_assessed`、`gaps` | 明示当前缺少的证据核验能力，不能当作“已完成”或“可自动验收” |
 
 Goal 检查验收条目及显式关联的 Plan；Plan 检查步骤及未撤销的 task 关联，不会拿执行账本里的
@@ -1440,10 +1444,17 @@ completion 回包每个 Plan 仍给 `task_ids`，但只从未撤销的 task 关�
 `requirement_status`，所豁免的要求已撤销或不存在时为 `revoked`，并返回阻塞
 `LINK_REQUIREMENT_NOT_FOUND`。
 
-即使有 `latest_verification_id`，当前也只返回引用，不证明该记录对应最新代码。现有人工
+任务证据取任务 `latest_verification_id` 指向的那条已接受记录，在当前快照上重新核对：任务未
+`completed` 或仍有待执行步骤报 `blocked`；没有验证引用报 `not_run`；事件日志里找不到这条记录报
+`blocked`（`VERIFICATION_RECORD_NOT_FOUND`）；事件日志有读不了的行报 `unknown`
+（`EVIDENCE_LOG_UNREADABLE`），不当成没有证据。找到的记录命令为空报 `EVIDENCE_COMMAND_EMPTY`，
+失败或退出码不是 0 报 `EVIDENCE_FAILED`，之后改了文件、换了分支或 HEAD 往回走报
+`EVIDENCE_STALE`，都是 `fail`；只多了提交、文件没变照样 `pass`，和 `finish` 的规则一致。
+`changed_during_run` 原样报告，不拒收。必需任务的证据不是 `pass` 时进 `blockers`（结构上已报的
+问题不重复报）；`required: false` 的任务照常报告结论，不阻塞。现有人工
 `request_review` / `accept` / Harness `finish` 行为保持；本能力是
-[RFC-0017 的 A1.1](rfc/0017-main-bot-and-channel-orchestration.md)，当前快照证据核验和正式
-完成门槛分别由后续 A1.3–A1.4 交付。
+[RFC-0017 的 A1.1–A1.3](rfc/0017-main-bot-and-channel-orchestration.md)，正式完成门槛由后续
+A1.4 交付。
 
 已知限制：旧版 gld（v1 代码）读 v2 文件会忽略 `links`，再写一次就可能丢掉关联；降级到
 旧版本二进制前先确认没有需要保留的关联，必要时先升级回当前版本。
