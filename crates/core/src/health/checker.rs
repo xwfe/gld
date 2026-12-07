@@ -149,11 +149,22 @@ async fn check_json_field(client: &reqwest::Client, url: &str, field: &str) -> (
             }
             match response.json::<serde_json::Value>().await {
                 Ok(payload) => {
+                    // 反代把请求误转到别的 JSON 服务（比如 /mcp 的发现文档）时，
+                    // 光解析得动 JSON 不算数：关键字段必须真的在。
                     let value = payload
                         .get(field)
-                        .map(format_field_value)
-                        .unwrap_or_default();
-                    (true, format!("HTTP {}; {field}={value}", status.as_u16()))
+                        .filter(|value| !value.is_null() && value.as_str() != Some(""));
+                    let Some(value) = value else {
+                        return (false, format!("HTTP {}; 缺少字段 {field}", status.as_u16()));
+                    };
+                    (
+                        true,
+                        format!(
+                            "HTTP {}; {field}={}",
+                            status.as_u16(),
+                            format_field_value(value)
+                        ),
+                    )
                 }
                 Err(err) => (false, err.to_string()),
             }
@@ -250,6 +261,10 @@ async fn probe_with_retries(url: &str) -> (bool, String) {
 ///
 /// 两份元数据和 auth_type 无关：D18 之后每个监听器都无条件提供它们
 /// （发现和注册不需要已签发 token），配置写 bearer/noauth 也一样。
+/// 探测的 URL 和客户端实际访问的一致：受保护资源用 401 挑战里的
+/// `resource_metadata` 同一个构造（core::auth::discovery），授权服务器按
+/// RFC 8414 把 well-known 插到路径之前——公网基址带路径时（全局入口的
+/// `<入口>/hub`）客户端访问的是根级 `/.well-known/...`，不是 `/hub/.well-known/...`。
 pub async fn run_service_health_checks(local_endpoint: &str, public_base: &str) -> Vec<HealthItem> {
     let clients = Clients::new();
     let (local_ok, local_detail) = check_url(clients.for_url(local_endpoint), local_endpoint).await;
@@ -277,7 +292,7 @@ pub async fn run_service_health_checks(local_endpoint: &str, public_base: &str) 
         public_detail,
         "检查隧道是否已连接（gld status），或公网地址是否写对。",
     ));
-    let oauth_url = well_known_url(public_base, ".well-known/oauth-authorization-server");
+    let oauth_url = crate::auth::discovery::authorization_server_metadata_url(public_base);
     let (ok, detail) = check_json_field(
         clients.for_url(&oauth_url),
         &oauth_url,
@@ -288,9 +303,9 @@ pub async fn run_service_health_checks(local_endpoint: &str, public_base: &str) 
         "OAuth 授权元数据",
         ok,
         detail,
-        "公网地址要能访问；自建反代要把 /.well-known/ 也转过来。",
+        "公网地址要能访问；自建反代要把根级 /.well-known/oauth-authorization-server/ 转过来，地址带路径时 well-known 在路径之前，只转路径前缀不够。",
     ));
-    let protected_url = well_known_url(public_base, ".well-known/oauth-protected-resource");
+    let protected_url = crate::auth::discovery::protected_resource_metadata_url(public_base);
     let (ok, detail) = check_json_field(
         clients.for_url(&protected_url),
         &protected_url,
@@ -301,7 +316,7 @@ pub async fn run_service_health_checks(local_endpoint: &str, public_base: &str) 
         "OAuth 受保护资源",
         ok,
         detail,
-        "确认公网根地址和服务配置里的一致（gld ls）。",
+        "确认公网根地址和服务配置里的一致（gld ls）；自建反代要把根级 /.well-known/oauth-protected-resource/ 转过来，地址带路径时 well-known 在路径之前，只转路径前缀不够。",
     ));
     items
 }
@@ -522,10 +537,16 @@ mod tests {
         assert!(ok, "401 说明服务在，只是要凭据");
     }
 
-    /// 按路径应答的假服务：/mcp 回 401（要凭据也算可达），两份 OAuth 元数据回 200。
-    fn server_with_oauth_metadata() -> String {
+    /// 按路径应答并记录请求路径的假服务：/mcp 回 401（要凭据也算可达），
+    /// 两份 OAuth 元数据按调用方给的正文回 200。
+    fn server_recording_paths(
+        as_body: &'static str,
+        protected_body: &'static str,
+    ) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
         let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind");
         let port = listener.local_addr().unwrap().port();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen_thread = seen.clone();
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let mut stream = match stream {
@@ -535,17 +556,12 @@ mod tests {
                 let mut buffer = [0u8; 4096];
                 let _ = stream.read(&mut buffer);
                 let request = String::from_utf8_lossy(&buffer);
-                let path = request.split_whitespace().nth(1).unwrap_or("/");
+                let path = request.split_whitespace().nth(1).unwrap_or("/").to_string();
+                seen_thread.lock().expect("seen mutex").push(path.clone());
                 let (status, body) = if path.contains("oauth-authorization-server") {
-                    (
-                        "200 OK",
-                        r#"{"token_endpoint_auth_methods_supported":["none"]}"#,
-                    )
+                    ("200 OK", as_body)
                 } else if path.contains("oauth-protected-resource") {
-                    (
-                        "200 OK",
-                        r#"{"authorization_servers":["http://127.0.0.1"]}"#,
-                    )
+                    ("200 OK", protected_body)
                 } else {
                     ("401 Unauthorized", "")
                 };
@@ -558,7 +574,16 @@ mod tests {
                 );
             }
         });
-        format!("http://127.0.0.1:{port}")
+        (format!("http://127.0.0.1:{port}"), seen)
+    }
+
+    /// 按路径应答的假服务：/mcp 回 401（要凭据也算可达），两份 OAuth 元数据回 200。
+    fn server_with_oauth_metadata() -> String {
+        server_recording_paths(
+            r#"{"token_endpoint_auth_methods_supported":["none"]}"#,
+            r#"{"authorization_servers":["http://127.0.0.1"]}"#,
+        )
+        .0
     }
 
     /// 有公网入口就查两份 OAuth 元数据，和 auth_type 无关：D18 之后每个监听器
@@ -586,5 +611,82 @@ mod tests {
         let items = run_service_health_checks(&format!("{base}/mcp"), "").await;
         let labels: Vec<&str> = items.iter().map(|item| item.label.as_str()).collect();
         assert_eq!(labels, ["本地 /mcp", "公网 /mcp"]);
+    }
+
+    /// 公网基址带路径（全局入口的 `<入口>/hub`）时，探测的必须是客户端实际访问的
+    /// 发现地址：受保护资源和 host 401 挑战里的 `resource_metadata` 是同一个构造
+    /// （core::auth::discovery，mcp.rs 的 mcp_unauthorized 在用），授权服务器按
+    /// RFC 8414 把 well-known 插到路径之前——根级 `/.well-known/...`，
+    /// 不是 `/hub/.well-known/...`（自建反代只转 `/hub/` 时后者会假通过）。
+    #[tokio::test]
+    async fn service_health_probes_the_client_discovery_urls_for_path_prefixed_base() {
+        let (server, seen) = server_recording_paths(
+            r#"{"token_endpoint_auth_methods_supported":["none"]}"#,
+            r#"{"authorization_servers":["http://127.0.0.1"]}"#,
+        );
+        let public_base = format!("{server}/hub");
+        let items = run_service_health_checks(&format!("{public_base}/mcp"), &public_base).await;
+        assert!(
+            items.iter().all(|item| item.ok),
+            "假服务按客户端发现路径应答，全部该通过：{items:?}"
+        );
+
+        // 构造函数推出的正是这两个地址，探测路径与之一一对应。
+        assert_eq!(
+            crate::auth::discovery::protected_resource_metadata_url(&public_base),
+            format!("{server}/.well-known/oauth-protected-resource/hub/mcp")
+        );
+        assert_eq!(
+            crate::auth::discovery::authorization_server_metadata_url(&public_base),
+            format!("{server}/.well-known/oauth-authorization-server/hub")
+        );
+        let paths = seen.lock().expect("seen mutex");
+        assert!(
+            paths.contains(&"/.well-known/oauth-protected-resource/hub/mcp".to_string()),
+            "应探测受保护资源元数据：{paths:?}"
+        );
+        assert!(
+            paths.contains(&"/.well-known/oauth-authorization-server/hub".to_string()),
+            "应探测授权服务器元数据：{paths:?}"
+        );
+        assert!(
+            !paths
+                .iter()
+                .any(|path| path.starts_with("/hub/.well-known")),
+            "不该探测 /hub/ 前缀下的别名：{paths:?}"
+        );
+    }
+
+    /// 反代把元数据请求误转到别处、回 200 普通 JSON（比如 /mcp 的发现文档）时，
+    /// 光解析得动 JSON 不算数：关键字段缺失、null 或空串都要判不健康。
+    #[tokio::test]
+    async fn service_health_rejects_metadata_without_the_expected_field() {
+        for (as_body, protected_body) in [
+            // 完全没有关键字段（/mcp 发现文档的样子）。
+            (r#"{"unexpected":true}"#, r#"{"unexpected":true}"#),
+            // 字段在但值是 null / 空串。
+            (
+                r#"{"token_endpoint_auth_methods_supported":null}"#,
+                r#"{"authorization_servers":""}"#,
+            ),
+        ] {
+            let (server, _seen) = server_recording_paths(as_body, protected_body);
+            let items = run_service_health_checks(&format!("{server}/mcp"), &server).await;
+            for (label, field) in [
+                ("OAuth 授权元数据", "token_endpoint_auth_methods_supported"),
+                ("OAuth 受保护资源", "authorization_servers"),
+            ] {
+                let item = items
+                    .iter()
+                    .find(|item| item.label == label)
+                    .expect("health item");
+                assert!(!item.ok, "{label} 不该通过：{}", item.detail);
+                assert!(
+                    item.detail.contains(&format!("缺少字段 {field}")),
+                    "{label} 的详情要点名缺的字段：{}",
+                    item.detail
+                );
+            }
+        }
     }
 }

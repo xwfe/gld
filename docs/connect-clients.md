@@ -225,7 +225,9 @@ gld share --tunnel https://mcp.example.com/mcp
 
 地址末尾那个 `/mcp` 写不写都行：存下来的是基地址，端点是拼出来的，
 所以从客户端复制过来的完整地址可以直接粘，不会变成 `…/mcp/mcp`。
-反代要把 `/.well-known/` 也转过来，否则 OAuth 客户端找不到授权页。
+反代要把根级的 `/.well-known/oauth-authorization-server/` 和 `/.well-known/oauth-protected-resource/`
+也转过来，否则 OAuth 客户端找不到授权页。公网地址带路径前缀时，well-known 在前缀之前
+（比如 `/.well-known/oauth-protected-resource/hub/mcp`），只转 `<前缀>/` 不够。
 
 ### 办法五：OpenAI 隧道（不要域名、不开端口，只给 ChatGPT）
 
