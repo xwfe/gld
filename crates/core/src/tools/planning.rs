@@ -507,6 +507,7 @@ fn planning_error_code(code: &str) -> Option<&'static str> {
         "LINK_CRITERION_NOT_FOUND" => Some("LINK_CRITERION_NOT_FOUND"),
         "LINK_LIMIT_REACHED" => Some("LINK_LIMIT_REACHED"),
         "LINK_REQUIREMENT_NOT_FOUND" => Some("LINK_REQUIREMENT_NOT_FOUND"),
+        "LINK_ALREADY_DECLARED" => Some("LINK_ALREADY_DECLARED"),
         "PLANNING_LINK_NOT_FOUND" => Some("PLANNING_LINK_NOT_FOUND"),
         "PLANNING_LINK_KIND_MISMATCH" => Some("PLANNING_LINK_KIND_MISMATCH"),
         "PLANNING_SCHEMA_UNSUPPORTED" => Some("PLANNING_SCHEMA_UNSUPPORTED"),
@@ -554,6 +555,92 @@ mod tests {
         assert_eq!(state["state"]["goals"].as_array().unwrap().len(), 1);
         assert_eq!(state["state"]["plans"].as_array().unwrap().len(), 1);
         assert!(workspace.path().join(PLANNING_RELATIVE_PATH).exists());
+    }
+
+    #[test]
+    fn redeclaring_with_different_required_or_reason_is_rejected() {
+        let workspace = tempdir().expect("workspace");
+        let harness = tempdir().expect("harness");
+        let ctx =
+            ToolContext::for_test(workspace.path().to_path_buf(), harness.path().to_path_buf())
+                .expect("context");
+        let plan = create_plan(
+            &ctx,
+            &json!({"title":"Plan","objective":"Build","steps":["Step"]}),
+        )
+        .expect("plan");
+        let plan_id = plan["plan"]["id"].as_str().unwrap().to_string();
+        let caller = AuthContext::local_operator();
+        let state_path = workspace.path().join(PLANNING_RELATIVE_PATH);
+        let snapshot = || std::fs::read(&state_path).expect("state bytes");
+        let revision = || {
+            planning_state(&ctx, &json!({})).unwrap()["state"]["revision"]
+                .as_u64()
+                .unwrap()
+        };
+        let assert_conflict = |result: WorkspaceResult<Value>, bytes: &[u8], rev: u64| {
+            let error = result.expect_err("changed field must not be ignored");
+            assert_eq!(error.code(), "LINK_ALREADY_DECLARED");
+            assert_eq!(snapshot(), bytes);
+            assert_eq!(revision(), rev);
+        };
+
+        let task = ctx.harness.start_task("link fixture").expect("task");
+        link_task(
+            &ctx,
+            &caller,
+            &json!({"plan_id": plan_id, "task_id": task.id}),
+        )
+        .expect("link");
+        let (bytes, rev) = (snapshot(), revision());
+        assert_conflict(
+            link_task(
+                &ctx,
+                &caller,
+                &json!({"plan_id": plan_id, "task_id": task.id, "required": false}),
+            ),
+            &bytes,
+            rev,
+        );
+
+        let check_args =
+            json!({"kind":"check", "plan_id": plan_id, "title":"cargo test", "required": true});
+        let check = declare_requirement(&ctx, &caller, &check_args).expect("check");
+        let check_id = check["link"]["id"].clone();
+        let (bytes, rev) = (snapshot(), revision());
+        assert_conflict(
+            declare_requirement(
+                &ctx,
+                &caller,
+                &json!({"kind":"check", "plan_id": plan_id, "title":"cargo test", "required": false}),
+            ),
+            &bytes,
+            rev,
+        );
+        let again = declare_requirement(&ctx, &caller, &check_args).expect("same declaration");
+        assert_eq!(again["link"]["id"], check_id);
+        assert_eq!(snapshot(), bytes);
+
+        let waiver = |reason: &str| {
+            declare_requirement(
+                &ctx,
+                &caller,
+                &json!({"kind":"waiver", "plan_id": plan_id, "requirement_id": check_id, "reason": reason}),
+            )
+        };
+        waiver("a").expect("waiver");
+        let (bytes, rev) = (snapshot(), revision());
+        assert_conflict(waiver("b"), &bytes, rev);
+
+        revoke_requirement(&ctx, &caller, &json!({"link_id": check_id})).expect("revoke");
+        let fresh = declare_requirement(
+            &ctx,
+            &caller,
+            &json!({"kind":"check", "plan_id": plan_id, "title":"cargo test", "required": false}),
+        )
+        .expect("redeclare after revoke");
+        assert_ne!(fresh["link"]["id"], check_id);
+        assert_eq!(fresh["link"]["required"], false);
     }
 
     #[test]

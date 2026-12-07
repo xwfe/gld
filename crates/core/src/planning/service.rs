@@ -744,6 +744,9 @@ impl PlanningService {
                         requirement_id.as_deref(),
                     )
             }) {
+                if existing.required != required || existing.reason != reason {
+                    return Err(already_declared(&existing.id, "revoke_requirement"));
+                }
                 return Ok((existing.clone(), false));
             }
             ensure_link_capacity(state, &target)?;
@@ -798,6 +801,9 @@ impl PlanningService {
                     && link.target == target
                     && link.task_id.as_deref() == Some(task_id)
             }) {
+                if existing.required != Some(required) {
+                    return Err(already_declared(&existing.id, "unlink_task"));
+                }
                 return Ok((existing.clone(), false));
             }
             ensure_link_capacity(state, &target)?;
@@ -1013,6 +1019,15 @@ fn same_requirement_key(
         PlanningLinkKind::Waiver => link.requirement_id.as_deref() == requirement_id,
         PlanningLinkKind::Task => false,
     }
+}
+
+fn already_declared(link_id: &str, revoke_action: &str) -> AppError {
+    coded(
+        "LINK_ALREADY_DECLARED",
+        format!(
+            "link {link_id} already declares this with a different required or reason; {revoke_action} it first, then declare again"
+        ),
+    )
 }
 
 fn validate_requirement_shape(
