@@ -126,6 +126,15 @@ fn record_execution_ledger(
     {
         return;
     }
+    // 关联声明不是一次执行：自带 source 和时间，重复或失败的声明也不能推进 revision。
+    if name == "planning_manage"
+        && matches!(
+            args.get("action").and_then(Value::as_str),
+            Some("link_task" | "unlink_task" | "declare_requirement" | "revoke_requirement")
+        )
+    {
+        return;
+    }
     // 按命令终态记，不按顶层 ok：退出 7 的命令 ok 也是 true（审查 D03）。
     let outcome = outcome::classify(output);
     let task_id = tracked_task_id
@@ -703,7 +712,7 @@ fn dispatch_tool(
     let ws = &ctx.workspace;
     let result = match name {
         "history_manage" => manage::history_manage(ctx, &effective_args),
-        "planning_manage" => manage::planning_manage(ctx, &effective_args),
+        "planning_manage" => manage::planning_manage_as(ctx, caller, &effective_args),
         "task_manage" => manage::task_manage(ctx, &effective_args),
         "agent_manage" => crate::tools::agent::agent_manage(ctx, caller, &effective_args),
         "history_session_bootstrap" => history::bootstrap(ctx, &effective_args),
@@ -1288,6 +1297,30 @@ mod planning_tests {
     }
 
     #[test]
+    fn read_only_actions_cannot_call_planning_link_actions() {
+        let (_workspace, _harness, ctx) = context();
+        let reader = AuthContext::actions(
+            "actions",
+            "project",
+            gld_policy::ActionsSubject::ApiKey,
+            false,
+        )
+        .unwrap();
+        for action in [
+            "link_task",
+            "unlink_task",
+            "declare_requirement",
+            "revoke_requirement",
+        ] {
+            let denied = call_tool_as(&ctx, &reader, "planning_manage", &json!({"action": action}));
+            assert_eq!(
+                denied["error"]["code"], "TOOL_NOT_ALLOWED",
+                "{action}: {denied}"
+            );
+        }
+    }
+
+    #[test]
     fn plan_mode_blocks_project_mutation_but_keeps_kill_session_available() {
         let (_workspace, _harness, ctx) = context();
         PlanningService::new(ctx.workspace.root())
@@ -1509,6 +1542,38 @@ mod planning_tests {
             events_before
         );
         assert_eq!(std::fs::read(state_path).unwrap(), before);
+    }
+
+    #[test]
+    fn planning_links_do_not_write_the_execution_ledger() {
+        let (_workspace, _harness, ctx) = context();
+        let service = PlanningService::new(ctx.workspace.root());
+        let goal = service
+            .create_goal("Goal", "Objective", vec!["Done".into()], Vec::new())
+            .unwrap();
+        let plan = service
+            .create_plan(Some(goal.id), "Plan", "Objective", vec!["Step".into()])
+            .unwrap();
+        let task = ctx.harness.start_task("Link target").unwrap();
+        let before = service.state().unwrap();
+        let link = json!({"action":"link_task", "plan_id":plan.id, "task_id":task.id});
+        assert_eq!(call_tool(&ctx, "planning_manage", &link)["ok"], true);
+        let linked = service.state().unwrap();
+        assert_eq!(linked.revision, before.revision + 1);
+        for args in [
+            link,
+            json!({"action":"link_task", "plan_id":plan.id, "task_id":"0".repeat(32)}),
+            json!({"action":"declare_requirement", "kind":"check", "plan_id":"missing", "title":"t"}),
+            json!({"action":"revoke_requirement", "link_id":"missing"}),
+        ] {
+            call_tool(&ctx, "planning_manage", &args);
+            let state = service.state().unwrap();
+            assert_eq!(state.revision, linked.revision, "{args}");
+            assert_eq!(
+                state.execution.last_tool, before.execution.last_tool,
+                "{args}"
+            );
+        }
     }
 
     #[test]

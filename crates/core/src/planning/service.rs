@@ -1,11 +1,15 @@
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde_json::Value;
 
 use crate::error::{AppError, AppResult};
+use crate::harness::model::TaskSession;
 
+use super::completion::valid_record_id;
 use super::model::{
-    CommandLedger, ExecutionCheckpoint, Goal, GoalStatus, Plan, PlanStatus, PlanStep,
-    PlanStepStatus, PlanningMode, PlanningProposal, PlanningState, ProposalStatus,
+    new_id, timestamp, CommandLedger, ExecutionCheckpoint, Goal, GoalStatus, Plan, PlanStatus,
+    PlanStep, PlanStepStatus, PlanningLink, PlanningLinkKind, PlanningLinkStatus,
+    PlanningLinkTarget, PlanningMode, PlanningProposal, PlanningState, ProposalStatus,
     SuccessCriterion,
 };
 use super::store::PlanningStore;
@@ -643,6 +647,254 @@ impl PlanningService {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub fn declare_requirement(
+        &self,
+        kind: PlanningLinkKind,
+        target: PlanningLinkTarget,
+        required: Option<bool>,
+        title: Option<String>,
+        command: Option<String>,
+        path: Option<String>,
+        requirement_id: Option<String>,
+        reason: Option<String>,
+        source: Value,
+    ) -> AppResult<PlanningLink> {
+        if kind == PlanningLinkKind::Task {
+            return Err(coded(
+                "INVALID_ARGUMENT",
+                "task links use link_task, not declare_requirement",
+            ));
+        }
+        let title = match kind {
+            PlanningLinkKind::Check | PlanningLinkKind::Review | PlanningLinkKind::Artifact => {
+                Some(bounded_text(
+                    title.as_deref().unwrap_or(""),
+                    "Requirement title",
+                    500,
+                )?)
+            }
+            PlanningLinkKind::Waiver => None,
+            PlanningLinkKind::Task => unreachable!(),
+        };
+        let command = command
+            .map(|value| bounded_text(&value, "Check command", 500))
+            .transpose()?;
+        let path = path
+            .map(|value| bounded_text(&value, "Artifact path", 1024))
+            .transpose()?;
+        let requirement_id = requirement_id
+            .map(|value| bounded_text(&value, "Waiver requirement_id", 200))
+            .transpose()?;
+        let reason = reason
+            .map(|value| bounded_text(&value, "Waiver reason", 500))
+            .transpose()?;
+        validate_requirement_shape(
+            kind,
+            title.is_some(),
+            command.is_some(),
+            path.is_some(),
+            requirement_id.is_some(),
+            reason.is_some(),
+        )?;
+        if kind == PlanningLinkKind::Waiver && required.is_some() {
+            return Err(coded(
+                "INVALID_ARGUMENT",
+                "waiver links do not take required",
+            ));
+        }
+        let required = if kind == PlanningLinkKind::Waiver {
+            None
+        } else {
+            Some(required.unwrap_or(true))
+        };
+        self.store.update_if_changed(|state| {
+            validate_link_target(state, &target)?;
+            if kind == PlanningLinkKind::Waiver {
+                let requirement_id = requirement_id
+                    .as_deref()
+                    .ok_or_else(|| coded("INVALID_ARGUMENT", "waiver requirement_id is required"))?;
+                let waived = state.links.iter().any(|link| {
+                    link.status == PlanningLinkStatus::Declared
+                        && matches!(
+                            link.kind,
+                            PlanningLinkKind::Check
+                                | PlanningLinkKind::Review
+                                | PlanningLinkKind::Artifact
+                        )
+                        && link.id.as_str() == requirement_id
+                        && link.target == target
+                });
+                if !waived {
+                    return Err(coded(
+                        "LINK_REQUIREMENT_NOT_FOUND",
+                        "requirement_id must reference a declared check, review or artifact link with the same target",
+                    ));
+                }
+            }
+            if let Some(existing) = state.links.iter().find(|link| {
+                link.status == PlanningLinkStatus::Declared
+                    && same_requirement_key(
+                        link,
+                        kind,
+                        &target,
+                        title.as_deref(),
+                        command.as_deref(),
+                        path.as_deref(),
+                        requirement_id.as_deref(),
+                    )
+            }) {
+                if existing.required != required || existing.reason != reason {
+                    return Err(already_declared(&existing.id, "revoke_requirement"));
+                }
+                return Ok((existing.clone(), false));
+            }
+            ensure_link_capacity(state, &target)?;
+            let link = PlanningLink {
+                id: new_id(),
+                kind,
+                target: target.clone(),
+                required,
+                task_id: None,
+                title,
+                command,
+                path,
+                requirement_id,
+                reason,
+                source,
+                plan_revision: plan_revision_for(state, &target),
+                status: PlanningLinkStatus::Declared,
+                created_at: timestamp(),
+                revoked_at: None,
+                revoked_source: None,
+            };
+            state.links.push(link.clone());
+            Ok((link, true))
+        })
+    }
+
+    pub fn link_task(
+        &self,
+        plan_id: &str,
+        task_id: &str,
+        required: bool,
+        source: Value,
+        task: &TaskSession,
+        workspace_id: &str,
+    ) -> AppResult<PlanningLink> {
+        if !valid_record_id(task_id) || task.id != task_id || task.workspace_id != workspace_id {
+            return Err(coded(
+                "TASK_RECORD_MISMATCH",
+                "task record does not match this workspace",
+            ));
+        }
+        let target = PlanningLinkTarget {
+            plan_id: Some(plan_id.to_string()),
+            goal_id: None,
+            criterion_id: None,
+        };
+        self.store.update_if_changed(|state| {
+            validate_link_target(state, &target)?;
+            if let Some(existing) = state.links.iter().find(|link| {
+                link.status == PlanningLinkStatus::Declared
+                    && link.kind == PlanningLinkKind::Task
+                    && link.target == target
+                    && link.task_id.as_deref() == Some(task_id)
+            }) {
+                if existing.required != Some(required) {
+                    return Err(already_declared(&existing.id, "unlink_task"));
+                }
+                return Ok((existing.clone(), false));
+            }
+            ensure_link_capacity(state, &target)?;
+            let link = PlanningLink {
+                id: new_id(),
+                kind: PlanningLinkKind::Task,
+                target: target.clone(),
+                required: Some(required),
+                task_id: Some(task_id.to_string()),
+                title: None,
+                command: None,
+                path: None,
+                requirement_id: None,
+                reason: None,
+                source,
+                plan_revision: plan_revision_for(state, &target),
+                status: PlanningLinkStatus::Declared,
+                created_at: timestamp(),
+                revoked_at: None,
+                revoked_source: None,
+            };
+            state.links.push(link.clone());
+            Ok((link, true))
+        })
+    }
+
+    pub fn unlink_task(&self, link_id: &str, source: Value) -> AppResult<PlanningLink> {
+        self.revoke_link(link_id, PlanningLinkKind::Task, source)
+    }
+
+    pub fn revoke_requirement(&self, link_id: &str, source: Value) -> AppResult<PlanningLink> {
+        self.store.update_if_changed(|state| {
+            let link = state
+                .links
+                .iter_mut()
+                .find(|link| link.id == link_id)
+                .ok_or_else(|| {
+                    coded(
+                        "PLANNING_LINK_NOT_FOUND",
+                        format!("planning link not found: {link_id}"),
+                    )
+                })?;
+            if link.kind == PlanningLinkKind::Task {
+                return Err(coded(
+                    "PLANNING_LINK_KIND_MISMATCH",
+                    "task links use unlink_task, not revoke_requirement",
+                ));
+            }
+            if link.status == PlanningLinkStatus::Revoked {
+                return Ok((link.clone(), false));
+            }
+            link.status = PlanningLinkStatus::Revoked;
+            link.revoked_at = Some(timestamp());
+            link.revoked_source = Some(source);
+            Ok((link.clone(), true))
+        })
+    }
+
+    fn revoke_link(
+        &self,
+        link_id: &str,
+        kind: PlanningLinkKind,
+        source: Value,
+    ) -> AppResult<PlanningLink> {
+        self.store.update_if_changed(|state| {
+            let link = state
+                .links
+                .iter_mut()
+                .find(|link| link.id == link_id)
+                .ok_or_else(|| {
+                    coded(
+                        "PLANNING_LINK_NOT_FOUND",
+                        format!("planning link not found: {link_id}"),
+                    )
+                })?;
+            if link.kind != kind {
+                return Err(coded(
+                    "PLANNING_LINK_KIND_MISMATCH",
+                    format!("planning link is not a {kind:?} link"),
+                ));
+            }
+            if link.status == PlanningLinkStatus::Revoked {
+                return Ok((link.clone(), false));
+            }
+            link.status = PlanningLinkStatus::Revoked;
+            link.revoked_at = Some(timestamp());
+            link.revoked_source = Some(source);
+            Ok((link.clone(), true))
+        })
+    }
+
     pub fn update_execution_checkpoint(
         &self,
         goal_id: &str,
@@ -683,6 +935,153 @@ impl PlanningService {
     }
 }
 
+fn validate_link_target(state: &PlanningState, target: &PlanningLinkTarget) -> AppResult<()> {
+    if target.criterion_id.is_some() && target.goal_id.is_none() {
+        return Err(coded(
+            "INVALID_ARGUMENT",
+            "criterion_id requires goal_id target",
+        ));
+    }
+    match (&target.plan_id, &target.goal_id) {
+        (Some(plan_id), None) => {
+            if !state.plans.iter().any(|plan| &plan.id == plan_id) {
+                return Err(coded("LINK_TARGET_NOT_FOUND", plan_id.clone()));
+            }
+        }
+        (None, Some(goal_id)) => {
+            let goal = state
+                .goals
+                .iter()
+                .find(|goal| &goal.id == goal_id)
+                .ok_or_else(|| coded("LINK_TARGET_NOT_FOUND", goal_id.clone()))?;
+            if let Some(criterion_id) = &target.criterion_id {
+                if !goal
+                    .success_criteria
+                    .iter()
+                    .any(|criterion| &criterion.id == criterion_id)
+                {
+                    return Err(coded("LINK_CRITERION_NOT_FOUND", criterion_id.clone()));
+                }
+            }
+        }
+        _ => {
+            return Err(coded(
+                "INVALID_ARGUMENT",
+                "link target must be exactly one of plan_id or goal_id",
+            ))
+        }
+    }
+    Ok(())
+}
+
+fn plan_revision_for(state: &PlanningState, target: &PlanningLinkTarget) -> Option<u32> {
+    target.plan_id.as_ref().and_then(|plan_id| {
+        state
+            .plans
+            .iter()
+            .find(|plan| &plan.id == plan_id)
+            .map(|plan| plan.revision)
+    })
+}
+
+fn ensure_link_capacity(state: &PlanningState, target: &PlanningLinkTarget) -> AppResult<()> {
+    let count = state
+        .links
+        .iter()
+        .filter(|link| link.status == PlanningLinkStatus::Declared && link.target == *target)
+        .count();
+    if count >= 100 {
+        return Err(coded("LINK_LIMIT_REACHED", "100 declared links per target"));
+    }
+    Ok(())
+}
+
+fn same_requirement_key(
+    link: &PlanningLink,
+    kind: PlanningLinkKind,
+    target: &PlanningLinkTarget,
+    title: Option<&str>,
+    command: Option<&str>,
+    path: Option<&str>,
+    requirement_id: Option<&str>,
+) -> bool {
+    if link.kind != kind || link.target != *target {
+        return false;
+    }
+    match kind {
+        PlanningLinkKind::Check => {
+            link.title.as_deref() == title && link.command.as_deref() == command
+        }
+        PlanningLinkKind::Review => link.title.as_deref() == title,
+        PlanningLinkKind::Artifact => {
+            link.title.as_deref() == title && link.path.as_deref() == path
+        }
+        PlanningLinkKind::Waiver => link.requirement_id.as_deref() == requirement_id,
+        PlanningLinkKind::Task => false,
+    }
+}
+
+fn already_declared(link_id: &str, revoke_action: &str) -> AppError {
+    coded(
+        "LINK_ALREADY_DECLARED",
+        format!(
+            "link {link_id} already declares this with a different required or reason; {revoke_action} it first, then declare again"
+        ),
+    )
+}
+
+fn validate_requirement_shape(
+    kind: PlanningLinkKind,
+    has_title: bool,
+    has_command: bool,
+    has_path: bool,
+    has_requirement_id: bool,
+    has_reason: bool,
+) -> AppResult<()> {
+    let ok = match kind {
+        PlanningLinkKind::Check => has_title && !has_path && !has_requirement_id && !has_reason,
+        PlanningLinkKind::Review => {
+            has_title && !has_command && !has_path && !has_requirement_id && !has_reason
+        }
+        PlanningLinkKind::Artifact => {
+            has_title && has_path && !has_command && !has_requirement_id && !has_reason
+        }
+        PlanningLinkKind::Waiver => {
+            !has_title && !has_command && !has_path && has_requirement_id && has_reason
+        }
+        PlanningLinkKind::Task => false,
+    };
+    if ok {
+        Ok(())
+    } else {
+        Err(coded(
+            "INVALID_ARGUMENT",
+            format!("invalid fields for {kind:?} requirement"),
+        ))
+    }
+}
+
+fn bounded_text(value: &str, label: &str, max_chars: usize) -> AppResult<String> {
+    let value = value.trim();
+    if value.is_empty() {
+        return Err(coded(
+            "INVALID_ARGUMENT",
+            format!("{label} cannot be empty"),
+        ));
+    }
+    if value.chars().count() > max_chars {
+        return Err(coded(
+            "INVALID_ARGUMENT",
+            format!("{label} exceeds {max_chars} characters"),
+        ));
+    }
+    Ok(value.to_string())
+}
+
+fn coded(code: &str, message: impl Into<String>) -> AppError {
+    AppError::Message(format!("{code}: {}", message.into()))
+}
+
 fn required_text(value: &str, label: &str) -> AppResult<String> {
     non_empty(value.to_string())
         .ok_or_else(|| AppError::Message(format!("{label} cannot be empty")))
@@ -691,18 +1090,6 @@ fn required_text(value: &str, label: &str) -> AppResult<String> {
 fn non_empty(value: String) -> Option<String> {
     let value = value.trim().to_string();
     (!value.is_empty()).then_some(value)
-}
-
-fn new_id() -> String {
-    uuid::Uuid::new_v4().simple().to_string()
-}
-
-fn timestamp() -> String {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-        .to_string()
 }
 
 #[cfg(test)]

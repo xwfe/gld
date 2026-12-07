@@ -1,6 +1,9 @@
-use serde::{Deserialize, Serialize};
+use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const PLANNING_SCHEMA_VERSION: u32 = 1;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+pub const PLANNING_SCHEMA_VERSION: u32 = 2;
 
 pub use gld_protocol::planning::{GoalStatus, PlanStatus, PlanStepStatus, PlanningMode};
 
@@ -128,7 +131,7 @@ pub struct Plan {
     pub status: PlanStatus,
     #[serde(default)]
     pub steps: Vec<PlanStep>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub task_ids: Vec<String>,
     pub revision: u32,
     pub created_at: String,
@@ -143,7 +146,64 @@ pub struct Plan {
     pub review_feedback: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlanningLinkTarget {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub criterion_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanningLinkKind {
+    Task,
+    Check,
+    Review,
+    Artifact,
+    Waiver,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanningLinkStatus {
+    Declared,
+    Revoked,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlanningLink {
+    pub id: String,
+    pub kind: PlanningLinkKind,
+    pub target: PlanningLinkTarget,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub required: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requirement_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    pub source: Value,
+    pub plan_revision: Option<u32>,
+    pub status: PlanningLinkStatus,
+    pub created_at: String,
+    pub revoked_at: Option<String>,
+    pub revoked_source: Option<Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PlanningState {
     pub schema_version: u32,
     #[serde(default)]
@@ -160,6 +220,8 @@ pub struct PlanningState {
     pub plans: Vec<Plan>,
     #[serde(default)]
     pub execution: ExecutionLedger,
+    #[serde(default)]
+    pub links: Vec<PlanningLink>,
 }
 
 impl Default for PlanningState {
@@ -174,6 +236,19 @@ impl Default for PlanningState {
             goals: Vec::new(),
             plans: Vec::new(),
             execution: ExecutionLedger::default(),
+            links: Vec::new(),
         }
     }
+}
+
+pub(crate) fn new_id() -> String {
+    uuid::Uuid::new_v4().simple().to_string()
+}
+
+pub(crate) fn timestamp() -> String {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+        .to_string()
 }

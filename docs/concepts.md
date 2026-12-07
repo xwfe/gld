@@ -1405,15 +1405,48 @@ Agent 或模型。
 | `tasks`、`evidence_assessment.verification_refs` | 显式关联任务的状态及已有验证记录 ID，仅供后续核验引用 |
 | `evidence_assessment.status: not_assessed`、`gaps` | 明示当前缺少的证据核验能力，不能当作“已完成”或“可自动验收” |
 
-Goal 检查验收条目及显式关联的 Plan；Plan 检查步骤及 `Plan.task_ids`，不会拿执行账本里的
+Goal 检查验收条目及显式关联的 Plan；Plan 检查步骤及未撤销的 task 关联，不会拿执行账本里的
 “最近任务”代替关联。读取任务前验证 ID 格式，读取后核对任务 ID 与 workspace ID；缺失、
 损坏、身份不符、未完成、`completed_unverified`、仍有待执行步骤或没有验证引用，都明确
-列为阻塞。一次评估最多读取 100 个任务记录，超出部分同样返回阻塞，不静默跳过。
+列为阻塞；`required: false` 的任务照常报告状态并带 `required`，未完成、待执行步骤或缺验证引用
+不算阻塞，记录缺失、损坏或身份不符仍阻塞。一次评估最多读取 100 个任务记录，超出部分同样返回阻塞，不静默跳过。
+
+显式关联保存在同一份 `.gld/planning/state.json` 的顶层 `links` 里，schema 版本为 2。
+v1 文件里的 `Plan.task_ids` 只在内存迁移成 task 关联：id 由 Plan 和任务稳定派生，
+`created_at` 取 Plan 的 `updated_at`，同一 Plan 内重复任务只迁一条；只有下一次写入才落成
+v2，`state` / `completion` 查询不回写。schema 2 文件若仍带非空 `task_ids`、版本号不支持、
+字段未知或 JSON 损坏，读取直接报错且不改文件；这类 schema 问题保留
+`PLANNING_SCHEMA_UNSUPPORTED` 错误码。关联校验失败返回具体错误码（如
+`LINK_TARGET_NOT_FOUND`、`LINK_CRITERION_NOT_FOUND`、`TASK_RECORD_MISMATCH`、
+`LINK_LIMIT_REACHED`、`PLANNING_LINK_NOT_FOUND`、`PLANNING_LINK_KIND_MISMATCH`、
+`LINK_REQUIREMENT_NOT_FOUND`、`INVALID_ARGUMENT`），不再统一包成 `PLANNING_STORE_ERROR`。
+
+`link_task` / `unlink_task` 绑定 Plan 和 Harness 任务，`declare_requirement` /
+`revoke_requirement` 声明或撤销 check、review、artifact、waiver 要求。目标只能是同一项目里
+已存在的 Plan 或 Goal（可带 Goal 的 criterion）；`link_task` 先校验任务 ID 格式（不合格式返回
+`TASK_RECORD_MISMATCH`，不读任何文件）再读 Harness 记录；写入前核对引用，重复声明同一内容幂等且不再
+推进 revision；同键但 `required` 或 `reason` 不同返回 `LINK_ALREADY_DECLARED`，要改先撤销再声明，
+撤销后同键再声明会新建记录。这四个动作不写执行账本（`execution`），重复或失败的
+声明不改 `state.json`。`required` 只接受布尔，waiver 不接受该字段。
+artifact 的 `path` 只做词法校验：必须是 `/` 分隔的相对路径，拒绝绝对路径、盘符/UNC、`..`
+和空段，统一存成规范相对路径，不要求文件或父目录已存在。waiver 的 `requirement_id` 必须指向
+同一 target 下未撤销的 check、review 或 artifact 关联。`source` 由调用方身份推导，调用方不能
+自带 `source`；waiver 经 MCP 只能申请，回包固定 `approved: false`，人工批准入口留给后续切片。
+
+completion 回包每个 Plan 仍给 `task_ids`，但只从未撤销的 task 关联推导；另给 `requirements`
+列表（`verified: false`）。关联目标后来被删或 criterion 不存在时，读时返回
+`LINK_TARGET_NOT_FOUND` / `LINK_CRITERION_NOT_FOUND`，Plan 已归档或取消仍照常报告并带
+`target_status`；`plan_revision` 只记录供后续核验，不因 Plan 更新自动判过期。waiver 带
+`requirement_status`，所豁免的要求已撤销或不存在时为 `revoked`，并返回阻塞
+`LINK_REQUIREMENT_NOT_FOUND`。
 
 即使有 `latest_verification_id`，当前也只返回引用，不证明该记录对应最新代码。现有人工
 `request_review` / `accept` / Harness `finish` 行为保持；本能力是
-[RFC-0017 的 A1.1](rfc/0017-main-bot-and-channel-orchestration.md)，显式检查与豁免关联、
-当前快照证据核验和正式完成门槛分别由后续 A1.2–A1.4 交付。
+[RFC-0017 的 A1.1](rfc/0017-main-bot-and-channel-orchestration.md)，当前快照证据核验和正式
+完成门槛分别由后续 A1.3–A1.4 交付。
+
+已知限制：旧版 gld（v1 代码）读 v2 文件会忽略 `links`，再写一次就可能丢掉关联；降级到
+旧版本二进制前先确认没有需要保留的关联，必要时先升级回当前版本。
 
 ---
 
