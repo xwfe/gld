@@ -283,3 +283,30 @@ fn completion_bounds_task_record_reads() {
     assert_eq!(report["tasks"].as_array().unwrap().len(), 100);
     assert!(codes(&report).contains(&"TASK_REFERENCE_LIMIT_REACHED"));
 }
+
+#[test]
+fn optional_task_links_do_not_block_completion() {
+    let mut f = Fixture::new();
+    f.complete_structure();
+    let plan_id = f.state.plans[0].id.clone();
+    let optional = f.task();
+    let mut link = task_link(&plan_id, &optional.id);
+    link.required = Some(false);
+    f.state.links.push(link);
+    let report = f.report();
+    for code in [
+        "TASK_NOT_COMPLETED",
+        "TASK_PENDING_STEPS",
+        "VERIFICATION_REFERENCE_MISSING",
+    ] {
+        assert!(!codes(&report).contains(&code), "{code}: {report}");
+    }
+    let entry = report["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|task| task["task_id"] == optional.id)
+        .unwrap();
+    assert_eq!(entry["required"], false);
+    assert_eq!(entry["task_status"], json!(optional.status));
+}

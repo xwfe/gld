@@ -126,9 +126,17 @@ impl Assessment<'_> {
                     && link.target.plan_id.as_deref() == Some(plan.id.as_str())
             })
             .collect::<Vec<_>>();
-        let task_ids = task_links
+        let task_refs = task_links
             .iter()
-            .filter_map(|link| link.task_id.clone())
+            .filter_map(|link| {
+                link.task_id
+                    .clone()
+                    .map(|task_id| (task_id, link.required != Some(false)))
+            })
+            .collect::<Vec<_>>();
+        let task_ids = task_refs
+            .iter()
+            .map(|(task_id, _)| task_id.clone())
             .collect::<Vec<_>>();
         for link in state.links.iter().filter(|link| {
             link.status == PlanningLinkStatus::Declared
@@ -164,7 +172,7 @@ impl Assessment<'_> {
             }));
         }
         let mut seen = HashSet::new();
-        for task_id in &task_ids {
+        for (task_id, required) in &task_refs {
             if !seen.insert(task_id) {
                 self.task_blocker("DUPLICATE_TASK_REFERENCE", &plan.id, task_id);
                 continue;
@@ -177,7 +185,7 @@ impl Assessment<'_> {
                 }));
                 break;
             }
-            self.task(&plan.id, task_id);
+            self.task(&plan.id, task_id, *required);
         }
     }
 
@@ -291,8 +299,8 @@ impl Assessment<'_> {
         }));
     }
 
-    fn task(&mut self, plan_id: &str, task_id: &str) {
-        let mut reference = json!({"plan_id": plan_id, "task_id": task_id});
+    fn task(&mut self, plan_id: &str, task_id: &str, required: bool) {
+        let mut reference = json!({"plan_id": plan_id, "task_id": task_id, "required": required});
         // Harness 任务由 simple UUID 标识。不能把项目内 JSON 的路径片段交给 load_task。
         if !valid_record_id(task_id) {
             reference["record_status"] = json!("invalid_reference");
@@ -321,7 +329,7 @@ impl Assessment<'_> {
         reference["record_status"] = json!("available");
         reference["task_status"] = json!(task.status);
         reference["pending_steps_count"] = json!(task.pending_steps.len());
-        if task.status != TaskStatus::Completed {
+        if required && task.status != TaskStatus::Completed {
             self.task_blocker(
                 if task.status == TaskStatus::CompletedUnverified {
                     "TASK_COMPLETED_UNVERIFIED"
@@ -332,7 +340,7 @@ impl Assessment<'_> {
                 task_id,
             );
         }
-        if !task.pending_steps.is_empty() {
+        if required && !task.pending_steps.is_empty() {
             self.task_blocker("TASK_PENDING_STEPS", plan_id, task_id);
         }
         match task.latest_verification_id.as_deref() {
@@ -343,8 +351,13 @@ impl Assessment<'_> {
                     "source": "task.latest_verification_id"
                 }));
             }
-            Some(_) => self.task_blocker("VERIFICATION_REFERENCE_INVALID", plan_id, task_id),
-            None => self.task_blocker("VERIFICATION_REFERENCE_MISSING", plan_id, task_id),
+            Some(_) if required => {
+                self.task_blocker("VERIFICATION_REFERENCE_INVALID", plan_id, task_id)
+            }
+            None if required => {
+                self.task_blocker("VERIFICATION_REFERENCE_MISSING", plan_id, task_id)
+            }
+            _ => {}
         }
         self.tasks.push(reference);
     }
