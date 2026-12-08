@@ -8,4 +8,6 @@ mod verify;
 pub use model::{ProjectState, TaskSession, TaskStatus};
 pub use state::Harness;
 pub use store::{HarnessError, HarnessResult, HarnessStore};
-pub use verify::{CommandEvidence, EvidenceCandidate, EvidenceProblem, FinishResult};
+pub use verify::{
+    recorded_command_text, CommandEvidence, EvidenceCandidate, EvidenceProblem, FinishResult,
+};

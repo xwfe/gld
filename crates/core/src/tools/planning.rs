@@ -436,7 +436,7 @@ fn normalize_artifact_path(raw: &str) -> WorkspaceResult<String> {
     }
     let mut parts = Vec::new();
     for segment in raw.split('/') {
-        if segment.is_empty() || segment == ".." {
+        if segment.is_empty() || segment == ".." || segment.contains(':') {
             return Err(invalid());
         }
         if segment == "." {
@@ -828,17 +828,18 @@ mod tests {
             ["completion"]
             .clone();
         let requirements = report["requirements"].as_array().unwrap();
-        assert!(requirements
-            .iter()
-            .any(|item| item["kind"] == "check" && item["verified"] == false));
+        assert!(requirements.iter().any(|item| item["kind"] == "check"
+            && item["verified"] == false
+            && item["evidence"]["code"] == "CHECK_NOT_RUN"));
         assert!(requirements
             .iter()
             .any(|item| item["kind"] == "waiver" && item["approved"] == false));
         let gaps = report["evidence_assessment"]["gaps"].as_array().unwrap();
-        assert!(gaps.contains(&json!("required_checks_not_verified")));
+        assert!(!gaps.contains(&json!("required_checks_not_declared")));
         assert!(gaps.contains(&json!("waivers_not_approved")));
-        assert!(gaps.contains(&json!("current_snapshot_not_checked")));
-        assert_eq!(report["evidence_assessment"]["status"], "not_assessed");
+        assert!(!gaps.contains(&json!("current_snapshot_not_checked")));
+        assert_eq!(report["evidence_assessment"]["status"], "blocked");
+        assert_eq!(report["formal_completion"], false);
     }
 
     #[test]
@@ -878,6 +879,8 @@ mod tests {
             "C:/report.html",
             "\\\\server\\share\\report.html",
             "a//report.html",
+            "a/C:/report.html",
+            "report.html:stream",
         ] {
             assert_eq!(
                 declare_requirement(

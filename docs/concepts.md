@@ -1395,15 +1395,21 @@ Agent 或模型。
 `planning_state` 查询，不能因此调用整个 `planning_manage`；默认 compact 工具集没有新增
 `planning_state`。
 
-当前检查的是 **规划结构和已有记录引用**，不是最终完成证明：
+当前检查规划结构，并在**当前工作区快照**上核对显式关联的任务、check、artifact 和 review 证据；
+仍不是最终完成证明。
+每次评估只扫描一次工作区，不写规划状态、执行账本或任务记录，不刷新 baseline，也不替你跑命令：
 
 | 返回内容 | 含义 |
 | --- | --- |
-| `evaluation_only: true`、`state_changed: false` | 本次仅评估，不改变状态 |
+| `evaluation_only: true`、`state_changed: false` | 本次仅评估，不改变状态；`evaluation_scope` 为 `planning_structure_and_current_snapshot_evidence` |
 | `assessment: structure_blocked` | criteria、Goal→Plan 关联、步骤、任务关联或任务记录存在未满足项；具体原因见 `blockers` |
-| `assessment: evidence_not_assessed` | 上述结构检查未发现阻塞；当前快照、检查结果、审查和产物仍未核验 |
-| `tasks`、`evidence_assessment.verification_refs` | 显式关联任务的状态及已有验证记录 ID，仅供后续核验引用 |
-| `evidence_assessment.status: not_assessed`、`gaps` | 明示当前缺少的证据核验能力，不能当作“已完成”或“可自动验收” |
+| `assessment: evidence_blocked` | 结构满足，但有必需证据在当前快照上不成立；原因见 `blockers` |
+| `assessment: evidence_satisfied` | 结构满足，所有必需证据在当前快照上 `pass`；不等于 Goal 已验收 |
+| `formal_completion: false`、`formal_completion_note` | 始终为 `false`：正式完成与人工批准不在这里判定 |
+| `snapshot` | 本次评估时的 `branch`、`head`、`fingerprint`，所有证据都对它核对；`complete` 说明这次扫描读到了每个文件，`unreadable_count` 和 `unreadable`（最多前 20 条）列出没读到的 |
+| `tasks[].evidence`、`requirements[].evidence` | 证据结论：`pass`、`fail`、`not_run`、`blocked`、`unknown`，非 `pass` 带 `code`；要求的 `verified` 只在 `pass` 时为 `true` |
+| `evidence_assessment.verification_refs` | 显式关联任务的已有验证记录 ID |
+| `evidence_assessment.status`、`gaps` | `satisfied` 或 `blocked`；`gaps` 列出仍没覆盖的项：没声明 check 时 `required_checks_not_declared`，有 waiver 时 `waivers_not_approved`，有 review 时 `review_not_assessed` |
 
 Goal 检查验收条目及显式关联的 Plan；Plan 检查步骤及未撤销的 task 关联，不会拿执行账本里的
 “最近任务”代替关联。读取任务前验证 ID 格式，读取后核对任务 ID 与 workspace ID；缺失、
@@ -1428,22 +1434,56 @@ v2，`state` / `completion` 查询不回写。schema 2 文件若仍带非空 `ta
 推进 revision；同键但 `required` 或 `reason` 不同返回 `LINK_ALREADY_DECLARED`，要改先撤销再声明，
 撤销后同键再声明会新建记录。这四个动作不写执行账本（`execution`），重复或失败的
 声明不改 `state.json`。`required` 只接受布尔，waiver 不接受该字段。
-artifact 的 `path` 只做词法校验：必须是 `/` 分隔的相对路径，拒绝绝对路径、盘符/UNC、`..`
-和空段，统一存成规范相对路径，不要求文件或父目录已存在。waiver 的 `requirement_id` 必须指向
+artifact 的 `path` 只做词法校验：必须是 `/` 分隔的相对路径，拒绝绝对路径、盘符/UNC、`..`、
+空段和任何一段里的 `:`，统一存成规范相对路径，不要求文件或父目录已存在。waiver 的 `requirement_id` 必须指向
 同一 target 下未撤销的 check、review 或 artifact 关联。`source` 由调用方身份推导，调用方不能
 自带 `source`；waiver 经 MCP 只能申请，回包固定 `approved: false`，人工批准入口留给后续切片。
 
 completion 回包每个 Plan 仍给 `task_ids`，但只从未撤销的 task 关联推导；另给 `requirements`
-列表（`verified: false`）。关联目标后来被删或 criterion 不存在时，读时返回
+列表（每项带 `evidence`，`verified` 只在 `pass` 时为 `true`）。关联目标后来被删或 criterion 不存在时，读时返回
 `LINK_TARGET_NOT_FOUND` / `LINK_CRITERION_NOT_FOUND`，Plan 已归档或取消仍照常报告并带
 `target_status`；`plan_revision` 只记录供后续核验，不因 Plan 更新自动判过期。waiver 带
 `requirement_status`，所豁免的要求已撤销或不存在时为 `revoked`，并返回阻塞
 `LINK_REQUIREMENT_NOT_FOUND`。
 
-即使有 `latest_verification_id`，当前也只返回引用，不证明该记录对应最新代码。现有人工
+任务证据取任务 `latest_verification_id` 指向的那条已接受记录，在当前快照上重新核对：任务未
+`completed` 或仍有待执行步骤报 `blocked`；没有验证引用报 `not_run`；事件日志里找不到这条记录报
+`blocked`（`VERIFICATION_RECORD_NOT_FOUND`）；事件日志有读不了的行报 `unknown`
+（`EVIDENCE_LOG_UNREADABLE`），不当成没有证据。找到的记录命令为空报 `EVIDENCE_COMMAND_EMPTY`，
+失败或退出码不是 0 报 `EVIDENCE_FAILED`，之后改了文件、换了分支或 HEAD 往回走报
+`EVIDENCE_STALE`，都是 `fail`；只多了提交、文件没变照样 `pass`，和 `finish` 的规则一致。
+`changed_during_run` 原样报告，不拒收。必需任务的证据不是 `pass` 时进 `blockers`（结构上已报的
+问题不重复报）；`required: false` 的任务照常报告结论，不阻塞。
+
+check 要求只按命令原文（去掉首尾空白后完全相同）匹配目标下关联任务已接受的验收记录，completion
+不替你跑命令：Plan 目标看该 Plan 的 task 关联，Goal 目标看它各个 Plan 的 task 关联。只写
+`title` 没写 `command` 报 `unknown`（`CHECK_COMMAND_UNDECLARED`）；有一条在当前快照上仍成立的
+匹配记录就 `pass`（取最新那条）；匹配到的都不成立报 `fail`，`code` 取最新一条的原因；涉及的任务
+记录或事件日志读不了报 `unknown`；没有匹配记录报 `not_run`（`CHECK_NOT_RUN`）。`finish` 拒收的
+命令（非零退出、运行期间 gld 写过工作区）没有验收记录，所以匹配它的 check 只会是 `not_run`。
+验收记录里的命令原文截到 500 个字符并脱敏（像口令、token 的值换成 `[REDACTED]`），声明的命令
+先照同样处理再比，所以带密钥的命令照原样声明也能匹配；只差在被抹掉那部分的两条命令会被当成同一条。
+check 证据里不带密钥，但声明的 `command` 本身原样存进 `state.json`，`state` 和 `completion` 也原样显示，所以别把真实密钥写进 check 命令。
+必需 check 不是 `pass` 时进 `blockers`，`required: false` 只报告。
+
+这次扫描有读不到的文件（权限不够等）时，`snapshot.complete` 为 `false`，指纹不覆盖那些文件，
+所以本来会 `pass` 的 task 和 check 证据改报 `unknown`（`SNAPSHOT_INCOMPLETE`），必需项进 `blockers`，
+`required: false` 只报告；本来就是 `fail` 的（空命令、执行失败、`EVIDENCE_STALE`）照原样报。
+artifact 直接看文件本身，不受影响。`finish` 遇到读不到的文件照旧只给警告；把文件权限恢复后，
+那时记的指纹和现在对不上，证据会变成 `EVIDENCE_STALE`，在当前内容上重跑验收即可。
+
+artifact 要求看现在工作区里那个相对路径：不存在报 `ARTIFACT_MISSING`；路径上任何一段是符号链接
+（不跟随，指向哪里都一样）报 `ARTIFACT_OUTSIDE_WORKSPACE`，所以工作区外的文件存在与否不会影响结论；`state.json` 里的路径若有盘符、反斜杠、`.`/`..` 或空段（手改或旧版本写的），不论在哪个平台也报 `ARTIFACT_OUTSIDE_WORKSPACE`；不是普通文件（比如目录）报
+`ARTIFACT_NOT_FILE`，都是 `fail`；读不了元数据报 `unknown`；工作区内存在的普通文件 `pass`，
+带 `bytes`。不读文件内容，也不判断它是谁生成的。必需 artifact 不是 `pass` 时进 `blockers`，
+`required: false` 只报告。
+
+review 要求暂时都报 `unknown`（`REVIEW_NOT_ASSESSABLE`）：审查记录还没有来源，说不出它对应哪份
+快照，必需 review 因此一直阻塞。waiver 仍只是申请（`approved: false`），不改变被豁免要求的
+结论，也不能抵掉任何阻塞。现有人工
 `request_review` / `accept` / Harness `finish` 行为保持；本能力是
-[RFC-0017 的 A1.1](rfc/0017-main-bot-and-channel-orchestration.md)，当前快照证据核验和正式
-完成门槛分别由后续 A1.3–A1.4 交付。
+[RFC-0017 的 A1.1–A1.3](rfc/0017-main-bot-and-channel-orchestration.md)，正式完成门槛由后续
+A1.4 交付。
 
 已知限制：旧版 gld（v1 代码）读 v2 文件会忽略 `links`，再写一次就可能丢掉关联；降级到
 旧版本二进制前先确认没有需要保留的关联，必要时先升级回当前版本。

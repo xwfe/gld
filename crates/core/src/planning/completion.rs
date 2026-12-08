@@ -1,15 +1,25 @@
-//! 只读查看规划结构与已有记录引用，不把旧任务终态或验收指针当成当前 Goal 的完成证据。
+//! 只读查看规划结构，并在当前工作区快照上核对显式关联的证据。
+//!
+//! 不写规划状态、执行账本、baseline 或任务状态，也不替调用方跑任何命令：旧任务终态或验收指针
+//! 只有在现在这份内容上仍然成立才算证据。
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::io::ErrorKind;
+use std::path::{Component, Path};
 
 use serde_json::{json, Value};
 
-use crate::harness::{model::TaskStatus, Harness};
+use crate::harness::model::{TaskStatus, VerificationRecord, WorktreePosition};
+use crate::harness::Harness;
 
 use super::{
     Goal, Plan, PlanStepStatus, PlanningLink, PlanningLinkKind, PlanningLinkStatus,
     PlanningLinkTarget, PlanningState,
 };
+
+/// 回包 `snapshot.unreadable` 最多列这么多条，总数看 `unreadable_count`。
+const UNREADABLE_SHOWN: usize = 20;
 
 pub(crate) enum CompletionTarget<'a> {
     Goal(&'a Goal),
@@ -21,10 +31,15 @@ pub(crate) fn completion_report(
     target: CompletionTarget<'_>,
     harness: &Harness,
 ) -> Value {
+    let (current, unreadable) = harness.current_position();
     let mut assessment = Assessment {
         state,
         harness,
+        current,
+        unreadable,
+        records: HashMap::new(),
         blockers: Vec::new(),
+        evidence_blockers: Vec::new(),
         plans: Vec::new(),
         tasks: Vec::new(),
         requirements: Vec::new(),
@@ -81,24 +96,40 @@ pub(crate) fn completion_report(
             json!({"kind": "plan", "id": plan.id, "status": plan.status})
         }
     };
+    let gaps = evidence_gaps(&assessment);
+    let verdict = if !assessment.blockers.is_empty() {
+        "structure_blocked"
+    } else if !assessment.evidence_blockers.is_empty() {
+        "evidence_blocked"
+    } else {
+        "evidence_satisfied"
+    };
+    let mut blockers = assessment.blockers;
+    blockers.extend(assessment.evidence_blockers);
     json!({
         "evaluation_only": true,
         "state_changed": false,
-        "evaluation_scope": "planning_structure_and_record_references",
+        "evaluation_scope": "planning_structure_and_current_snapshot_evidence",
         "planning_revision": state.revision,
         "target": target,
-        "assessment": if assessment.blockers.is_empty() {
-            "evidence_not_assessed"
-        } else {
-            "structure_blocked"
+        "snapshot": {
+            "branch": assessment.current.branch,
+            "head": assessment.current.head,
+            "fingerprint": assessment.current.fingerprint,
+            "complete": assessment.unreadable.is_empty(),
+            "unreadable_count": assessment.unreadable.len(),
+            "unreadable": assessment.unreadable.iter().take(UNREADABLE_SHOWN).collect::<Vec<_>>(),
         },
-        "blockers": assessment.blockers,
+        "assessment": verdict,
+        "blockers": blockers,
         "plans": assessment.plans,
         "tasks": assessment.tasks,
         "requirements": assessment.requirements,
+        "formal_completion": false,
+        "formal_completion_note": "evidence_satisfied only means the declared evidence holds on this snapshot; it is not Goal acceptance",
         "evidence_assessment": {
-            "status": "not_assessed",
-            "gaps": evidence_gaps(&assessment),
+            "status": if verdict == "evidence_satisfied" { "satisfied" } else { "blocked" },
+            "gaps": gaps,
             "verification_refs": assessment.verification_refs
         }
     })
@@ -107,7 +138,15 @@ pub(crate) fn completion_report(
 struct Assessment<'a> {
     state: &'a PlanningState,
     harness: &'a Harness,
+    /// 本次评估开始时扫描一次的工作区位置，所有证据都对它核对。
+    current: WorktreePosition,
+    /// 这次扫描没读到的文件。非空时指纹不覆盖它们，本来会通过的证据改报 `SNAPSHOT_INCOMPLETE`。
+    unreadable: Vec<String>,
+    /// 按任务缓存的验收记录；读不了时记下原因码。
+    records: HashMap<String, Result<Vec<VerificationRecord>, &'static str>>,
     blockers: Vec<Value>,
+    /// 结构满足之后仍不能通过的证据项；与 `blockers` 分开，决定 `evidence_blocked`。
+    evidence_blockers: Vec<Value>,
     plans: Vec<Value>,
     tasks: Vec<Value>,
     requirements: Vec<Value>,
@@ -220,11 +259,20 @@ impl Assessment<'_> {
             PlanningLinkKind::Check => {
                 value["title"] = json!(link.title);
                 value["command"] = json!(link.command);
+                let evidence = self.check_evidence(link);
+                self.attach_evidence(&mut value, link, evidence);
             }
-            PlanningLinkKind::Review => value["title"] = json!(link.title),
+            PlanningLinkKind::Review => {
+                value["title"] = json!(link.title);
+                // 审查记录要等 B8 才有来源；现在说不出它对应哪份快照，不能当通过。
+                let evidence = evidence("unknown", Some("REVIEW_NOT_ASSESSABLE"));
+                self.attach_evidence(&mut value, link, evidence);
+            }
             PlanningLinkKind::Artifact => {
                 value["title"] = json!(link.title);
                 value["path"] = json!(link.path);
+                let evidence = self.artifact_evidence(link);
+                self.attach_evidence(&mut value, link, evidence);
             }
             PlanningLinkKind::Waiver => {
                 value["requirement_id"] = json!(link.requirement_id);
@@ -244,6 +292,136 @@ impl Assessment<'_> {
             PlanningLinkKind::Task => {}
         }
         self.requirements.push(value);
+    }
+
+    /// 把证据结论挂到要求上；必需要求不是 `pass` 时报证据阻塞。
+    fn attach_evidence(&mut self, value: &mut Value, link: &PlanningLink, evidence: Value) {
+        let passed = evidence["status"] == "pass";
+        if !passed && link.required != Some(false) {
+            self.evidence_blockers.push(json!({
+                "code": evidence["code"], "kind": "link", "id": link.id
+            }));
+        }
+        value["verified"] = json!(passed);
+        value["evidence"] = evidence;
+    }
+
+    /// 检查要求只按命令原文匹配目标下关联任务已接受的验收记录，不替调用方跑命令。
+    fn check_evidence(&mut self, link: &PlanningLink) -> Value {
+        let Some(declared) = link
+            .command
+            .as_deref()
+            .map(str::trim)
+            .filter(|command| !command.is_empty())
+        else {
+            return evidence("unknown", Some("CHECK_COMMAND_UNDECLARED"));
+        };
+        // 记录里存的是截断、脱敏后的原文，声明的命令照同样处理再比。
+        let recorded = crate::harness::recorded_command_text(declared);
+        let command = recorded.trim();
+        let mut matched = Vec::new();
+        let mut unreadable = None;
+        for task_id in self.target_task_ids(&link.target) {
+            match self.records(&task_id) {
+                Ok(records) => matched.extend(
+                    records
+                        .into_iter()
+                        .filter(|record| record.command.trim() == command),
+                ),
+                Err(code) => {
+                    unreadable.get_or_insert(code);
+                }
+            }
+        }
+        matched.sort_by_key(|record| record.created_at.parse::<u128>().unwrap_or(0));
+        let mut newest_failure = None;
+        for record in matched.iter().rev() {
+            match self.harness.record_freshness(record, &self.current) {
+                Ok(()) => return self.fresh_evidence(record),
+                Err(code) => {
+                    newest_failure.get_or_insert((code, record));
+                }
+            }
+        }
+        // 读不了的任务里可能正好有通过的记录，不能说它失败或没跑。
+        if let Some(code) = unreadable {
+            return evidence("unknown", Some(code));
+        }
+        if let Some((code, record)) = newest_failure {
+            return record_evidence("fail", Some(code), record);
+        }
+        evidence("not_run", Some("CHECK_NOT_RUN"))
+    }
+
+    /// 产物要求只看现在工作区里那个路径：必须是工作区内的普通文件。
+    ///
+    /// 从工作区根一段一段往下看，任何一段是符号链接就停，不跟随：先跟随再查边界的话，
+    /// 工作区外的路径存在与否会得到不同结论，completion 就成了探测工作区外文件的口子。
+    fn artifact_evidence(&self, link: &PlanningLink) -> Value {
+        let Some(path) = link.path.as_deref() else {
+            return evidence("unknown", Some("ARTIFACT_PATH_MISSING"));
+        };
+        let mut full = self.harness.workspace_root().to_path_buf();
+        let mut metadata = None;
+        if !path.split('/').all(plain_segment) {
+            return evidence("fail", Some("ARTIFACT_OUTSIDE_WORKSPACE"));
+        }
+        for part in path.split('/') {
+            full.push(part);
+            let current = match fs::symlink_metadata(&full) {
+                Ok(current) => current,
+                Err(error)
+                    if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) =>
+                {
+                    return evidence("fail", Some("ARTIFACT_MISSING"))
+                }
+                Err(_) => return evidence("unknown", Some("ARTIFACT_UNREADABLE")),
+            };
+            if current.file_type().is_symlink() {
+                return evidence("fail", Some("ARTIFACT_OUTSIDE_WORKSPACE"));
+            }
+            metadata = Some(current);
+        }
+        let Some(metadata) = metadata else {
+            return evidence("unknown", Some("ARTIFACT_PATH_MISSING"));
+        };
+        if !metadata.is_file() {
+            return evidence("fail", Some("ARTIFACT_NOT_FILE"));
+        }
+        let mut value = evidence("pass", None);
+        value["bytes"] = json!(metadata.len());
+        value
+    }
+
+    /// 目标下未撤销 task 关联的任务：Plan 目标取该 Plan；Goal 目标取它关联的各 Plan。
+    fn target_task_ids(&self, target: &PlanningLinkTarget) -> Vec<String> {
+        let plan_ids: Vec<&str> = match (&target.plan_id, &target.goal_id) {
+            (Some(plan_id), _) => vec![plan_id.as_str()],
+            (None, Some(goal_id)) => self
+                .state
+                .goals
+                .iter()
+                .find(|goal| &goal.id == goal_id)
+                .map(|goal| goal.plan_ids.iter().map(String::as_str).collect())
+                .unwrap_or_default(),
+            (None, None) => Vec::new(),
+        };
+        let mut seen = HashSet::new();
+        self.state
+            .links
+            .iter()
+            .filter(|link| {
+                link.kind == PlanningLinkKind::Task && link.status == PlanningLinkStatus::Declared
+            })
+            .filter(|link| {
+                link.target
+                    .plan_id
+                    .as_deref()
+                    .is_some_and(|plan_id| plan_ids.contains(&plan_id))
+            })
+            .filter_map(|link| link.task_id.clone())
+            .filter(|task_id| seen.insert(task_id.clone()))
+            .collect()
     }
 
     fn check_link_target(&mut self, link: &PlanningLink) {
@@ -314,6 +492,7 @@ impl Assessment<'_> {
         // Harness 任务由 simple UUID 标识。不能把项目内 JSON 的路径片段交给 load_task。
         if !valid_record_id(task_id) {
             reference["record_status"] = json!("invalid_reference");
+            reference["evidence"] = evidence("blocked", Some("TASK_REFERENCE_INVALID"));
             self.task_blocker("TASK_REFERENCE_INVALID", plan_id, task_id);
             self.tasks.push(reference);
             return;
@@ -324,6 +503,7 @@ impl Assessment<'_> {
             }
             Ok(_) => {
                 reference["record_status"] = json!("identity_mismatch");
+                reference["evidence"] = evidence("blocked", Some("TASK_RECORD_MISMATCH"));
                 self.task_blocker("TASK_RECORD_MISMATCH", plan_id, task_id);
                 self.tasks.push(reference);
                 return;
@@ -331,6 +511,7 @@ impl Assessment<'_> {
             Err(error) => {
                 reference["record_status"] = json!("unavailable");
                 reference["error_code"] = json!(error.code());
+                reference["evidence"] = evidence("blocked", Some("TASK_RECORD_UNAVAILABLE"));
                 self.task_blocker("TASK_RECORD_UNAVAILABLE", plan_id, task_id);
                 self.tasks.push(reference);
                 return;
@@ -369,8 +550,127 @@ impl Assessment<'_> {
             }
             _ => {}
         }
+        reference["evidence"] = self.task_evidence(plan_id, &task, required);
         self.tasks.push(reference);
     }
+
+    /// 任务最新一条验收记录在当前快照上还成不成立。结构上已报的问题只标 `blocked`，不重复报阻塞。
+    fn task_evidence(
+        &mut self,
+        plan_id: &str,
+        task: &crate::harness::TaskSession,
+        required: bool,
+    ) -> Value {
+        if task.status != TaskStatus::Completed {
+            return evidence(
+                "blocked",
+                Some(if task.status == TaskStatus::CompletedUnverified {
+                    "TASK_COMPLETED_UNVERIFIED"
+                } else {
+                    "TASK_NOT_COMPLETED"
+                }),
+            );
+        }
+        if !task.pending_steps.is_empty() {
+            return evidence("blocked", Some("TASK_PENDING_STEPS"));
+        }
+        let id = match task.latest_verification_id.as_deref() {
+            None => return evidence("not_run", Some("VERIFICATION_REFERENCE_MISSING")),
+            Some(id) if !valid_record_id(id) => {
+                return evidence("blocked", Some("VERIFICATION_REFERENCE_INVALID"))
+            }
+            Some(id) => id,
+        };
+        let records = match self.records(&task.id) {
+            Ok(records) => records,
+            Err(code) => {
+                if required {
+                    self.evidence_task_blocker(code, plan_id, &task.id);
+                }
+                return evidence("unknown", Some(code));
+            }
+        };
+        let Some(record) = records.iter().find(|record| record.id == id) else {
+            if required {
+                self.evidence_task_blocker("VERIFICATION_RECORD_NOT_FOUND", plan_id, &task.id);
+            }
+            return evidence("blocked", Some("VERIFICATION_RECORD_NOT_FOUND"));
+        };
+        match self.harness.record_freshness(record, &self.current) {
+            Ok(()) => {
+                let evidence = self.fresh_evidence(record);
+                if required && evidence["status"] != "pass" {
+                    self.evidence_task_blocker("SNAPSHOT_INCOMPLETE", plan_id, &task.id);
+                }
+                evidence
+            }
+            Err(code) => {
+                if required {
+                    self.evidence_task_blocker(code, plan_id, &task.id);
+                }
+                record_evidence("fail", Some(code), record)
+            }
+        }
+    }
+
+    /// 对当前快照有效的记录：快照扫全了才是 `pass`，否则说不准，报 `unknown`。
+    fn fresh_evidence(&self, record: &VerificationRecord) -> Value {
+        if self.unreadable.is_empty() {
+            record_evidence("pass", None, record)
+        } else {
+            record_evidence("unknown", Some("SNAPSHOT_INCOMPLETE"), record)
+        }
+    }
+
+    fn evidence_task_blocker(&mut self, code: &str, plan_id: &str, task_id: &str) {
+        self.evidence_blockers.push(json!({
+            "code": code, "kind": "task", "id": task_id, "plan_id": plan_id
+        }));
+    }
+
+    /// 一个任务的全部已接受验收记录，每次评估最多读一次。
+    fn records(&mut self, task_id: &str) -> Result<Vec<VerificationRecord>, &'static str> {
+        if let Some(cached) = self.records.get(task_id) {
+            return cached.clone();
+        }
+        let loaded = self.load_records(task_id);
+        self.records.insert(task_id.to_string(), loaded.clone());
+        loaded
+    }
+
+    fn load_records(&self, task_id: &str) -> Result<Vec<VerificationRecord>, &'static str> {
+        if !valid_record_id(task_id) {
+            return Err("TASK_REFERENCE_INVALID");
+        }
+        match self.harness.task(task_id) {
+            Ok(task) if task.id == task_id && task.workspace_id == self.harness.workspace_id() => {}
+            Ok(_) => return Err("TASK_RECORD_MISMATCH"),
+            Err(_) => return Err("TASK_RECORD_UNAVAILABLE"),
+        }
+        self.harness
+            .task_verification_records(task_id)
+            .map_err(|error| error.code())
+    }
+}
+
+fn evidence(status: &str, code: Option<&str>) -> Value {
+    let mut value = json!({"status": status});
+    if let Some(code) = code {
+        value["code"] = json!(code);
+    }
+    value
+}
+
+fn record_evidence(status: &str, code: Option<&str>, record: &VerificationRecord) -> Value {
+    let mut value = evidence(status, code);
+    value["verification_id"] = json!(record.id);
+    value["task_id"] = json!(record.task_id);
+    value["command"] = json!(record.command);
+    value["exit_code"] = json!(record.exit_code);
+    value["session_id"] = json!(record.session_id);
+    value["recorded_at"] = json!(record.created_at);
+    value["changed_during_run"] = json!(record.changed_during_run);
+    value
 }
 
 fn evidence_gaps(assessment: &Assessment<'_>) -> Vec<&'static str> {
@@ -378,25 +678,23 @@ fn evidence_gaps(assessment: &Assessment<'_>) -> Vec<&'static str> {
         .requirements
         .iter()
         .any(|requirement| requirement["kind"] == "check");
-    let waivers = assessment
-        .requirements
-        .iter()
-        .any(|requirement| requirement["kind"] == "waiver");
-    vec![
-        if checks {
-            "required_checks_not_verified"
-        } else {
-            "required_checks_not_declared"
-        },
-        if waivers {
-            "waivers_not_approved"
-        } else {
-            "waivers_not_declared"
-        },
-        "current_snapshot_not_checked",
-        "review_not_assessed",
-        "artifacts_not_assessed",
-    ]
+    let mut gaps = Vec::new();
+    if !checks {
+        gaps.push("required_checks_not_declared");
+    }
+    let declared = |kind: &str| {
+        assessment
+            .requirements
+            .iter()
+            .any(|requirement| requirement["kind"] == kind)
+    };
+    if declared("waiver") {
+        gaps.push("waivers_not_approved");
+    }
+    if declared("review") {
+        gaps.push("review_not_assessed");
+    }
+    gaps
 }
 
 pub(crate) fn valid_record_id(id: &str) -> bool {
@@ -408,3 +706,14 @@ pub(crate) fn valid_record_id(id: &str) -> bool {
 
 #[cfg(test)]
 mod tests;
+
+/// 产物路径的一段只能是本平台上的一个普通文件名。盘符、反斜杠、`.`/`..` 和空段都不算：
+/// 在 Windows 上中间一段 `C:` 会让 `PathBuf::push` 换掉整条路径，跑到工作区外。
+fn plain_segment(part: &str) -> bool {
+    !part.is_empty()
+        && !part.contains([':', '\\'])
+        && matches!(
+            Path::new(part).components().collect::<Vec<_>>()[..],
+            [Component::Normal(normal)] if normal == part
+        )
+}

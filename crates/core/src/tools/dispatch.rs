@@ -258,14 +258,12 @@ fn record_tracked_operation(
         .flatten()
         .and_then(|command| {
             let session_id = command.session_id.as_deref()?;
-            let mut text = output
-                .get("command")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .chars()
-                .take(COMMAND_TEXT_CHARS)
-                .collect::<String>();
-            crate::tools::history::redact_text(&mut text);
+            let text = crate::harness::recorded_command_text(
+                output
+                    .get("command")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default(),
+            );
             Some((command, session_id, text))
         });
     // 调用本身成了（命令哪怕退出非零）就说明是 gld 让它跑的，它写的东西记上账；
@@ -311,9 +309,6 @@ fn record_tracked_operation(
         }),
     );
 }
-
-/// 验收证据里命令原文最多留多少字符。
-const COMMAND_TEXT_CHARS: usize = 500;
 
 fn capability_health_check(ctx: &ToolContext) -> Value {
     let tools = crate::tools::registry::exposed_tool_names(&ctx.tool_profile);

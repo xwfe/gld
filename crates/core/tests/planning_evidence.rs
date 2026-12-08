@@ -1,0 +1,455 @@
+//! completion 在当前快照上核对真实命令证据（RFC-0017 D20-A1.3）。
+//!
+//! 全走 `call_tool`：命令、验收、关联、completion 都是客户端那条路。
+
+mod common;
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use gld_core::planning::{PlanStepStatus, PlanningService};
+use gld_core::tools::{call_tool, ToolContext};
+use serde_json::{json, Value};
+
+/// 一定退出 0、会真起一个子进程（有 session_id）的命令。
+const PASSING: &str = "git --version";
+/// 不在任何 Git 仓库里跑也一定退出 128 的命令。
+const FAILING: &str = "git rev-parse --verify refs/heads/no-such-branch-for-gld-test";
+
+struct Fixture {
+    ctx: ToolContext,
+    workspace: PathBuf,
+    plan_id: String,
+    _temp: tempfile::TempDir,
+}
+
+fn fixture() -> Fixture {
+    common::isolate_data_home();
+    let temp = tempfile::tempdir().expect("tempdir");
+    let workspace = temp.path().join("workspace");
+    fs::create_dir_all(&workspace).expect("workspace");
+    fs::write(workspace.join("README.md"), "初始内容\n").expect("file");
+    let ctx = ToolContext::for_test(workspace.clone(), temp.path().join("harness")).expect("ctx");
+    let service = PlanningService::new(&workspace);
+    let goal = service
+        .create_goal("Goal", "Ship", vec!["Done".into()], Vec::new())
+        .expect("goal");
+    let plan = service
+        .create_plan(Some(goal.id.clone()), "Plan", "Build", vec!["Step".into()])
+        .expect("plan");
+    let criteria = goal.success_criteria.iter().map(|c| c.id.clone()).collect();
+    service
+        .update_goal(&goal.id, None, None, None, None, Some(criteria), None)
+        .expect("criteria");
+    service
+        .update_plan(
+            &plan.id,
+            None,
+            vec![(plan.steps[0].id.clone(), PlanStepStatus::Completed, None)],
+            None,
+        )
+        .expect("steps");
+    Fixture {
+        ctx,
+        workspace,
+        plan_id: plan.id,
+        _temp: temp,
+    }
+}
+
+fn git_fixture() -> Fixture {
+    let fx = fixture();
+    for args in [
+        &["init", "-q"][..],
+        &["config", "user.email", "test@example.com"],
+        &["config", "user.name", "test"],
+        &["config", "commit.gpgsign", "false"],
+        &["add", "README.md"],
+        &["commit", "-q", "-m", "init"],
+    ] {
+        git(&fx.workspace, args);
+    }
+    fx
+}
+
+fn git(workspace: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .current_dir(workspace)
+        .args(args)
+        .output()
+        .expect("git");
+    assert!(output.status.success(), "git {args:?}：{output:?}");
+    String::from_utf8_lossy(&output.stdout).trim().to_string()
+}
+
+fn exec(ctx: &ToolContext, cmd: &str) -> Value {
+    call_tool(
+        ctx,
+        "exec_command",
+        &json!({"cmd": cmd, "yield_time_ms": common::UNTIL_EXIT_MS}),
+    )
+}
+
+fn session_id(output: &Value) -> String {
+    output["session_id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("没有 session_id：{output}"))
+        .to_string()
+}
+
+fn start_task(ctx: &ToolContext) -> String {
+    let started = call_tool(
+        ctx,
+        "task_manage",
+        &json!({"action": "start", "objective": "验收"}),
+    );
+    assert_eq!(started["ok"], true, "{started}");
+    started["task"]["id"].as_str().expect("task id").to_string()
+}
+
+fn finish(ctx: &ToolContext, task_id: &str, evidence: &[&str]) -> Value {
+    call_tool(
+        ctx,
+        "task_manage",
+        &json!({"action": "finish", "task_id": task_id, "evidence_session_ids": evidence}),
+    )
+}
+
+fn planning(fx: &Fixture, args: Value) -> Value {
+    let output = call_tool(&fx.ctx, "planning_manage", &args);
+    assert_eq!(output["ok"], true, "{output}");
+    output
+}
+
+fn link_task(fx: &Fixture, task_id: &str) {
+    planning(
+        fx,
+        json!({"action": "link_task", "plan_id": fx.plan_id, "task_id": task_id}),
+    );
+}
+
+fn completion(fx: &Fixture) -> Value {
+    planning(fx, json!({"action": "completion", "plan_id": fx.plan_id}))["completion"].clone()
+}
+
+fn declare_check(fx: &Fixture, command: &str) -> String {
+    planning(
+        fx,
+        json!({"action": "declare_requirement", "kind": "check", "plan_id": fx.plan_id,
+            "title": "check", "command": command}),
+    )["link"]["id"]
+        .as_str()
+        .expect("link id")
+        .to_string()
+}
+
+fn requirement_evidence<'a>(report: &'a Value, link_id: &str) -> &'a Value {
+    &report["requirements"]
+        .as_array()
+        .expect("requirements")
+        .iter()
+        .find(|item| item["link_id"] == link_id)
+        .unwrap_or_else(|| panic!("no requirement {link_id}: {report}"))["evidence"]
+}
+
+fn rejected_codes(output: &Value) -> Vec<String> {
+    output["error"]["details"]["rejected"]
+        .as_array()
+        .unwrap_or_else(|| panic!("没有 rejected：{output}"))
+        .iter()
+        .map(|item| item["code"].as_str().unwrap_or_default().to_string())
+        .collect()
+}
+
+#[cfg(unix)]
+fn wait_until_finished(ctx: &ToolContext, session: &str) -> Value {
+    for _ in 0..100 {
+        let read = call_tool(
+            ctx,
+            "read_output",
+            &json!({"output_ref": format!("session:{session}:stdout")}),
+        );
+        assert_eq!(read["ok"], true, "{read}");
+        if read["running"] == false {
+            return read;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    panic!("命令 5 秒还没结束");
+}
+
+fn task_evidence(report: &Value) -> &Value {
+    &report["tasks"][0]["evidence"]
+}
+
+/// 在当前内容上跑通过的命令收尾任务，并把任务关联到 Plan。
+fn verified_task(fx: &Fixture) -> String {
+    let task_id = start_task(&fx.ctx);
+    let passed = session_id(&exec(&fx.ctx, PASSING));
+    let done = finish(&fx.ctx, &task_id, &[&passed]);
+    assert_eq!(done["task"]["status"], "completed", "{done}");
+    link_task(fx, &task_id);
+    task_id
+}
+
+#[test]
+fn real_command_evidence_passes_until_the_workspace_changes() {
+    let fx = fixture();
+    verified_task(&fx);
+    let report = completion(&fx);
+    assert_eq!(report["blockers"], json!([]), "{report}");
+    assert_eq!(task_evidence(&report)["status"], "pass", "{report}");
+    assert_eq!(task_evidence(&report)["command"], PASSING);
+    assert_eq!(task_evidence(&report)["exit_code"], 0);
+
+    fs::write(fx.workspace.join("README.md"), "之后又改了\n").expect("edit");
+    let report = completion(&fx);
+    assert_eq!(report["assessment"], "evidence_blocked", "{report}");
+    assert_eq!(task_evidence(&report)["status"], "fail");
+    assert_eq!(task_evidence(&report)["code"], "EVIDENCE_STALE");
+}
+
+#[test]
+fn a_commit_without_content_changes_keeps_task_evidence() {
+    let fx = git_fixture();
+    verified_task(&fx);
+    git(
+        &fx.workspace,
+        &["commit", "-q", "--allow-empty", "-m", "later"],
+    );
+    let report = completion(&fx);
+    assert_eq!(task_evidence(&report)["status"], "pass", "{report}");
+    assert_eq!(report["blockers"], json!([]));
+}
+
+#[test]
+fn branch_changes_and_head_rollbacks_make_task_evidence_stale() {
+    let fx = git_fixture();
+    let task_id = start_task(&fx.ctx);
+    let patched = call_tool(
+        &fx.ctx,
+        "apply_patch",
+        &json!({"patch": "--- a/README.md\n+++ b/README.md\n@@\n-初始内容\n+改过\n"}),
+    );
+    assert_eq!(patched["ok"], true, "{patched}");
+    assert_eq!(exec(&fx.ctx, "git add README.md")["command_ok"], true);
+    assert_eq!(exec(&fx.ctx, "git commit -q -m edit")["command_ok"], true);
+    let passed = session_id(&exec(&fx.ctx, PASSING));
+    let done = finish(&fx.ctx, &task_id, &[&passed]);
+    assert_eq!(done["task"]["status"], "completed", "{done}");
+    link_task(&fx, &task_id);
+    assert_eq!(task_evidence(&completion(&fx))["status"], "pass");
+
+    let branch = git(&fx.workspace, &["rev-parse", "--abbrev-ref", "HEAD"]);
+    git(&fx.workspace, &["checkout", "-q", "-b", "other"]);
+    let report = completion(&fx);
+    assert_eq!(task_evidence(&report)["code"], "EVIDENCE_STALE", "{report}");
+
+    git(&fx.workspace, &["checkout", "-q", &branch]);
+    assert_eq!(task_evidence(&completion(&fx))["status"], "pass");
+    git(&fx.workspace, &["reset", "-q", "--soft", "HEAD~1"]);
+    let report = completion(&fx);
+    assert_eq!(task_evidence(&report)["code"], "EVIDENCE_STALE", "{report}");
+}
+
+#[test]
+fn a_rejected_nonzero_exit_is_not_check_evidence() {
+    let fx = fixture();
+    let task_id = start_task(&fx.ctx);
+    let failed = session_id(&exec(&fx.ctx, FAILING));
+    let rejected = finish(&fx.ctx, &task_id, &[&failed]);
+    assert_eq!(rejected_codes(&rejected), ["EVIDENCE_FAILED"], "{rejected}");
+    let passed = session_id(&exec(&fx.ctx, PASSING));
+    assert_eq!(
+        finish(&fx.ctx, &task_id, &[&passed])["task"]["status"],
+        "completed"
+    );
+    link_task(&fx, &task_id);
+    let failing_check = declare_check(&fx, FAILING);
+    let passing_check = declare_check(&fx, PASSING);
+    let unrun_check = declare_check(&fx, "cargo test --locked");
+
+    let report = completion(&fx);
+    assert_eq!(
+        requirement_evidence(&report, &failing_check),
+        &json!({"status": "not_run", "code": "CHECK_NOT_RUN"}),
+        "{report}"
+    );
+    assert_eq!(
+        requirement_evidence(&report, &passing_check)["status"],
+        "pass"
+    );
+    assert_eq!(
+        requirement_evidence(&report, &unrun_check)["code"],
+        "CHECK_NOT_RUN"
+    );
+    assert_eq!(report["assessment"], "evidence_blocked");
+}
+
+/// 命令运行期间 gld 往工作区写过：finish 照旧拒收，completion 也不会把它当成通过。
+#[cfg(unix)]
+#[test]
+fn a_command_with_writes_during_its_run_stays_rejected() {
+    let fx = fixture();
+    let task_id = start_task(&fx.ctx);
+    let slow = "python3 -c \"import time; time.sleep(0.5)\"";
+    let output = call_tool(
+        &fx.ctx,
+        "exec_command",
+        &json!({"cmd": slow, "yield_time_ms": 0}),
+    );
+    let session = session_id(&output);
+    let patched = call_tool(
+        &fx.ctx,
+        "apply_patch",
+        &json!({"patch": "--- a/README.md\n+++ b/README.md\n@@\n-初始内容\n+改过\n"}),
+    );
+    assert_eq!(patched["ok"], true, "{patched}");
+    wait_until_finished(&fx.ctx, &session);
+    let rejected = finish(&fx.ctx, &task_id, &[&session]);
+    assert_eq!(rejected_codes(&rejected), ["EVIDENCE_STALE"], "{rejected}");
+    let passed = session_id(&exec(&fx.ctx, PASSING));
+    assert_eq!(
+        finish(&fx.ctx, &task_id, &[&passed])["task"]["status"],
+        "completed"
+    );
+    link_task(&fx, &task_id);
+    let check = declare_check(&fx, slow);
+
+    let report = completion(&fx);
+    assert_eq!(
+        requirement_evidence(&report, &check)["code"],
+        "CHECK_NOT_RUN",
+        "{report}"
+    );
+}
+
+/// 一个能通过的真实案例：命令真跑过、check 原文匹配、产物在工作区里。仍不是正式完成。
+#[test]
+fn real_evidence_satisfies_the_plan_without_formal_completion() {
+    let fx = fixture();
+    let task_id = start_task(&fx.ctx);
+    let passed = session_id(&exec(&fx.ctx, PASSING));
+    assert_eq!(
+        finish(&fx.ctx, &task_id, &[&passed])["task"]["status"],
+        "completed"
+    );
+    link_task(&fx, &task_id);
+    let check = declare_check(&fx, PASSING);
+    let artifact = planning(
+        &fx,
+        json!({"action": "declare_requirement", "kind": "artifact", "plan_id": fx.plan_id,
+            "title": "readme", "path": "README.md"}),
+    )["link"]["id"]
+        .as_str()
+        .expect("link id")
+        .to_string();
+    let state_path = fx.workspace.join(".gld/planning/state.json");
+    let before = fs::read(&state_path).expect("state");
+
+    let report = completion(&fx);
+    assert_eq!(report["assessment"], "evidence_satisfied", "{report}");
+    assert_eq!(report["evidence_assessment"]["status"], "satisfied");
+    assert_eq!(report["formal_completion"], false);
+    assert_eq!(report["blockers"], json!([]));
+    assert_eq!(task_evidence(&report)["status"], "pass");
+    assert_eq!(requirement_evidence(&report, &check)["status"], "pass");
+    assert_eq!(requirement_evidence(&report, &artifact)["status"], "pass");
+    assert_eq!(fs::read(&state_path).expect("state"), before);
+}
+
+/// 验收记录里的命令原文是脱敏过的；声明的 check 照写原命令也要能匹配上。
+#[test]
+fn a_check_matches_a_command_whose_record_was_redacted() {
+    let fx = fixture();
+    let command = "git -c user.password=abc123 --version";
+    let task_id = start_task(&fx.ctx);
+    let passed = session_id(&exec(&fx.ctx, command));
+    assert_eq!(
+        finish(&fx.ctx, &task_id, &[&passed])["task"]["status"],
+        "completed"
+    );
+    link_task(&fx, &task_id);
+    let check = declare_check(&fx, command);
+
+    let report = completion(&fx);
+    let evidence = requirement_evidence(&report, &check);
+    assert_eq!(evidence["status"], "pass", "{report}");
+    assert!(!evidence.to_string().contains("abc123"), "{evidence}");
+}
+
+/// 快照没扫全时，本来会通过的证据不能算数：读不到的文件可能正好被改过。
+#[cfg(unix)]
+#[test]
+fn an_incomplete_snapshot_turns_passing_evidence_into_unknown() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fx = fixture();
+    let secret = fx.workspace.join("secret.txt");
+    fs::write(&secret, "x").expect("file");
+    fs::set_permissions(&secret, fs::Permissions::from_mode(0o000)).expect("chmod");
+    // root 跑测试时权限挡不住，这条用例没法说明问题。
+    if fs::File::open(&secret).is_ok() {
+        return;
+    }
+    let task_id = start_task(&fx.ctx);
+    let passed = session_id(&exec(&fx.ctx, PASSING));
+    let done = finish(&fx.ctx, &task_id, &[&passed]);
+    assert_eq!(done["task"]["status"], "completed", "{done}");
+    assert!(done.to_string().contains("secret.txt"), "{done}");
+    link_task(&fx, &task_id);
+    let check = declare_check(&fx, PASSING);
+    let optional = planning(
+        &fx,
+        json!({"action": "declare_requirement", "kind": "check", "plan_id": fx.plan_id,
+            "title": "optional", "command": PASSING, "required": false}),
+    )["link"]["id"]
+        .as_str()
+        .expect("link id")
+        .to_string();
+
+    let report = completion(&fx);
+    fs::set_permissions(&secret, fs::Permissions::from_mode(0o644)).expect("chmod back");
+    let incomplete = json!("SNAPSHOT_INCOMPLETE");
+    assert_eq!(task_evidence(&report)["status"], "unknown", "{report}");
+    assert_eq!(task_evidence(&report)["code"], incomplete, "{report}");
+    for id in [&check, &optional] {
+        assert_eq!(
+            requirement_evidence(&report, id)["status"],
+            "unknown",
+            "{report}"
+        );
+        assert_eq!(
+            requirement_evidence(&report, id)["code"],
+            incomplete,
+            "{report}"
+        );
+    }
+    assert_eq!(report["assessment"], "evidence_blocked", "{report}");
+    assert_eq!(report["snapshot"]["complete"], false, "{report}");
+    assert_eq!(report["snapshot"]["unreadable_count"], 1, "{report}");
+    assert_eq!(
+        report["snapshot"]["unreadable"],
+        json!(["secret.txt"]),
+        "{report}"
+    );
+    let blocked: Vec<&Value> = report["blockers"]
+        .as_array()
+        .expect("blockers")
+        .iter()
+        .map(|blocker| &blocker["id"])
+        .collect();
+    assert!(blocked.contains(&&json!(task_id)), "{report}");
+    assert!(blocked.contains(&&json!(check)), "{report}");
+    assert!(!blocked.contains(&&json!(optional)), "{report}");
+
+    let report = completion(&fx);
+    assert_eq!(report["snapshot"]["complete"], true, "{report}");
+    assert_eq!(task_evidence(&report)["code"], "EVIDENCE_STALE", "{report}");
+    assert_eq!(
+        requirement_evidence(&report, &check)["code"],
+        "EVIDENCE_STALE",
+        "{report}"
+    );
+}

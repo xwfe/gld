@@ -72,6 +72,10 @@ impl Harness {
         &self.workspace_id
     }
 
+    pub fn workspace_root(&self) -> &Path {
+        &self.workspace_root
+    }
+
     pub fn store_root(&self) -> &Path {
         self.store.root()
     }

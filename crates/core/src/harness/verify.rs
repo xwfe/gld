@@ -19,7 +19,9 @@ use uuid::Uuid;
 use super::model::{
     CommandOutcome, HarnessEvent, TaskSession, TaskStatus, VerificationRecord, WorktreePosition,
 };
-use super::scan::{changed_files, git_is_ancestor, git_position, scan_worktree, timestamp};
+use super::scan::{
+    changed_files, git_is_ancestor, git_position, scan_worktree, timestamp, WorktreeScan,
+};
 use super::state::Harness;
 use super::store::{HarnessError, HarnessResult};
 
@@ -157,13 +159,7 @@ impl Harness {
         let log = self.list_events(&task.id, 0, usize::MAX)?;
         let unreadable_lines = log.unreadable.len();
         let events = log.into_items();
-        let scan = scan_worktree(&self.workspace_root);
-        let (branch, head) = git_position(&self.workspace_root);
-        let current = WorktreePosition {
-            branch,
-            head,
-            fingerprint: scan.fingerprint(),
-        };
+        let (scan, current) = self.scan_position();
         if evidence_session_ids.is_empty() {
             let candidates = candidates(&self.workspace_root, &events, &current);
             let task = if task.status == TaskStatus::Active {
@@ -273,6 +269,67 @@ impl Harness {
         })
     }
 
+    /// 现在工作区的位置（分支、HEAD、文件指纹）和这次没读到的文件（已排序的相对路径），
+    /// 只读，不刷新 baseline。没读到的文件不在指纹里，列表非空时指纹对得上也不代表内容没变。
+    pub fn current_position(&self) -> (WorktreePosition, Vec<String>) {
+        let (scan, position) = self.scan_position();
+        (position, scan.unreadable)
+    }
+
+    fn scan_position(&self) -> (WorktreeScan, WorktreePosition) {
+        let scan = scan_worktree(&self.workspace_root);
+        let (branch, head) = git_position(&self.workspace_root);
+        let position = WorktreePosition {
+            branch,
+            head,
+            fingerprint: scan.fingerprint(),
+        };
+        (scan, position)
+    }
+
+    /// 一条已接受的验收记录在 `current` 上还算不算数：命令非空、退出 0、测的是现在这份内容。
+    ///
+    /// `changed_during_run` 不拒收，和 finish 一样只报告。
+    pub fn record_freshness(
+        &self,
+        record: &VerificationRecord,
+        current: &WorktreePosition,
+    ) -> Result<(), &'static str> {
+        if record.command.trim().is_empty() {
+            return Err("EVIDENCE_COMMAND_EMPTY");
+        }
+        if !record.passed || record.exit_code != Some(0) {
+            return Err("EVIDENCE_FAILED");
+        }
+        let end = WorktreePosition {
+            branch: record.branch.clone(),
+            head: record.head.clone(),
+            fingerprint: record.fingerprint.clone(),
+        };
+        if !same_content(&self.workspace_root, &end, current) {
+            return Err("EVIDENCE_STALE");
+        }
+        Ok(())
+    }
+
+    /// 任务事件里全部已接受的验收记录。事件日志有读不了的行时报错，不当成“没有证据”。
+    pub fn task_verification_records(
+        &self,
+        task_id: &str,
+    ) -> HarnessResult<Vec<VerificationRecord>> {
+        let log = self.list_events(task_id, 0, usize::MAX)?;
+        if !log.unreadable.is_empty() {
+            return Err(HarnessError::new(
+                "EVIDENCE_LOG_UNREADABLE",
+                format!(
+                    "任务 {task_id} 的事件日志有 {} 行读不了，判断不了它的验收记录",
+                    log.unreadable.len()
+                ),
+            ));
+        }
+        Ok(verification_records(&log.into_items()))
+    }
+
     /// 后续调用第一次看到一条后台命令结束：把终态和当时的工作区记进任务事件。
     ///
     /// 只管当前任务期间用 exec_command 起的会话；同一条会话的终态只记一次。
@@ -323,6 +380,15 @@ impl Harness {
         )?;
         Ok(true)
     }
+}
+
+/// 验收记录里留下的命令原文：截到 500 个字符再脱敏。记录和对它做原文匹配的地方都经过这里，
+/// 两边才对得上。
+pub fn recorded_command_text(command: &str) -> String {
+    const COMMAND_TEXT_CHARS: usize = 500;
+    let mut text: String = command.chars().take(COMMAND_TEXT_CHARS).collect();
+    crate::tools::history::redact_text(&mut text);
+    text
 }
 
 /// 任务事件里被接受的验收记录，按时间先后。
@@ -508,4 +574,114 @@ fn candidates(
 
 fn short_head(head: Option<&str>) -> &str {
     head.map_or("（无）", |head| head.get(..12).unwrap_or(head))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+
+    fn harness() -> (tempfile::TempDir, tempfile::TempDir, Harness) {
+        let workspace = tempfile::tempdir().unwrap();
+        let storage = tempfile::tempdir().unwrap();
+        fs::write(workspace.path().join("README.md"), "initial\n").unwrap();
+        let harness = Harness::new(workspace.path().into(), storage.path().into()).unwrap();
+        (workspace, storage, harness)
+    }
+
+    fn record(position: &WorktreePosition) -> VerificationRecord {
+        VerificationRecord {
+            id: "a".repeat(32),
+            task_id: "b".repeat(32),
+            command: "git --version".into(),
+            category: "command".into(),
+            exit_code: Some(0),
+            passed: true,
+            change_id: None,
+            session_id: Some("session".into()),
+            fingerprint: position.fingerprint.clone(),
+            branch: position.branch.clone(),
+            head: position.head.clone(),
+            changed_during_run: Vec::new(),
+            created_at: "1".into(),
+        }
+    }
+
+    #[test]
+    fn record_freshness_rejects_empty_failed_and_stale_records() {
+        let (workspace, _storage, harness) = harness();
+        let (current, _) = harness.current_position();
+        let passed = record(&current);
+        assert_eq!(harness.record_freshness(&passed, &current), Ok(()));
+
+        let mut changed = passed.clone();
+        changed.changed_during_run = vec!["target/cache".into()];
+        assert_eq!(harness.record_freshness(&changed, &current), Ok(()));
+
+        let mut empty = passed.clone();
+        empty.command = "  ".into();
+        assert_eq!(
+            harness.record_freshness(&empty, &current),
+            Err("EVIDENCE_COMMAND_EMPTY")
+        );
+        for (passed_flag, exit_code) in [(false, Some(0)), (true, Some(1)), (true, None)] {
+            let mut failed = passed.clone();
+            failed.passed = passed_flag;
+            failed.exit_code = exit_code;
+            assert_eq!(
+                harness.record_freshness(&failed, &current),
+                Err("EVIDENCE_FAILED")
+            );
+        }
+
+        fs::write(workspace.path().join("README.md"), "changed\n").unwrap();
+        let (now, _) = harness.current_position();
+        assert_ne!(now, current);
+        assert_eq!(
+            harness.record_freshness(&passed, &now),
+            Err("EVIDENCE_STALE")
+        );
+    }
+
+    #[test]
+    fn task_verification_records_reports_unreadable_logs() {
+        let (_workspace, storage, harness) = harness();
+        let task = harness.start_task("evidence").unwrap();
+        let mut accepted = record(&harness.current_position().0);
+        accepted.task_id = task.id.clone();
+        harness
+            .record_event(
+                &task.id,
+                "verification_recorded",
+                Some("task_manage"),
+                json!({}),
+                json!({"verification": accepted}),
+            )
+            .unwrap();
+        let records = harness.task_verification_records(&task.id).unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].id, accepted.id);
+
+        let log = find_file(storage.path(), &format!("{}.jsonl", task.id)).unwrap();
+        let mut bytes = fs::read(&log).unwrap();
+        bytes.extend_from_slice(b"not json\n");
+        fs::write(&log, bytes).unwrap();
+        let error = harness.task_verification_records(&task.id).unwrap_err();
+        assert_eq!(error.code(), "EVIDENCE_LOG_UNREADABLE");
+    }
+
+    fn find_file(dir: &Path, name: &str) -> Option<std::path::PathBuf> {
+        for entry in fs::read_dir(dir).ok()?.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                if let Some(found) = find_file(&path, name) {
+                    return Some(found);
+                }
+            } else if path.file_name().is_some_and(|file| file == name) {
+                return Some(path);
+            }
+        }
+        None
+    }
 }
