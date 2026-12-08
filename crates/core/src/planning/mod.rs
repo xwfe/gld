@@ -12,6 +12,6 @@ pub use model::{
     ReviewRequest, ReviewSnapshot, SuccessCriterion, WaiverApproval,
 };
 pub use review::requirements_digest;
-pub use service::{ExecutionLedgerUpdate, PlanningService};
+pub use service::{ExecutionLedgerUpdate, PlanningService, ReviewOutcome};
 
 pub const PLANNING_RELATIVE_PATH: &str = ".gld/planning/state.json";

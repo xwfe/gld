@@ -1494,6 +1494,21 @@ A1.4 交付。
 的目标图只有它自己。时间戳、Goal / Plan 状态、审查字段、执行账本、`revision` 和 waiver 批准都
 不算，所以只是跑命令、提请或被批准不会让摘要变；改步骤状态、增删关联、改验收条目文字、增减 Plan 会变。
 
+### 提请验收
+
+`request_goal_review` / `request_plan_review` 先在当前快照上跑一次 completion：
+
+- 目标图里有任何未撤销的关联（task、check、review、artifact、waiver），completion 必须是
+  `evidence_satisfied`，否则返回 `REVIEW_EVIDENCE_NOT_SATISFIED`，`details` 带当时的 `assessment`
+  和 `blockers`，`state.json` 一个字节不改。先按 `blockers` 补证据再提请。
+- 一个关联都没有的旧目标照旧直接提请，记 `gate: legacy_not_declared`。
+
+提请成功时 Goal / Plan 进入 `awaiting_acceptance`，清掉上次的 `review_feedback`，并写
+`review_request`：`requested_at`、`source`（由调用方身份推导，经 grant 调用时带 `grant_id`，
+不能自带 `source`）、`requirements_digest`、`gate`（`evidence_satisfied` 或
+`legacy_not_declared`）、`assessment` 和 `snapshot`（`branch`、`head`、`fingerprint`）。回包顶层也给
+同一份 `review_request`。再次提请会覆盖它。
+
 已知限制：旧版 gld（v1 代码）读 v2 文件会忽略 `links`，再写一次就可能丢掉关联；降级到
 旧版本二进制前先确认没有需要保留的关联，必要时先升级回当前版本。只认 v2 的二进制读 v3 文件
 直接报 `PLANNING_SCHEMA_UNSUPPORTED`，不会改文件。

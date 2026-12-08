@@ -21,6 +21,7 @@ use super::{
 /// 回包 `snapshot.unreadable` 最多列这么多条，总数看 `unreadable_count`。
 const UNREADABLE_SHOWN: usize = 20;
 
+#[derive(Clone, Copy)]
 pub enum CompletionTarget<'a> {
     Goal(&'a Goal),
     Plan(&'a Plan),

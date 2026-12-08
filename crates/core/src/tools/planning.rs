@@ -5,7 +5,7 @@ use crate::auth::AuthContext;
 use crate::planning::completion::{completion_report, valid_record_id, CompletionTarget};
 use crate::planning::{
     GoalStatus, PlanStatus, PlanStepStatus, PlanningLinkKind, PlanningLinkTarget, PlanningService,
-    PlanningState, PLANNING_RELATIVE_PATH,
+    PlanningState, ReviewOutcome, PLANNING_RELATIVE_PATH,
 };
 
 use super::context::ToolContext;
@@ -196,32 +196,68 @@ pub fn update_plan(ctx: &ToolContext, args: &Value) -> WorkspaceResult<Value> {
     ))
 }
 
-pub fn request_goal_review(ctx: &ToolContext, args: &Value) -> WorkspaceResult<Value> {
-    let goal = service(ctx)
+pub fn request_goal_review(
+    ctx: &ToolContext,
+    caller: &AuthContext,
+    args: &Value,
+) -> WorkspaceResult<Value> {
+    reject_caller_source(args)?;
+    let outcome = service(ctx)
         .request_goal_review(
             required_string(args, "goal_id")?,
             required_string(args, "summary")?,
+            link_source(caller),
+            &ctx.harness,
         )
         .map_err(storage_error)?;
+    let goal = requested(outcome)?;
     Ok(tool_ok(json!({
+        "review_request": goal.review_request,
         "goal": goal,
         "awaiting_human_acceptance": true,
         "storage_path": PLANNING_RELATIVE_PATH
     })))
 }
 
-pub fn request_plan_review(ctx: &ToolContext, args: &Value) -> WorkspaceResult<Value> {
-    let plan = service(ctx)
+pub fn request_plan_review(
+    ctx: &ToolContext,
+    caller: &AuthContext,
+    args: &Value,
+) -> WorkspaceResult<Value> {
+    reject_caller_source(args)?;
+    let outcome = service(ctx)
         .request_plan_review(
             required_string(args, "plan_id")?,
             required_string(args, "summary")?,
+            link_source(caller),
+            &ctx.harness,
         )
         .map_err(storage_error)?;
+    let plan = requested(outcome)?;
     Ok(tool_ok(json!({
+        "review_request": plan.review_request,
         "plan": plan,
         "awaiting_human_acceptance": true,
         "storage_path": PLANNING_RELATIVE_PATH
     })))
+}
+
+fn requested<T>(outcome: ReviewOutcome<T>) -> WorkspaceResult<T> {
+    match outcome {
+        ReviewOutcome::Requested(target) => Ok(target),
+        ReviewOutcome::EvidenceNotSatisfied {
+            assessment,
+            blockers,
+        } => Err(WorkspaceError::ToolDetails {
+            code: "REVIEW_EVIDENCE_NOT_SATISFIED",
+            message: format!(
+                "declared requirements must be evidence_satisfied before requesting acceptance; completion is {assessment}"
+            ),
+            category: "validation",
+            retryable: false,
+            details: json!({"assessment": assessment, "blockers": blockers}),
+        }),
+    }
 }
 
 pub fn link_task(ctx: &ToolContext, caller: &AuthContext, args: &Value) -> WorkspaceResult<Value> {
@@ -894,5 +930,130 @@ mod tests {
                 "{path} must be rejected"
             );
         }
+    }
+
+    fn grant_caller(grant_id: &str) -> AuthContext {
+        AuthContext::verified_mcp(
+            "project-entry",
+            gld_policy::Grant {
+                id: grant_id.into(),
+                name: "Writer".into(),
+                scope: gld_policy::ProjectScope::AllProjects,
+                permissions: gld_policy::GrantPermissions::default(),
+                status: gld_policy::GrantStatus::Active,
+            },
+            gld_policy::CredentialKind::Token,
+            gld_policy::McpSubject::Token,
+        )
+        .expect("grant caller")
+    }
+
+    fn review_fixture() -> (
+        tempfile::TempDir,
+        tempfile::TempDir,
+        ToolContext,
+        String,
+        String,
+    ) {
+        let workspace = tempdir().expect("workspace");
+        let harness = tempdir().expect("harness");
+        let ctx =
+            ToolContext::for_test(workspace.path().to_path_buf(), harness.path().to_path_buf())
+                .expect("context");
+        let goal = create_goal(&ctx, &json!({"title":"Goal","objective":"Ship"})).expect("goal");
+        let goal_id = goal["goal"]["id"].as_str().unwrap().to_string();
+        let plan = create_plan(
+            &ctx,
+            &json!({"goal_id": goal_id, "title":"Plan","objective":"Build","steps":["Step"]}),
+        )
+        .expect("plan");
+        let plan_id = plan["plan"]["id"].as_str().unwrap().to_string();
+        (workspace, harness, ctx, goal_id, plan_id)
+    }
+
+    #[test]
+    fn a_declared_target_without_satisfied_evidence_cannot_request_review() {
+        let (workspace, _harness, ctx, goal_id, plan_id) = review_fixture();
+        let caller = grant_caller("grant-1");
+        declare_requirement(
+            &ctx,
+            &caller,
+            &json!({"kind":"check","plan_id": plan_id,"title":"Tests","command":"cargo test"}),
+        )
+        .expect("declare");
+        let path = workspace.path().join(PLANNING_RELATIVE_PATH);
+        let before = std::fs::read(&path).expect("state");
+
+        for result in [
+            request_plan_review(
+                &ctx,
+                &caller,
+                &json!({"plan_id": plan_id, "summary": "done"}),
+            ),
+            request_goal_review(
+                &ctx,
+                &caller,
+                &json!({"goal_id": goal_id, "summary": "done"}),
+            ),
+        ] {
+            let error = result.expect_err("evidence is not satisfied");
+            assert_eq!(error.code(), "REVIEW_EVIDENCE_NOT_SATISFIED");
+            let WorkspaceError::ToolDetails { details, .. } = error else {
+                panic!("details expected");
+            };
+            assert_eq!(details["assessment"], "structure_blocked");
+            assert!(!details["blockers"].as_array().unwrap().is_empty());
+        }
+        assert_eq!(
+            std::fs::read(&path).expect("state"),
+            before,
+            "state unchanged"
+        );
+        let state = planning_state(&ctx, &json!({})).expect("state");
+        assert_eq!(state["state"]["plans"][0]["status"], "active");
+        assert!(state["state"]["plans"][0].get("review_request").is_none());
+    }
+
+    #[test]
+    fn a_target_without_declarations_keeps_the_legacy_review_request() {
+        let (_workspace, _harness, ctx, goal_id, plan_id) = review_fixture();
+        let caller = grant_caller("grant-1");
+        let plan = request_plan_review(
+            &ctx,
+            &caller,
+            &json!({"plan_id": plan_id, "summary": "done"}),
+        )
+        .expect("legacy plan review");
+        let request = &plan["review_request"];
+        assert_eq!(request["gate"], "legacy_not_declared");
+        assert_eq!(request["assessment"], "structure_blocked");
+        assert_eq!(request["source"]["authority"], "mcp");
+        assert_eq!(request["source"]["grant_id"], "grant-1");
+        assert_eq!(request["requirements_digest"].as_str().unwrap().len(), 64);
+        assert!(request["snapshot"]["fingerprint"].as_str().is_some());
+        assert_eq!(plan["plan"]["status"], "awaiting_acceptance");
+        assert_eq!(plan["plan"]["review_request"], *request);
+
+        let goal = request_goal_review(
+            &ctx,
+            &caller,
+            &json!({"goal_id": goal_id, "summary": "done"}),
+        )
+        .expect("legacy goal review");
+        assert_eq!(goal["review_request"]["gate"], "legacy_not_declared");
+        assert_eq!(goal["goal"]["status"], "awaiting_acceptance");
+        assert_eq!(goal["goal"]["review_feedback"], Value::Null);
+    }
+
+    #[test]
+    fn a_review_request_cannot_supply_its_own_source() {
+        let (_workspace, _harness, ctx, _goal_id, plan_id) = review_fixture();
+        let error = request_plan_review(
+            &ctx,
+            &AuthContext::local_operator(),
+            &json!({"plan_id": plan_id, "summary": "done", "source": {"authority": "operator"}}),
+        )
+        .expect_err("source is derived");
+        assert_eq!(error.code(), "INVALID_ARGUMENT");
     }
 }

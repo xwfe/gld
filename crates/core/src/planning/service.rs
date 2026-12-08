@@ -4,14 +4,16 @@ use serde_json::Value;
 
 use crate::error::{AppError, AppResult};
 use crate::harness::model::TaskSession;
+use crate::harness::Harness;
 
-use super::completion::valid_record_id;
+use super::completion::{completion_report, valid_record_id, CompletionTarget};
 use super::model::{
     new_id, timestamp, CommandLedger, ExecutionCheckpoint, Goal, GoalStatus, Plan, PlanStatus,
     PlanStep, PlanStepStatus, PlanningLink, PlanningLinkKind, PlanningLinkStatus,
-    PlanningLinkTarget, PlanningMode, PlanningProposal, PlanningState, ProposalStatus,
-    SuccessCriterion,
+    PlanningLinkTarget, PlanningMode, PlanningProposal, PlanningState, ProposalStatus, ReviewGate,
+    ReviewRequest, ReviewSnapshot, SuccessCriterion,
 };
+use super::review::{graph_links, requirements_digest};
 use super::store::PlanningStore;
 
 #[derive(Debug, Clone)]
@@ -40,50 +42,90 @@ impl PlanningService {
         }
     }
 
-    pub fn request_goal_review(&self, goal_id: &str, summary: &str) -> AppResult<Goal> {
+    /// 目标图里有声明时，只有当前快照上 completion 为 `evidence_satisfied` 才提请；否则不写
+    /// 状态，回 `EvidenceNotSatisfied`。没有任何声明的旧目标照旧直接提请。
+    pub fn request_goal_review(
+        &self,
+        goal_id: &str,
+        summary: &str,
+        source: Value,
+        harness: &Harness,
+    ) -> AppResult<ReviewOutcome<Goal>> {
         let summary = required_text(summary, "Review summary")?;
-        self.store.update(|state| {
-            let goal = state
+        self.store.update_if_changed(|state| {
+            let index = state
                 .goals
-                .iter_mut()
-                .find(|goal| goal.id == goal_id)
+                .iter()
+                .position(|goal| goal.id == goal_id)
                 .ok_or_else(|| AppError::Message(format!("goal not found: {goal_id}")))?;
-            if matches!(goal.status, GoalStatus::Archived | GoalStatus::Cancelled) {
+            if matches!(
+                state.goals[index].status,
+                GoalStatus::Archived | GoalStatus::Cancelled
+            ) {
                 return Err(AppError::Message(
                     "Archived or cancelled goals cannot be submitted for review".into(),
                 ));
             }
-            let now = timestamp();
+            let request = match review_gate(
+                state,
+                CompletionTarget::Goal(&state.goals[index]),
+                source,
+                harness,
+            ) {
+                Ok(request) => request,
+                Err(blocked) => return Ok((blocked, false)),
+            };
+            let goal = &mut state.goals[index];
             goal.status = GoalStatus::AwaitingAcceptance;
-            goal.review_requested_at = Some(now.clone());
+            goal.review_requested_at = Some(request.requested_at.clone());
             goal.review_summary = Some(summary);
             goal.review_feedback = None;
-            goal.updated_at = now;
-            Ok(goal.clone())
+            goal.updated_at = request.requested_at.clone();
+            goal.review_request = Some(request);
+            Ok((ReviewOutcome::Requested(goal.clone()), true))
         })
     }
 
-    pub fn request_plan_review(&self, plan_id: &str, summary: &str) -> AppResult<Plan> {
+    pub fn request_plan_review(
+        &self,
+        plan_id: &str,
+        summary: &str,
+        source: Value,
+        harness: &Harness,
+    ) -> AppResult<ReviewOutcome<Plan>> {
         let summary = required_text(summary, "Review summary")?;
-        self.store.update(|state| {
-            let plan = state
+        self.store.update_if_changed(|state| {
+            let index = state
                 .plans
-                .iter_mut()
-                .find(|plan| plan.id == plan_id)
+                .iter()
+                .position(|plan| plan.id == plan_id)
                 .ok_or_else(|| AppError::Message(format!("plan not found: {plan_id}")))?;
-            if matches!(plan.status, PlanStatus::Archived | PlanStatus::Cancelled) {
+            if matches!(
+                state.plans[index].status,
+                PlanStatus::Archived | PlanStatus::Cancelled
+            ) {
                 return Err(AppError::Message(
                     "Archived or cancelled plans cannot be submitted for review".into(),
                 ));
             }
-            let now = timestamp();
+            let request = match review_gate(
+                state,
+                CompletionTarget::Plan(&state.plans[index]),
+                source,
+                harness,
+            ) {
+                Ok(request) => request,
+                Err(blocked) => return Ok((blocked, false)),
+            };
+            let plan = &mut state.plans[index];
             plan.status = PlanStatus::AwaitingAcceptance;
-            plan.review_requested_at = Some(now.clone());
+            plan.review_requested_at = Some(request.requested_at.clone());
             plan.review_summary = Some(summary);
             plan.review_feedback = None;
-            plan.updated_at = now;
+            plan.updated_at = request.requested_at.clone();
             plan.revision = plan.revision.saturating_add(1);
-            Ok(plan.clone())
+            plan.review_request = Some(request);
+            Ok((ReviewOutcome::Requested(plan.clone()), true))
         })
     }
 
@@ -1092,6 +1134,54 @@ fn bounded_text(value: &str, label: &str, max_chars: usize) -> AppResult<String>
     Ok(value.to_string())
 }
 
+/// 提请验收的结果：成功写入，或因声明的证据不成立而未写。
+#[derive(Debug, Clone)]
+pub enum ReviewOutcome<T> {
+    Requested(T),
+    EvidenceNotSatisfied { assessment: String, blockers: Value },
+}
+
+fn review_gate<T>(
+    state: &PlanningState,
+    target: CompletionTarget<'_>,
+    source: Value,
+    harness: &Harness,
+) -> Result<ReviewRequest, ReviewOutcome<T>> {
+    let declared = !graph_links(state, &target).is_empty();
+    let report = completion_report(state, target, harness);
+    let assessment = report["assessment"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    if declared && assessment != "evidence_satisfied" {
+        return Err(ReviewOutcome::EvidenceNotSatisfied {
+            assessment,
+            blockers: report["blockers"].clone(),
+        });
+    }
+    Ok(ReviewRequest {
+        requested_at: timestamp(),
+        source,
+        requirements_digest: requirements_digest(state, target),
+        gate: if declared {
+            ReviewGate::EvidenceSatisfied
+        } else {
+            ReviewGate::LegacyNotDeclared
+        },
+        assessment,
+        snapshot: report_snapshot(&report),
+    })
+}
+
+fn report_snapshot(report: &Value) -> ReviewSnapshot {
+    let text = |key: &str| report["snapshot"][key].as_str().map(str::to_string);
+    ReviewSnapshot {
+        branch: text("branch"),
+        head: text("head"),
+        fingerprint: text("fingerprint").unwrap_or_default(),
+    }
+}
+
 fn coded(code: &str, message: impl Into<String>) -> AppError {
     AppError::Message(format!("{code}: {}", message.into()))
 }
@@ -1108,9 +1198,17 @@ fn non_empty(value: String) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
     use tempfile::tempdir;
 
     use super::*;
+
+    fn test_harness(workspace: &tempfile::TempDir) -> (Harness, tempfile::TempDir) {
+        let storage = tempdir().expect("harness storage");
+        let harness =
+            Harness::new(workspace.path().into(), storage.path().into()).expect("harness");
+        (harness, storage)
+    }
 
     #[test]
     fn planning_state_is_stored_inside_workspace() {
@@ -1257,12 +1355,29 @@ mod tests {
             .update_plan(&plan.id, Some(PlanStatus::Active), Vec::new(), Some(true))
             .expect("focus plan");
 
-        let reviewed_plan = service
-            .request_plan_review(&plan.id, "Implementation and verification completed")
-            .expect("request plan review");
-        let reviewed_goal = service
-            .request_goal_review(&goal.id, "All requested outcomes are ready for acceptance")
-            .expect("request goal review");
+        let harness = test_harness(&workspace);
+        let ReviewOutcome::Requested(reviewed_plan) = service
+            .request_plan_review(
+                &plan.id,
+                "Implementation and verification completed",
+                json!({"authority": "mcp"}),
+                &harness.0,
+            )
+            .expect("request plan review")
+        else {
+            panic!("legacy plan review must be requested")
+        };
+        let ReviewOutcome::Requested(reviewed_goal) = service
+            .request_goal_review(
+                &goal.id,
+                "All requested outcomes are ready for acceptance",
+                json!({"authority": "mcp"}),
+                &harness.0,
+            )
+            .expect("request goal review")
+        else {
+            panic!("legacy goal review must be requested")
+        };
         assert_eq!(reviewed_plan.status, PlanStatus::AwaitingAcceptance);
         assert_eq!(reviewed_goal.status, GoalStatus::AwaitingAcceptance);
 
@@ -1290,8 +1405,14 @@ mod tests {
         let goal = service
             .create_goal("Review me", "Need human acceptance", Vec::new(), Vec::new())
             .expect("goal");
+        let harness = test_harness(&workspace);
         service
-            .request_goal_review(&goal.id, "Ready for review")
+            .request_goal_review(
+                &goal.id,
+                "Ready for review",
+                json!({"authority": "mcp"}),
+                &harness.0,
+            )
             .expect("request review");
 
         let rejected = service

@@ -150,7 +150,7 @@ pub const P0_TOOLS: &[(&str, &str, &str, bool, bool, bool)] = &[
     (
         "request_goal_review",
         "Request goal review",
-        "Submit a completed Goal to the gld CLI for human acceptance. This does not archive the Goal; only the human operator can accept and archive it.",
+        "Submit a completed Goal to the gld CLI for human acceptance. If the Goal or its Plans have declared requirements, planning completion must be evidence_satisfied first. This does not archive the Goal; only the human operator can accept and archive it.",
         false,
         false,
         false,
@@ -158,7 +158,7 @@ pub const P0_TOOLS: &[(&str, &str, &str, bool, bool, bool)] = &[
     (
         "request_plan_review",
         "Request plan review",
-        "Submit a completed Plan to the gld CLI for human acceptance. This does not archive the Plan; only the human operator can accept and archive it.",
+        "Submit a completed Plan to the gld CLI for human acceptance. If the Plan has declared requirements, planning completion must be evidence_satisfied first. This does not archive the Plan; only the human operator can accept and archive it.",
         false,
         false,
         false,

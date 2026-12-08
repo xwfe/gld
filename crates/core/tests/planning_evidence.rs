@@ -453,3 +453,45 @@ fn an_incomplete_snapshot_turns_passing_evidence_into_unknown() {
         "{report}"
     );
 }
+
+/// 声明了要求的 Plan 只有证据成立时才能提请；提请记下当时的门槛和快照。
+#[test]
+fn a_satisfied_plan_requests_review_with_its_snapshot() {
+    let fx = git_fixture();
+    let blocked_check = declare_check(&fx, PASSING);
+    let refused = call_tool(
+        &fx.ctx,
+        "planning_manage",
+        &json!({"action": "request_plan_review", "plan_id": fx.plan_id, "summary": "done"}),
+    );
+    assert_eq!(
+        refused["error"]["code"], "REVIEW_EVIDENCE_NOT_SATISFIED",
+        "{refused}"
+    );
+    assert!(!refused["error"]["details"]["blockers"]
+        .as_array()
+        .expect("blockers")
+        .is_empty());
+    assert_eq!(
+        requirement_evidence(&completion(&fx), &blocked_check)["status"],
+        "not_run"
+    );
+
+    verified_task(&fx);
+    let report = completion(&fx);
+    assert_eq!(report["assessment"], "evidence_satisfied", "{report}");
+    let requested = planning(
+        &fx,
+        json!({"action": "request_plan_review", "plan_id": fx.plan_id, "summary": "done"}),
+    );
+    let request = &requested["review_request"];
+    assert_eq!(request["gate"], "evidence_satisfied");
+    assert_eq!(request["assessment"], "evidence_satisfied");
+    assert_eq!(request["snapshot"]["head"], report["snapshot"]["head"]);
+    assert_eq!(
+        request["snapshot"]["fingerprint"],
+        report["snapshot"]["fingerprint"]
+    );
+    assert_eq!(request["source"]["authority"], "operator");
+    assert_eq!(requested["plan"]["status"], "awaiting_acceptance");
+}

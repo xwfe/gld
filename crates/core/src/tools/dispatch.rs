@@ -721,8 +721,8 @@ fn dispatch_tool(
         "update_goal" => planning::update_goal(ctx, &effective_args),
         "create_plan" => planning::create_plan(ctx, &effective_args),
         "update_plan" => planning::update_plan(ctx, &effective_args),
-        "request_goal_review" => planning::request_goal_review(ctx, &effective_args),
-        "request_plan_review" => planning::request_plan_review(ctx, &effective_args),
+        "request_goal_review" => planning::request_goal_review(ctx, caller, &effective_args),
+        "request_plan_review" => planning::request_plan_review(ctx, caller, &effective_args),
         "server_info" => server_info(ctx),
         "check_exec_environment" => check_exec_environment(ctx),
         "check_command" => exec::check_command(ctx, &effective_args),
@@ -1356,7 +1356,12 @@ mod planning_tests {
             .create_goal("Goal", "Objective", Vec::new(), Vec::new())
             .expect("goal");
         service
-            .request_goal_review(&goal.id, "Ready for human acceptance")
+            .request_goal_review(
+                &goal.id,
+                "Ready for human acceptance",
+                json!({"authority": "mcp"}),
+                &ctx.harness,
+            )
             .expect("request review");
 
         let state = service.state().expect("state");
