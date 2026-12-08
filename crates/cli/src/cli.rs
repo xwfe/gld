@@ -1711,6 +1711,21 @@ pub enum PlanningCmd {
     Goal(GoalCmd),
     #[command(subcommand)]
     Plan(PlanCmd),
+    /// 人工批准或驳回 AI 申请的 waiver（豁免某条要求）
+    #[command(subcommand)]
+    Waiver(WaiverCmd),
+}
+
+#[derive(Debug, Subcommand)]
+pub enum WaiverCmd {
+    /// 批准 waiver：只对当前要求有效，要求再变就要重新批准
+    Approve { link_id: String },
+    /// 驳回 waiver：撤销它，被豁免的要求照旧要有证据
+    Reject {
+        link_id: String,
+        #[arg(long)]
+        reason: Option<String>,
+    },
 }
 
 #[derive(Debug, Subcommand)]

@@ -2330,10 +2330,11 @@ Goal / Plan 规划状态与人工验收（按项目）
 Usage: gld planning [OPTIONS] <COMMAND>
 
 Commands:
-  list  显示当前模式、Goal / Plan 与执行台账 [alias: ls]
-  mode  切换模式：direct（自由改）| plan（只读，AI 先出计划）| goal（写操作须绑定 Goal）
+  list    显示当前模式、Goal / Plan 与执行台账 [alias: ls]
+  mode    切换模式：direct（自由改）| plan（只读，AI 先出计划）| goal（写操作须绑定 Goal）
   goal
   plan
+  waiver  人工批准或驳回 AI 申请的 waiver（豁免某条要求）
 
 Options:
   -w, --workspace <WS>  目标项目：id、id 前缀（≥4 位）、名称或路径；省略时按当前目录推断 [env: GLD_WORKSPACE=]

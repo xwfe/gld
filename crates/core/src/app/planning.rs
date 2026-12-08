@@ -1,9 +1,12 @@
 use std::path::{Path, PathBuf};
 
 use super::App;
+use gld_policy::GrantStatus;
+
 use crate::error::{AppError, AppResult};
+use crate::harness::Harness;
 use crate::planning::{
-    Goal, GoalStatus, Plan, PlanStatus, PlanningMode, PlanningService, PlanningState,
+    Goal, GoalStatus, Plan, PlanStatus, PlanningLink, PlanningMode, PlanningService, PlanningState,
 };
 
 pub use gld_protocol::planning::PlanStepUpdate;
@@ -111,8 +114,15 @@ impl App {
             .update_plan(plan_id, status, updates, focus)
     }
 
+    /// 验收前在当前快照上复核；提请来自 grant 时，该 grant 必须仍存在且有效。
     pub fn accept_goal_review(&self, id: &str, goal_id: &str) -> AppResult<Goal> {
-        self.planning_service(id)?.accept_goal_review(goal_id)
+        let harness = self.acceptance_harness(id)?;
+        self.planning_service(id)?.accept_goal_review(
+            goal_id,
+            operator_source(),
+            &harness,
+            &|grant_id| self.grant_is_active(grant_id),
+        )
     }
 
     pub fn reject_goal_review(
@@ -126,7 +136,35 @@ impl App {
     }
 
     pub fn accept_plan_review(&self, id: &str, plan_id: &str) -> AppResult<Plan> {
-        self.planning_service(id)?.accept_plan_review(plan_id)
+        let harness = self.acceptance_harness(id)?;
+        self.planning_service(id)?.accept_plan_review(
+            plan_id,
+            operator_source(),
+            &harness,
+            &|grant_id| self.grant_is_active(grant_id),
+        )
+    }
+
+    fn acceptance_harness(&self, id: &str) -> AppResult<Harness> {
+        let harness_error = |error: crate::harness::HarnessError| {
+            AppError::Message(format!("cannot open Harness for acceptance: {error}"))
+        };
+        Harness::new(
+            self.workspace_root(id)?,
+            Harness::default_root().map_err(harness_error)?,
+        )
+        .map_err(harness_error)
+    }
+
+    /// 授权存储读不了时按无效处理，宁可让人重新提请也不放过已撤销的 grant。
+    fn grant_is_active(&self, grant_id: &str) -> bool {
+        self.access_store()
+            .and_then(|store| store.snapshot())
+            .is_ok_and(|snapshot| {
+                snapshot
+                    .by_grant_id(grant_id)
+                    .is_some_and(|record| record.grant.status == GrantStatus::Active)
+            })
     }
 
     pub fn reject_plan_review(
@@ -137,6 +175,22 @@ impl App {
     ) -> AppResult<Plan> {
         self.planning_service(id)?
             .reject_plan_review(plan_id, feedback)
+    }
+
+    /// 只有本机命令行能批准 waiver；MCP 没有对应动作。
+    pub fn approve_waiver(&self, id: &str, link_id: &str) -> AppResult<PlanningLink> {
+        self.planning_service(id)?
+            .approve_waiver(link_id, operator_source())
+    }
+
+    pub fn reject_waiver(
+        &self,
+        id: &str,
+        link_id: &str,
+        reason: Option<String>,
+    ) -> AppResult<PlanningLink> {
+        self.planning_service(id)?
+            .reject_waiver(link_id, reason, operator_source())
     }
 
     fn planning_service(&self, id: &str) -> AppResult<PlanningService> {
@@ -150,5 +204,73 @@ impl App {
             .map_err(|error| {
                 AppError::Message(format!("工作区目录不可用：{}（{error}）", profile.path))
             })
+    }
+}
+
+/// 本机命令行经守护进程过来的批准 / 驳回，来源固定是 operator。
+fn operator_source() -> serde_json::Value {
+    serde_json::json!({"authority": "operator"})
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::app::{GrantCreate, WorkspaceCreateOptions};
+    use crate::planning::ReviewOutcome;
+
+    #[test]
+    fn acceptance_checks_the_real_grant_that_requested_review() {
+        crate::home::isolate_for_tests();
+        let project = tempfile::tempdir().expect("project");
+        let app = App::load().expect("load app");
+        let id = app
+            .create_workspace(project.path(), WorkspaceCreateOptions::default())
+            .expect("create workspace")
+            .id;
+        let mut spec = GrantCreate::new("planning-review");
+        spec.all = true;
+        let grant_id = app.create_grant(spec, None).expect("grant").grant.id;
+
+        let service = app.planning_service(&id).expect("service");
+        let harness = app.acceptance_harness(&id).expect("harness");
+        let source = json!({"authority": "mcp", "grant_id": grant_id});
+        let plans: Vec<String> = ["first", "second"]
+            .into_iter()
+            .map(|title| {
+                let plan = service
+                    .create_plan(None, title, "Objective", vec!["Step".into()])
+                    .expect("plan");
+                let ReviewOutcome::Requested(plan) = service
+                    .request_plan_review(&plan.id, "ready", source.clone(), &harness)
+                    .expect("request")
+                else {
+                    panic!("a plan without declarations is requested as before")
+                };
+                plan.id
+            })
+            .collect();
+
+        // 轮换凭据不换 grant_id，提请验收时的授权仍算有效。
+        app.rotate_token_grant(&grant_id, None).expect("rotate");
+        let accepted = app.accept_plan_review(&id, &plans[0]).expect("accept");
+        assert_eq!(accepted.status, PlanStatus::Archived);
+
+        app.remove_grant_local(&grant_id).expect("revoke");
+        let path = project.path().join(crate::planning::PLANNING_RELATIVE_PATH);
+        let before = std::fs::read(&path).unwrap();
+        let error = app.accept_plan_review(&id, &plans[1]).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .starts_with("REVIEW_AUTHORIZATION_CHANGED"),
+            "{error}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        let state = app.planning_state(&id).expect("state");
+        let second = state.plans.iter().find(|plan| plan.id == plans[1]).unwrap();
+        assert_eq!(second.status, PlanStatus::AwaitingAcceptance);
+        assert!(second.acceptance.is_none());
     }
 }

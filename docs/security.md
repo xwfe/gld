@@ -432,7 +432,7 @@ access 和 refresh 里签着 GrantId、client_id 和签发时的凭据修订号�
 撤销后该 grant 的 OAuth 请求下一次就是 401。两者都不依赖重启，也没有认证缓存需要等它过期。
 refresh 没有一次性使用的限制：同一修订号内，一个 refresh 在 90 天到期前可以重复换取新 token，
 所以怀疑 access 或 refresh 泄露时，应轮换或撤销 grant，而不是等它过期。
-应用层创建/轮换已可用 `gld grant add` / `rotate` 完成（要求 CLI / daemon 同为协议 20）；当前 `grant ls` 只显示元数据，
+应用层创建/轮换已可用 `gld grant add` / `rotate` 完成（要求 CLI / daemon 同为协议 21）；当前 `grant ls` 只显示元数据，
 `grant rm` 撤销新存储中的授权；停用的旧创建/reveal 路径不会生成或找回秘密。
 
 Actions 使用独立凭据，仍按项目管理，例如：

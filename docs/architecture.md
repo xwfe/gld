@@ -131,7 +131,7 @@ MCP 必须携带 grant、凭据种类与主体；Actions 必须携带 workspace_
 
 | 契约 | 当前版本 | 边界 |
 | --- | --- | --- |
-| daemon `PROTOCOL_VERSION` | 20 | CLI 与 daemon 须匹配；token 创建 / 轮换成功响应一次性交付秘密，列表 DTO 仍只返回授权及凭据元数据 |
+| daemon `PROTOCOL_VERSION` | 21 | CLI 与 daemon 须匹配；token 创建 / 轮换成功响应一次性交付秘密，列表 DTO 仍只返回授权及凭据元数据 |
 | `GENERATION_PROTOCOL` / `GENERATION_PROTOCOL_MIN` | 2 / 2 | 只接纳明确主体的新执行代消息，不与协议 1 混跑 |
 | `STATE_FORMAT` | 2 | 不匹配格式的执行代不能进入可调用集合；旧授权不会因此被导入 |
 

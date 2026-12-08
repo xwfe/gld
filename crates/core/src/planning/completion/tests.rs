@@ -153,6 +153,7 @@ fn task_link(plan_id: &str, task_id: &str) -> PlanningLink {
         created_at: "1".into(),
         revoked_at: None,
         revoked_source: None,
+        approval: None,
     }
 }
 

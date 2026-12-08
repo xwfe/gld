@@ -3,7 +3,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-pub const PLANNING_SCHEMA_VERSION: u32 = 2;
+pub const PLANNING_SCHEMA_VERSION: u32 = 3;
 
 pub use gld_protocol::planning::{GoalStatus, PlanStatus, PlanStepStatus, PlanningMode};
 
@@ -65,6 +65,68 @@ pub struct Goal {
     pub review_feedback: Option<String>,
     #[serde(default)]
     pub execution_checkpoint: Option<ExecutionCheckpoint>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_request: Option<ReviewRequest>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acceptance: Option<Acceptance>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_rejection: Option<Rejection>,
+}
+
+/// 提请验收那一刻的要求摘要、门槛和快照；验收时拿它和现在比。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ReviewRequest {
+    pub requested_at: String,
+    pub source: Value,
+    pub requirements_digest: String,
+    pub gate: ReviewGate,
+    pub assessment: String,
+    pub snapshot: ReviewSnapshot,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewGate {
+    /// 目标图里有声明的要求，提请时 completion 为 `evidence_satisfied`。
+    EvidenceSatisfied,
+    /// 目标图里没有任何声明，沿用旧的直接提请。
+    LegacyNotDeclared,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewSnapshot {
+    pub branch: Option<String>,
+    pub head: Option<String>,
+    pub fingerprint: String,
+}
+
+/// 本机人工验收的记录；只有它在，归档才算正式完成。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Acceptance {
+    pub accepted_at: String,
+    pub source: Value,
+    pub review_request: Option<ReviewRequest>,
+    pub requirements_digest: String,
+    pub snapshot: ReviewSnapshot,
+    pub assessment: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via_goal_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Rejection {
+    pub rejected_at: String,
+    pub feedback: Option<String>,
+    pub requirements_digest: String,
+}
+
+/// waiver 的本机批准，只对批准时那份要求摘要有效。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WaiverApproval {
+    pub source: Value,
+    pub approved_at: String,
+    pub requirements_digest: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -144,6 +206,12 @@ pub struct Plan {
     pub review_summary: Option<String>,
     #[serde(default)]
     pub review_feedback: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_request: Option<ReviewRequest>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acceptance: Option<Acceptance>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_rejection: Option<Rejection>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -200,6 +268,8 @@ pub struct PlanningLink {
     pub created_at: String,
     pub revoked_at: Option<String>,
     pub revoked_source: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval: Option<WaiverApproval>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -13,15 +13,18 @@ use serde_json::{json, Value};
 use crate::harness::model::{TaskStatus, VerificationRecord, WorktreePosition};
 use crate::harness::Harness;
 
+use super::review::{graph_links, link_target_digest, requirements_digest};
+
 use super::{
-    Goal, Plan, PlanStepStatus, PlanningLink, PlanningLinkKind, PlanningLinkStatus,
-    PlanningLinkTarget, PlanningState,
+    Goal, GoalStatus, Plan, PlanStatus, PlanStepStatus, PlanningLink, PlanningLinkKind,
+    PlanningLinkStatus, PlanningLinkTarget, PlanningState, ReviewGate,
 };
 
 /// 回包 `snapshot.unreadable` 最多列这么多条，总数看 `unreadable_count`。
 const UNREADABLE_SHOWN: usize = 20;
 
-pub(crate) enum CompletionTarget<'a> {
+#[derive(Clone, Copy)]
+pub enum CompletionTarget<'a> {
     Goal(&'a Goal),
     Plan(&'a Plan),
 }
@@ -45,6 +48,7 @@ pub(crate) fn completion_report(
         requirements: Vec::new(),
         verification_refs: Vec::new(),
     };
+    let target_ref = target;
     let target = match target {
         CompletionTarget::Goal(goal) => {
             if goal.success_criteria.is_empty() {
@@ -106,6 +110,8 @@ pub(crate) fn completion_report(
     };
     let mut blockers = assessment.blockers;
     blockers.extend(assessment.evidence_blockers);
+    let acceptance = acceptance_view(state, target_ref, verdict);
+    let formal = acceptance["state"] == "accepted";
     json!({
         "evaluation_only": true,
         "state_changed": false,
@@ -125,8 +131,9 @@ pub(crate) fn completion_report(
         "plans": assessment.plans,
         "tasks": assessment.tasks,
         "requirements": assessment.requirements,
-        "formal_completion": false,
-        "formal_completion_note": "evidence_satisfied only means the declared evidence holds on this snapshot; it is not Goal acceptance",
+        "acceptance": acceptance,
+        "formal_completion": formal,
+        "formal_completion_note": "formal completion only comes from local human acceptance (gld planning goal|plan accept); evidence_satisfied alone is not formal completion",
         "evidence_assessment": {
             "status": if verdict == "evidence_satisfied" { "satisfied" } else { "blocked" },
             "gaps": gaps,
@@ -277,7 +284,10 @@ impl Assessment<'_> {
             PlanningLinkKind::Waiver => {
                 value["requirement_id"] = json!(link.requirement_id);
                 value["reason"] = json!(link.reason);
-                value["approved"] = json!(false);
+                let approval = self.waiver_approval(link);
+                value["approval_status"] = json!(approval);
+                value["approved"] = json!(approval == "approved");
+                value["approval"] = json!(link.approval);
                 let active = link.requirement_id.as_deref().is_some_and(|id| {
                     self.state
                         .links
@@ -297,7 +307,11 @@ impl Assessment<'_> {
     /// 把证据结论挂到要求上；必需要求不是 `pass` 时报证据阻塞。
     fn attach_evidence(&mut self, value: &mut Value, link: &PlanningLink, evidence: Value) {
         let passed = evidence["status"] == "pass";
-        if !passed && link.required != Some(false) {
+        let waived_by = self.approved_waiver_for(link);
+        if let Some(waiver_id) = &waived_by {
+            value["waived_by"] = json!(waiver_id);
+        }
+        if !passed && link.required != Some(false) && waived_by.is_none() {
             self.evidence_blockers.push(json!({
                 "code": evidence["code"], "kind": "link", "id": link.id
             }));
@@ -448,6 +462,36 @@ impl Assessment<'_> {
             },
             _ => self.link_blocker("LINK_TARGET_INVALID", link),
         }
+    }
+
+    /// waiver 的批准只对它目标当前的要求摘要有效：没批准是 `pending`，摘要变了是 `stale`。
+    fn waiver_approval(&self, link: &PlanningLink) -> &'static str {
+        match &link.approval {
+            None => "pending",
+            Some(approval) => {
+                if link_target_digest(self.state, &link.target).as_deref()
+                    == Some(approval.requirements_digest.as_str())
+                {
+                    "approved"
+                } else {
+                    "stale"
+                }
+            }
+        }
+    }
+
+    /// 抵掉这条要求的、当前有效的已批准 waiver。被抵掉的要求照常报告证据，只是不阻塞。
+    fn approved_waiver_for(&self, link: &PlanningLink) -> Option<String> {
+        self.state
+            .links
+            .iter()
+            .filter(|waiver| {
+                waiver.kind == PlanningLinkKind::Waiver
+                    && waiver.status == PlanningLinkStatus::Declared
+                    && waiver.requirement_id.as_deref() == Some(link.id.as_str())
+            })
+            .find(|waiver| self.waiver_approval(waiver) == "approved")
+            .map(|waiver| waiver.id.clone())
     }
 
     fn link_blocker(&mut self, code: &str, link: &PlanningLink) {
@@ -673,6 +717,70 @@ fn record_evidence(status: &str, code: Option<&str>, record: &VerificationRecord
     value
 }
 
+/// 人工验收在哪一步，以及提请时的摘要和证据放到现在还成不成立。不查 grant：MCP 读不到授权存储，
+/// 授权只在本机 accept 时复核。
+fn acceptance_view(state: &PlanningState, target: CompletionTarget<'_>, verdict: &str) -> Value {
+    let (archived, awaiting, request, acceptance, rejected) = match target {
+        CompletionTarget::Goal(goal) => (
+            goal.status == GoalStatus::Archived,
+            goal.status == GoalStatus::AwaitingAcceptance,
+            goal.review_request.as_ref(),
+            goal.acceptance.as_ref(),
+            goal.last_rejection.is_some(),
+        ),
+        CompletionTarget::Plan(plan) => (
+            plan.status == PlanStatus::Archived,
+            plan.status == PlanStatus::AwaitingAcceptance,
+            plan.review_request.as_ref(),
+            plan.acceptance.as_ref(),
+            plan.last_rejection.is_some(),
+        ),
+    };
+    if archived {
+        if let Some(acceptance) = acceptance {
+            return json!({
+                "state": "accepted",
+                "accepted": acceptance,
+                "review_request": acceptance.review_request,
+                "current": null
+            });
+        }
+    }
+    let state_name = if awaiting {
+        "awaiting_human"
+    } else if rejected && request.is_none() {
+        "rejected"
+    } else {
+        "not_requested"
+    };
+    let current = match request {
+        Some(request) => {
+            let digest_matches = request.requirements_digest == requirements_digest(state, target);
+            let evidence_matches =
+                request.gate == ReviewGate::LegacyNotDeclared || verdict == "evidence_satisfied";
+            let mut codes = Vec::new();
+            if !digest_matches {
+                codes.push("REVIEW_REQUIREMENTS_CHANGED");
+            }
+            if !evidence_matches {
+                codes.push("REVIEW_EVIDENCE_STALE");
+            }
+            json!({
+                "digest_matches": digest_matches,
+                "evidence_matches": evidence_matches,
+                "codes": codes
+            })
+        }
+        None if awaiting && !graph_links(state, &target).is_empty() => json!({
+            "digest_matches": false,
+            "evidence_matches": false,
+            "codes": ["REVIEW_REQUEST_STALE"]
+        }),
+        None => Value::Null,
+    };
+    json!({"state": state_name, "review_request": request, "current": current})
+}
+
 fn evidence_gaps(assessment: &Assessment<'_>) -> Vec<&'static str> {
     let checks = assessment
         .requirements
@@ -688,7 +796,9 @@ fn evidence_gaps(assessment: &Assessment<'_>) -> Vec<&'static str> {
             .iter()
             .any(|requirement| requirement["kind"] == kind)
     };
-    if declared("waiver") {
+    if assessment.requirements.iter().any(|requirement| {
+        requirement["kind"] == "waiver" && requirement["approval_status"] != "approved"
+    }) {
         gaps.push("waivers_not_approved");
     }
     if declared("review") {

@@ -1,13 +1,13 @@
 use gld_core::app::PlanStepUpdate;
 use gld_core::planning::{
-    Goal, GoalStatus, Plan, PlanStatus, PlanStepStatus, PlanningMode, PlanningState,
+    Goal, GoalStatus, Plan, PlanStatus, PlanStepStatus, PlanningLink, PlanningMode, PlanningState,
 };
 use gld_daemon::Request;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use super::{split_list, Ctx};
-use crate::cli::{GoalCmd, PlanCmd, PlanningCmd};
+use crate::cli::{GoalCmd, PlanCmd, PlanningCmd, WaiverCmd};
 use crate::error::{CliError, CliResult};
 use crate::output::or_dash;
 
@@ -43,7 +43,34 @@ pub async fn run(ctx: &mut Ctx, command: PlanningCmd) -> CliResult {
         }
         PlanningCmd::Goal(command) => goal(ctx, command).await,
         PlanningCmd::Plan(command) => plan(ctx, command).await,
+        PlanningCmd::Waiver(command) => waiver(ctx, command).await,
     }
+}
+
+async fn waiver(ctx: &mut Ctx, command: WaiverCmd) -> CliResult {
+    let target = ctx.target.clone();
+    let (verb, link): (&str, PlanningLink) = match command {
+        WaiverCmd::Approve { link_id } => (
+            "已批准 waiver，只对当前要求有效",
+            ctx.backend
+                .call_typed(Request::ApproveWaiver { target, link_id })
+                .await?,
+        ),
+        WaiverCmd::Reject { link_id, reason } => (
+            "已驳回并撤销 waiver",
+            ctx.backend
+                .call_typed(Request::RejectWaiver {
+                    target,
+                    link_id,
+                    reason,
+                })
+                .await?,
+        ),
+    };
+    if !ctx.out.json_or(&link) {
+        ctx.out.line(format!("{verb}：{}", link.id));
+    }
+    Ok(())
 }
 
 async fn goal(ctx: &mut Ctx, command: GoalCmd) -> CliResult {

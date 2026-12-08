@@ -5,7 +5,7 @@ gld 里有十来个概念，名字看着都认识，但**默认值和边界**跟
 
 > **新授权的客户端接入仍在分步实现。**统一身份、授权存储和内核权限边界已落地；
 > HTTP MCP 的 API token、OAuth access/refresh 和 URL 入口（`/mcp/connect/<secret>`）已在宿主接通；未绑定隧道仍拒绝；原生节点可以按项目授权读取和修改文件。
-> 三类凭据的材料签发与轮换内核已具备；专用 API token 的创建与轮换 CLI 已接通，要求 CLI / daemon 同为协议 20。
+> 三类凭据的材料签发与轮换内核已具备；专用 API token 的创建与轮换 CLI 已接通，要求 CLI / daemon 同为协议 21。
 > OAuth / URL 签发、service-access 和隧道绑定命令仍待完成；完整客户端切换继续按 D18 分步验收。
 > Actions 的独立认证仍支持。后续接入顺序见 [RFC-0015](rfc/0015-unified-client-access.md)，本页不代表已上线。
 
@@ -797,7 +797,7 @@ Grant 表示“允许谁访问哪些项目、做哪些操作”，凭据表示�
 | API token | 能设置 Authorization header 的客户端和程序；当前创建命令默认使用它 | `grant add / rotate` 已接通；HTTP Bearer 逐次验证当前授权，范围外项目、失效 token 和未约束读取的单项目拒绝 |
 | URL | 只能填写 Server URI 的客户端，如图示 SuperAssistant；短期 capability URL | `/mcp/connect/<secret>` 已逐请求核对秘密、期限、grant 和 Origin，轮换和撤销立即生效；创建地址的 CLI 和默认 Origin 待 D |
 
-**以下 token 命令要求源码构建的 CLI 与 daemon 都使用协议 20。**旧发布包和正在运行的旧 daemon
+**以下 token 命令要求源码构建的 CLI 与 daemon 都使用协议 21。**旧发布包和正在运行的旧 daemon
 不因此获得新入口；安装与切换分别按[升级说明](install.md#升级)和 [D18 计划](../task_plan.md#d18统一客户端授权与动态项目范围)安排。
 
 ```bash
@@ -1396,7 +1396,7 @@ Agent 或模型。
 `planning_state`。
 
 当前检查规划结构，并在**当前工作区快照**上核对显式关联的任务、check、artifact 和 review 证据；
-仍不是最终完成证明。
+证据成立本身不是正式完成，正式完成只来自本机人工验收。
 每次评估只扫描一次工作区，不写规划状态、执行账本或任务记录，不刷新 baseline，也不替你跑命令：
 
 | 返回内容 | 含义 |
@@ -1405,11 +1405,12 @@ Agent 或模型。
 | `assessment: structure_blocked` | criteria、Goal→Plan 关联、步骤、任务关联或任务记录存在未满足项；具体原因见 `blockers` |
 | `assessment: evidence_blocked` | 结构满足，但有必需证据在当前快照上不成立；原因见 `blockers` |
 | `assessment: evidence_satisfied` | 结构满足，所有必需证据在当前快照上 `pass`；不等于 Goal 已验收 |
-| `formal_completion: false`、`formal_completion_note` | 始终为 `false`：正式完成与人工批准不在这里判定 |
+| `acceptance` | 人工验收进度：`state` 是 `not_requested`、`awaiting_human`、`accepted` 或 `rejected`；`review_request` 是提请记录；`current` 说明提请时的摘要和证据现在是否仍成立（`digest_matches`、`evidence_matches`、`codes` 里是 accept 会报的 `REVIEW_*` 码）。不查 grant，授权只在本机 accept 时复核 |
+| `formal_completion`、`formal_completion_note` | 只有目标已归档且带 `acceptance`（本机人工验收通过）时为 `true` |
 | `snapshot` | 本次评估时的 `branch`、`head`、`fingerprint`，所有证据都对它核对；`complete` 说明这次扫描读到了每个文件，`unreadable_count` 和 `unreadable`（最多前 20 条）列出没读到的 |
 | `tasks[].evidence`、`requirements[].evidence` | 证据结论：`pass`、`fail`、`not_run`、`blocked`、`unknown`，非 `pass` 带 `code`；要求的 `verified` 只在 `pass` 时为 `true` |
 | `evidence_assessment.verification_refs` | 显式关联任务的已有验证记录 ID |
-| `evidence_assessment.status`、`gaps` | `satisfied` 或 `blocked`；`gaps` 列出仍没覆盖的项：没声明 check 时 `required_checks_not_declared`，有 waiver 时 `waivers_not_approved`，有 review 时 `review_not_assessed` |
+| `evidence_assessment.status`、`gaps` | `satisfied` 或 `blocked`；`gaps` 列出仍没覆盖的项：没声明 check 时 `required_checks_not_declared`，有没批准或批准已过期的 waiver 时 `waivers_not_approved`，有 review 时 `review_not_assessed` |
 
 Goal 检查验收条目及显式关联的 Plan；Plan 检查步骤及未撤销的 task 关联，不会拿执行账本里的
 “最近任务”代替关联。读取任务前验证 ID 格式，读取后核对任务 ID 与 workspace ID；缺失、
@@ -1417,10 +1418,12 @@ Goal 检查验收条目及显式关联的 Plan；Plan 检查步骤及未撤销�
 列为阻塞；`required: false` 的任务照常报告状态并带 `required`，未完成、待执行步骤或缺验证引用
 不算阻塞，记录缺失、损坏或身份不符仍阻塞。一次评估最多读取 100 个任务记录，超出部分同样返回阻塞，不静默跳过。
 
-显式关联保存在同一份 `.gld/planning/state.json` 的顶层 `links` 里，schema 版本为 2。
+显式关联保存在同一份 `.gld/planning/state.json` 的顶层 `links` 里，schema 版本为 3。
+v3 比 v2 只多几个可选字段：Goal / Plan 的 `review_request`、`acceptance`、`last_rejection`，
+waiver 关联的 `approval`；v2 文件读进来直接当 v3 用，字段都为空。
 v1 文件里的 `Plan.task_ids` 只在内存迁移成 task 关联：id 由 Plan 和任务稳定派生，
-`created_at` 取 Plan 的 `updated_at`，同一 Plan 内重复任务只迁一条；只有下一次写入才落成
-v2，`state` / `completion` 查询不回写。schema 2 文件若仍带非空 `task_ids`、版本号不支持、
+`created_at` 取 Plan 的 `updated_at`，同一 Plan 内重复任务只迁一条。v1、v2 都只有下一次写入
+才落成 v3，`state` / `completion` 查询不回写。schema 2 或 3 文件若仍带非空 `task_ids`、版本号不支持、
 字段未知或 JSON 损坏，读取直接报错且不改文件；这类 schema 问题保留
 `PLANNING_SCHEMA_UNSUPPORTED` 错误码。关联校验失败返回具体错误码（如
 `LINK_TARGET_NOT_FOUND`、`LINK_CRITERION_NOT_FOUND`、`TASK_RECORD_MISMATCH`、
@@ -1437,7 +1440,7 @@ v2，`state` / `completion` 查询不回写。schema 2 文件若仍带非空 `ta
 artifact 的 `path` 只做词法校验：必须是 `/` 分隔的相对路径，拒绝绝对路径、盘符/UNC、`..`、
 空段和任何一段里的 `:`，统一存成规范相对路径，不要求文件或父目录已存在。waiver 的 `requirement_id` 必须指向
 同一 target 下未撤销的 check、review 或 artifact 关联。`source` 由调用方身份推导，调用方不能
-自带 `source`；waiver 经 MCP 只能申请，回包固定 `approved: false`，人工批准入口留给后续切片。
+自带 `source`；waiver 经 MCP 只能申请，批准只能在本机命令行做（见下文「批准 waiver」）。
 
 completion 回包每个 Plan 仍给 `task_ids`，但只从未撤销的 task 关联推导；另给 `requirements`
 列表（每项带 `evidence`，`verified` 只在 `pass` 时为 `true`）。关联目标后来被删或 criterion 不存在时，读时返回
@@ -1479,14 +1482,80 @@ artifact 要求看现在工作区里那个相对路径：不存在报 `ARTIFACT_
 `required: false` 只报告。
 
 review 要求暂时都报 `unknown`（`REVIEW_NOT_ASSESSABLE`）：审查记录还没有来源，说不出它对应哪份
-快照，必需 review 因此一直阻塞。waiver 仍只是申请（`approved: false`），不改变被豁免要求的
-结论，也不能抵掉任何阻塞。现有人工
-`request_review` / `accept` / Harness `finish` 行为保持；本能力是
-[RFC-0017 的 A1.1–A1.3](rfc/0017-main-bot-and-channel-orchestration.md)，正式完成门槛由后续
-A1.4 交付。
+快照，必需 review 因此一直阻塞。waiver 只有在本机批准、且批准时的要求摘要和现在一致时才抵掉
+被豁免要求的阻塞（见下文「批准 waiver」）。现有人工
+Harness `finish` 行为保持；提请和验收的门槛见下文。本能力是
+[RFC-0017 的 A1.1–A1.4](rfc/0017-main-bot-and-channel-orchestration.md)。
+
+验收要比对的“要求”用一个要求摘要（SHA-256）表示，只覆盖要做成什么：Goal 的 `objective`、
+验收条目（`id`、`text`、`completed`）和 `plan_ids`；目标图里每个 Plan 的 `objective` 和步骤
+（`id`、`title`、`status`）；目标图里所有未撤销关联的 `kind`、`target`、`required`、`task_id`、
+`command`、`path`、`requirement_id`、`reason`。Goal 的目标图是它自己加 `plan_ids` 里的 Plan，Plan
+的目标图只有它自己。时间戳、Goal / Plan 状态、审查字段、执行账本、`revision` 和 waiver 批准都
+不算，所以只是跑命令、提请或被批准不会让摘要变；改步骤状态、增删关联、改验收条目文字、增减 Plan 会变。
+
+### 批准 waiver
+
+AI 用 `declare_requirement` 申请的 waiver 只能在本机命令行批准或驳回，MCP 没有这两个动作。
+能跑 `gld` 命令行的本机进程都能做这一步，包括 `exec_command` 和以同一系统用户运行的委派 agent；A1.4 分不出操作的是人还是 AI，所以这只是不经 MCP，不保证是人点的。
+
+```bash
+gld planning waiver approve <link-id>                  # 批准，绑定当前要求摘要
+gld planning waiver reject <link-id> --reason "要真测"  # 驳回：以 operator 身份撤销
+```
+
+批准在 waiver 上写 `approval`（`source: {authority: operator}`、`approved_at`、
+`requirements_digest`）。摘要取 waiver 所在目标（Plan 或 Goal）当前的要求摘要；同一摘要下重复
+批准不改文件。waiver 已撤销返回 `PLANNING_LINK_REVOKED`，被豁免的要求已撤销返回
+`LINK_REQUIREMENT_NOT_FOUND`，不是 waiver 返回 `PLANNING_LINK_KIND_MISMATCH`。驳回就是撤销，
+`revoked_source` 带 operator 和 `--reason`，之后被豁免的要求照旧要证据。
+
+completion 里 waiver 的 `approval_status`：没批准是 `pending`；批准时的摘要和现在一致是
+`approved`（`approved: true`）；之后要求变了（比如又声明了一条 check、改了步骤）是 `stale`，
+需要重新批准。只有 `approved` 的 waiver 让被豁免要求不进 `blockers`，该要求照常报告原来的
+`evidence.status`，加 `waived_by`（waiver id），`verified` 仍只在 `pass` 时为 `true`。
+
+### 提请验收
+
+`request_goal_review` / `request_plan_review` 先在当前快照上跑一次 completion：
+
+- 目标图里有任何未撤销的关联（task、check、review、artifact、waiver），completion 必须是
+  `evidence_satisfied`，否则返回 `REVIEW_EVIDENCE_NOT_SATISFIED`，`details` 带当时的 `assessment`
+  和 `blockers`，`state.json` 一个字节不改。先按 `blockers` 补证据再提请。
+- 一个关联都没有的旧目标照旧直接提请，记 `gate: legacy_not_declared`。
+
+提请成功时 Goal / Plan 进入 `awaiting_acceptance`，清掉上次的 `review_feedback`，并写
+`review_request`：`requested_at`、`source`（由调用方身份推导，经 grant 调用时带 `grant_id`，
+不能自带 `source`）、`requirements_digest`、`gate`（`evidence_satisfied` 或
+`legacy_not_declared`）、`assessment` 和 `snapshot`（`branch`、`head`、`fingerprint`）。回包顶层也给
+同一份 `review_request`。再次提请会覆盖它。
+
+### 人工验收和驳回
+
+MCP 没有验收和驳回动作，只能在本机命令行做。能跑 `gld` 命令行的本机进程都能做这一步，包括 `exec_command` 和以同一系统用户运行的委派 agent；A1.4 分不出操作的是人还是 AI，所以这只是不经 MCP，不保证是人点的。
+
+`gld planning goal|plan accept <id>` 先在当前快照上复核，依次检查：
+
+1. 目标图有关联却没有 `review_request`（A1.4 之前提请的）：`REVIEW_REQUEST_STALE`，让 AI 重新提请。
+   没有任何关联的旧目标照旧能验收和驳回。
+2. 要求摘要和提请时不同（改了步骤、增删关联、改了验收条目）：`REVIEW_REQUIREMENTS_CHANGED`。
+3. 提请来自 grant 时，这个 `grant_id` 必须还在且有效，否则 `REVIEW_AUTHORIZATION_CHANGED`；
+   轮换凭据不换 `grant_id`，不受影响。grant 权限缩小目前查不出来。
+4. 提请时 `gate` 是 `evidence_satisfied` 的，现在的 completion 也必须是，否则
+   `REVIEW_EVIDENCE_STALE`，消息里带当前 `blockers`（比如提请后又改了文件）。
+
+任何一项不过，目标保持 `awaiting_acceptance`，`state.json` 不改。都过了才归档，并写
+`acceptance`：`accepted_at`、`source`（operator）、提请时的 `review_request`、当前的
+`requirements_digest`、`snapshot` 和 `assessment`。验收 Goal 时一起归档的 Plan 也写
+`acceptance`，`via_goal_id` 指向那个 Goal，摘要是该 Plan 自己的。
+
+`reject` 照旧把目标改回 `active`、聚焦它并保存反馈，另外清掉 `review_request`，写
+`last_rejection`（`rejected_at`、`feedback`、当时的 `requirements_digest`）。已批准的 waiver
+保留，仍只在摘要一致时有效。
 
 已知限制：旧版 gld（v1 代码）读 v2 文件会忽略 `links`，再写一次就可能丢掉关联；降级到
-旧版本二进制前先确认没有需要保留的关联，必要时先升级回当前版本。
+旧版本二进制前先确认没有需要保留的关联，必要时先升级回当前版本。只认 v2 的二进制读 v3 文件
+直接报 `PLANNING_SCHEMA_UNSUPPORTED`，不会改文件。
 
 ---
 
