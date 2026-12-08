@@ -52,7 +52,7 @@ npm test --prefix integrations/wechat
 **连接 GLD 需要已经签发且仍有效的独立 API token。**格式为
 `gld_token_v1.<凭据 ID>.<秘密>`，授权须包含准备访问的项目。
 
-创建命令来自本次源码构建，**CLI 与运行中的 daemon 都须使用协议 20**。
+创建命令来自本次源码构建，**CLI 与运行中的 daemon 都须使用协议 21**。
 旧发布包及在用的旧 daemon 不具备这组新入口。源码 token 命令接通不表示已经部署，
 也不表示已有 OAuth / URL 客户端都能直接切换；服务升级与授权切换按
 [升级说明](install.md#升级)和 [D18 计划](../task_plan.md#d18统一客户端授权与动态项目范围)处理。

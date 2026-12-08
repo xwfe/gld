@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use super::completion::CompletionTarget;
-use super::{Plan, PlanningLink, PlanningLinkStatus, PlanningState};
+use super::{Plan, PlanningLink, PlanningLinkStatus, PlanningLinkTarget, PlanningState};
 
 /// 目标图里的 Plan：Plan 目标是它自己，Goal 目标按 `plan_ids` 的顺序取仍存在的 Plan。
 pub(crate) fn target_plans<'a>(
@@ -104,6 +104,23 @@ pub fn requirements_digest(state: &PlanningState, target: CompletionTarget<'_>) 
     let canonical: Value = json!({"target": subject, "plans": plans, "links": links});
     let bytes = serde_json::to_vec(&canonical).unwrap_or_default();
     format!("{:x}", Sha256::digest(bytes))
+}
+
+/// waiver 批准绑定的摘要取它所在目标（Plan 或 Goal）当前的要求摘要；目标没了返回 `None`。
+pub(crate) fn link_target_digest(
+    state: &PlanningState,
+    target: &PlanningLinkTarget,
+) -> Option<String> {
+    let target = match (&target.plan_id, &target.goal_id) {
+        (Some(plan_id), None) => {
+            CompletionTarget::Plan(state.plans.iter().find(|plan| &plan.id == plan_id)?)
+        }
+        (None, Some(goal_id)) => {
+            CompletionTarget::Goal(state.goals.iter().find(|goal| &goal.id == goal_id)?)
+        }
+        _ => return None,
+    };
+    Some(requirements_digest(state, target))
 }
 
 #[cfg(test)]

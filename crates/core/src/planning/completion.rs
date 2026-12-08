@@ -13,6 +13,8 @@ use serde_json::{json, Value};
 use crate::harness::model::{TaskStatus, VerificationRecord, WorktreePosition};
 use crate::harness::Harness;
 
+use super::review::link_target_digest;
+
 use super::{
     Goal, Plan, PlanStepStatus, PlanningLink, PlanningLinkKind, PlanningLinkStatus,
     PlanningLinkTarget, PlanningState,
@@ -278,7 +280,10 @@ impl Assessment<'_> {
             PlanningLinkKind::Waiver => {
                 value["requirement_id"] = json!(link.requirement_id);
                 value["reason"] = json!(link.reason);
-                value["approved"] = json!(false);
+                let approval = self.waiver_approval(link);
+                value["approval_status"] = json!(approval);
+                value["approved"] = json!(approval == "approved");
+                value["approval"] = json!(link.approval);
                 let active = link.requirement_id.as_deref().is_some_and(|id| {
                     self.state
                         .links
@@ -298,7 +303,11 @@ impl Assessment<'_> {
     /// 把证据结论挂到要求上；必需要求不是 `pass` 时报证据阻塞。
     fn attach_evidence(&mut self, value: &mut Value, link: &PlanningLink, evidence: Value) {
         let passed = evidence["status"] == "pass";
-        if !passed && link.required != Some(false) {
+        let waived_by = self.approved_waiver_for(link);
+        if let Some(waiver_id) = &waived_by {
+            value["waived_by"] = json!(waiver_id);
+        }
+        if !passed && link.required != Some(false) && waived_by.is_none() {
             self.evidence_blockers.push(json!({
                 "code": evidence["code"], "kind": "link", "id": link.id
             }));
@@ -449,6 +458,36 @@ impl Assessment<'_> {
             },
             _ => self.link_blocker("LINK_TARGET_INVALID", link),
         }
+    }
+
+    /// waiver 的批准只对它目标当前的要求摘要有效：没批准是 `pending`，摘要变了是 `stale`。
+    fn waiver_approval(&self, link: &PlanningLink) -> &'static str {
+        match &link.approval {
+            None => "pending",
+            Some(approval) => {
+                if link_target_digest(self.state, &link.target).as_deref()
+                    == Some(approval.requirements_digest.as_str())
+                {
+                    "approved"
+                } else {
+                    "stale"
+                }
+            }
+        }
+    }
+
+    /// 抵掉这条要求的、当前有效的已批准 waiver。被抵掉的要求照常报告证据，只是不阻塞。
+    fn approved_waiver_for(&self, link: &PlanningLink) -> Option<String> {
+        self.state
+            .links
+            .iter()
+            .filter(|waiver| {
+                waiver.kind == PlanningLinkKind::Waiver
+                    && waiver.status == PlanningLinkStatus::Declared
+                    && waiver.requirement_id.as_deref() == Some(link.id.as_str())
+            })
+            .find(|waiver| self.waiver_approval(waiver) == "approved")
+            .map(|waiver| waiver.id.clone())
     }
 
     fn link_blocker(&mut self, code: &str, link: &PlanningLink) {
@@ -689,7 +728,9 @@ fn evidence_gaps(assessment: &Assessment<'_>) -> Vec<&'static str> {
             .iter()
             .any(|requirement| requirement["kind"] == kind)
     };
-    if declared("waiver") {
+    if assessment.requirements.iter().any(|requirement| {
+        requirement["kind"] == "waiver" && requirement["approval_status"] != "approved"
+    }) {
         gaps.push("waivers_not_approved");
     }
     if declared("review") {

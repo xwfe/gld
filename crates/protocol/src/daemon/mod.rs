@@ -57,7 +57,7 @@ use serde_json::Value;
 /// 18：新增 desktop_probe（`gld doctor --desktop`）。
 /// 19：授权切换为新 scope/permissions/status 与凭据元数据；不传旧明文凭据或兼容旧 grant。
 /// 20：新增独立 API token 的创建/轮换入口，旧创建 IPC 仍拒绝。
-pub const PROTOCOL_VERSION: u32 = 20;
+pub const PROTOCOL_VERSION: u32 = 21;
 
 /// 从这个协议起守护进程才有执行代。更老的一律当作不支持：提前拒绝，不发任何会动在线状态的请求。
 pub const FIRST_PROTOCOL_WITH_GENERATIONS: u32 = 16;
@@ -407,6 +407,17 @@ pub enum Request {
         target: WorkspaceTarget,
         plan_id: String,
         feedback: Option<String>,
+    },
+    /// 本机人工批准 waiver，绑定它目标当前的要求摘要。
+    ApproveWaiver {
+        target: WorkspaceTarget,
+        link_id: String,
+    },
+    /// 本机人工驳回 waiver：以 operator 身份撤销它。
+    RejectWaiver {
+        target: WorkspaceTarget,
+        link_id: String,
+        reason: Option<String>,
     },
 
     // ---- 工具内核 ----

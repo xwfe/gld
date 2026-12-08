@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use super::App;
 use crate::error::{AppError, AppResult};
 use crate::planning::{
-    Goal, GoalStatus, Plan, PlanStatus, PlanningMode, PlanningService, PlanningState,
+    Goal, GoalStatus, Plan, PlanStatus, PlanningLink, PlanningMode, PlanningService, PlanningState,
 };
 
 pub use gld_protocol::planning::PlanStepUpdate;
@@ -139,6 +139,22 @@ impl App {
             .reject_plan_review(plan_id, feedback)
     }
 
+    /// 只有本机命令行能批准 waiver；MCP 没有对应动作。
+    pub fn approve_waiver(&self, id: &str, link_id: &str) -> AppResult<PlanningLink> {
+        self.planning_service(id)?
+            .approve_waiver(link_id, operator_source())
+    }
+
+    pub fn reject_waiver(
+        &self,
+        id: &str,
+        link_id: &str,
+        reason: Option<String>,
+    ) -> AppResult<PlanningLink> {
+        self.planning_service(id)?
+            .reject_waiver(link_id, reason, operator_source())
+    }
+
     fn planning_service(&self, id: &str) -> AppResult<PlanningService> {
         Ok(PlanningService::new(&self.workspace_root(id)?))
     }
@@ -151,4 +167,9 @@ impl App {
                 AppError::Message(format!("工作区目录不可用：{}（{error}）", profile.path))
             })
     }
+}
+
+/// 本机命令行经守护进程过来的批准 / 驳回，来源固定是 operator。
+fn operator_source() -> serde_json::Value {
+    serde_json::json!({"authority": "operator"})
 }

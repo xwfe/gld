@@ -476,6 +476,18 @@ pub async fn dispatch(
             let profile = resolve(app, &target)?;
             ok(&app.reject_plan_review(&profile.id, &plan_id, feedback)?)
         }
+        R::ApproveWaiver { target, link_id } => {
+            let profile = resolve(app, &target)?;
+            ok(&app.approve_waiver(&profile.id, &link_id)?)
+        }
+        R::RejectWaiver {
+            target,
+            link_id,
+            reason,
+        } => {
+            let profile = resolve(app, &target)?;
+            ok(&app.reject_waiver(&profile.id, &link_id, reason)?)
+        }
 
         // ---- 工具内核 ----
         R::ListTools { target } => {

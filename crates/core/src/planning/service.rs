@@ -11,9 +11,9 @@ use super::model::{
     new_id, timestamp, CommandLedger, ExecutionCheckpoint, Goal, GoalStatus, Plan, PlanStatus,
     PlanStep, PlanStepStatus, PlanningLink, PlanningLinkKind, PlanningLinkStatus,
     PlanningLinkTarget, PlanningMode, PlanningProposal, PlanningState, ProposalStatus, ReviewGate,
-    ReviewRequest, ReviewSnapshot, SuccessCriterion,
+    ReviewRequest, ReviewSnapshot, SuccessCriterion, WaiverApproval,
 };
-use super::review::{graph_links, requirements_digest};
+use super::review::{graph_links, link_target_digest, requirements_digest};
 use super::store::PlanningStore;
 
 #[derive(Debug, Clone)]
@@ -916,6 +916,80 @@ impl PlanningService {
             link.revoked_source = Some(source);
             Ok((link.clone(), true))
         })
+    }
+
+    /// 本机人工批准 waiver：绑定它目标当前的要求摘要。同一摘要下重复批准不改状态。
+    pub fn approve_waiver(&self, link_id: &str, source: Value) -> AppResult<PlanningLink> {
+        self.store.update_if_changed(|state| {
+            let index = state
+                .links
+                .iter()
+                .position(|link| link.id == link_id)
+                .ok_or_else(|| {
+                    coded(
+                        "PLANNING_LINK_NOT_FOUND",
+                        format!("planning link not found: {link_id}"),
+                    )
+                })?;
+            let link = &state.links[index];
+            if link.kind != PlanningLinkKind::Waiver {
+                return Err(coded(
+                    "PLANNING_LINK_KIND_MISMATCH",
+                    "only waiver links can be approved",
+                ));
+            }
+            if link.status == PlanningLinkStatus::Revoked {
+                return Err(coded(
+                    "PLANNING_LINK_REVOKED",
+                    format!("waiver {link_id} was revoked; declare a new one"),
+                ));
+            }
+            let waived = link.requirement_id.as_deref().is_some_and(|id| {
+                state
+                    .links
+                    .iter()
+                    .any(|other| other.id == id && other.status == PlanningLinkStatus::Declared)
+            });
+            if !waived {
+                return Err(coded(
+                    "LINK_REQUIREMENT_NOT_FOUND",
+                    "the waived requirement was revoked or no longer exists",
+                ));
+            }
+            let digest = link_target_digest(state, &link.target).ok_or_else(|| {
+                coded(
+                    "LINK_TARGET_NOT_FOUND",
+                    "the waiver target no longer exists",
+                )
+            })?;
+            let link = &mut state.links[index];
+            if link
+                .approval
+                .as_ref()
+                .is_some_and(|approval| approval.requirements_digest == digest)
+            {
+                return Ok((link.clone(), false));
+            }
+            link.approval = Some(WaiverApproval {
+                source,
+                approved_at: timestamp(),
+                requirements_digest: digest,
+            });
+            Ok((link.clone(), true))
+        })
+    }
+
+    /// 本机人工驳回 waiver：按 operator 身份撤销，理由记在撤销来源里。
+    pub fn reject_waiver(
+        &self,
+        link_id: &str,
+        reason: Option<String>,
+        mut source: Value,
+    ) -> AppResult<PlanningLink> {
+        if let Some(reason) = reason.and_then(non_empty) {
+            source["reason"] = Value::String(reason);
+        }
+        self.revoke_link(link_id, PlanningLinkKind::Waiver, source)
     }
 
     fn revoke_link(
