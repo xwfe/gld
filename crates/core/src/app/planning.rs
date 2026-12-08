@@ -211,3 +211,66 @@ impl App {
 fn operator_source() -> serde_json::Value {
     serde_json::json!({"authority": "operator"})
 }
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::app::{GrantCreate, WorkspaceCreateOptions};
+    use crate::planning::ReviewOutcome;
+
+    #[test]
+    fn acceptance_checks_the_real_grant_that_requested_review() {
+        crate::home::isolate_for_tests();
+        let project = tempfile::tempdir().expect("project");
+        let app = App::load().expect("load app");
+        let id = app
+            .create_workspace(project.path(), WorkspaceCreateOptions::default())
+            .expect("create workspace")
+            .id;
+        let mut spec = GrantCreate::new("planning-review");
+        spec.all = true;
+        let grant_id = app.create_grant(spec, None).expect("grant").grant.id;
+
+        let service = app.planning_service(&id).expect("service");
+        let harness = app.acceptance_harness(&id).expect("harness");
+        let source = json!({"authority": "mcp", "grant_id": grant_id});
+        let plans: Vec<String> = ["first", "second"]
+            .into_iter()
+            .map(|title| {
+                let plan = service
+                    .create_plan(None, title, "Objective", vec!["Step".into()])
+                    .expect("plan");
+                let ReviewOutcome::Requested(plan) = service
+                    .request_plan_review(&plan.id, "ready", source.clone(), &harness)
+                    .expect("request")
+                else {
+                    panic!("a plan without declarations is requested as before")
+                };
+                plan.id
+            })
+            .collect();
+
+        // 轮换凭据不换 grant_id，提请验收时的授权仍算有效。
+        app.rotate_token_grant(&grant_id, None).expect("rotate");
+        let accepted = app.accept_plan_review(&id, &plans[0]).expect("accept");
+        assert_eq!(accepted.status, PlanStatus::Archived);
+
+        app.remove_grant_local(&grant_id).expect("revoke");
+        let path = project.path().join(crate::planning::PLANNING_RELATIVE_PATH);
+        let before = std::fs::read(&path).unwrap();
+        let error = app.accept_plan_review(&id, &plans[1]).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .starts_with("REVIEW_AUTHORIZATION_CHANGED"),
+            "{error}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        let state = app.planning_state(&id).expect("state");
+        let second = state.plans.iter().find(|plan| plan.id == plans[1]).unwrap();
+        assert_eq!(second.status, PlanStatus::AwaitingAcceptance);
+        assert!(second.acceptance.is_none());
+    }
+}
