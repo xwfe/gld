@@ -1396,7 +1396,7 @@ Agent 或模型。
 `planning_state`。
 
 当前检查规划结构，并在**当前工作区快照**上核对显式关联的任务、check、artifact 和 review 证据；
-仍不是最终完成证明。
+证据成立本身不是正式完成，正式完成只来自本机人工验收。
 每次评估只扫描一次工作区，不写规划状态、执行账本或任务记录，不刷新 baseline，也不替你跑命令：
 
 | 返回内容 | 含义 |
@@ -1405,7 +1405,8 @@ Agent 或模型。
 | `assessment: structure_blocked` | criteria、Goal→Plan 关联、步骤、任务关联或任务记录存在未满足项；具体原因见 `blockers` |
 | `assessment: evidence_blocked` | 结构满足，但有必需证据在当前快照上不成立；原因见 `blockers` |
 | `assessment: evidence_satisfied` | 结构满足，所有必需证据在当前快照上 `pass`；不等于 Goal 已验收 |
-| `formal_completion: false`、`formal_completion_note` | 始终为 `false`：正式完成与人工批准不在这里判定 |
+| `acceptance` | 人工验收进度：`state` 是 `not_requested`、`awaiting_human`、`accepted` 或 `rejected`；`review_request` 是提请记录；`current` 说明提请时的摘要和证据现在是否仍成立（`digest_matches`、`evidence_matches`、`codes` 里是 accept 会报的 `REVIEW_*` 码）。不查 grant，授权只在本机 accept 时复核 |
+| `formal_completion`、`formal_completion_note` | 只有目标已归档且带 `acceptance`（本机人工验收通过）时为 `true` |
 | `snapshot` | 本次评估时的 `branch`、`head`、`fingerprint`，所有证据都对它核对；`complete` 说明这次扫描读到了每个文件，`unreadable_count` 和 `unreadable`（最多前 20 条）列出没读到的 |
 | `tasks[].evidence`、`requirements[].evidence` | 证据结论：`pass`、`fail`、`not_run`、`blocked`、`unknown`，非 `pass` 带 `code`；要求的 `verified` 只在 `pass` 时为 `true` |
 | `evidence_assessment.verification_refs` | 显式关联任务的已有验证记录 ID |
@@ -1483,9 +1484,8 @@ artifact 要求看现在工作区里那个相对路径：不存在报 `ARTIFACT_
 review 要求暂时都报 `unknown`（`REVIEW_NOT_ASSESSABLE`）：审查记录还没有来源，说不出它对应哪份
 快照，必需 review 因此一直阻塞。waiver 只有在本机批准、且批准时的要求摘要和现在一致时才抵掉
 被豁免要求的阻塞（见下文「批准 waiver」）。现有人工
-`request_review` / `accept` / Harness `finish` 行为保持；本能力是
-[RFC-0017 的 A1.1–A1.3](rfc/0017-main-bot-and-channel-orchestration.md)，正式完成门槛由后续
-A1.4 交付。
+Harness `finish` 行为保持；提请和验收的门槛见下文。本能力是
+[RFC-0017 的 A1.1–A1.4](rfc/0017-main-bot-and-channel-orchestration.md)。
 
 验收要比对的“要求”用一个要求摘要（SHA-256）表示，只覆盖要做成什么：Goal 的 `objective`、
 验收条目（`id`、`text`、`completed`）和 `plan_ids`；目标图里每个 Plan 的 `objective` 和步骤

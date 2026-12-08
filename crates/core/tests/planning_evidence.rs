@@ -513,6 +513,12 @@ fn requested_plan(fx: &Fixture) -> (PlanningService, Harness) {
 fn acceptance_rechecks_real_evidence_on_the_current_snapshot() {
     let fx = git_fixture();
     let (service, harness) = requested_plan(&fx);
+    let waiting = completion(&fx)["acceptance"].clone();
+    assert_eq!(waiting["state"], "awaiting_human", "{waiting}");
+    assert_eq!(waiting["current"]["digest_matches"], true);
+    assert_eq!(waiting["current"]["evidence_matches"], true);
+    assert_eq!(waiting["current"]["codes"], json!([]));
+    assert_eq!(completion(&fx)["formal_completion"], false);
     let accepted = service
         .accept_plan_review(
             &fx.plan_id,
@@ -526,6 +532,9 @@ fn acceptance_rechecks_real_evidence_on_the_current_snapshot() {
     assert_eq!(acceptance.assessment, "evidence_satisfied");
     assert_eq!(acceptance.snapshot, request.snapshot);
     assert_eq!(acceptance.requirements_digest, request.requirements_digest);
+    let report = completion(&fx);
+    assert_eq!(report["acceptance"]["state"], "accepted", "{report}");
+    assert_eq!(report["formal_completion"], true);
 }
 
 #[test]
@@ -547,4 +556,18 @@ fn a_workspace_change_after_the_request_blocks_acceptance() {
     let plan = service.state().unwrap().plans.remove(0);
     assert_eq!(plan.status, PlanStatus::AwaitingAcceptance);
     assert!(plan.acceptance.is_none());
+    let report = completion(&fx);
+    assert_eq!(
+        report["acceptance"]["current"]["codes"],
+        json!(["REVIEW_EVIDENCE_STALE"]),
+        "{report}"
+    );
+    assert_eq!(report["formal_completion"], false);
+
+    service
+        .reject_plan_review(&fx.plan_id, Some("文件变了".into()))
+        .expect("reject");
+    let rejected = completion(&fx)["acceptance"].clone();
+    assert_eq!(rejected["state"], "rejected", "{rejected}");
+    assert!(rejected["review_request"].is_null());
 }
