@@ -1224,4 +1224,82 @@ mod tests {
         assert_eq!(code(&revoked), "PLANNING_LINK_REVOKED");
         assert_eq!(code(&orphan), "LINK_REQUIREMENT_NOT_FOUND");
     }
+
+    #[test]
+    fn mcp_cannot_approve_or_accept_its_own_work() {
+        let (workspace, _harness, ctx, goal_id, plan_id) = review_fixture();
+        let check = link_id(declare_requirement(
+            &ctx,
+            &AuthContext::local_operator(),
+            &json!({"kind":"check","plan_id": plan_id,"title":"Tests","command":"cargo test"}),
+        ));
+        let path = workspace.path().join(PLANNING_RELATIVE_PATH);
+        let before = std::fs::read(&path).unwrap();
+        for args in [
+            json!({"action": "approve_waiver", "link_id": "waiver-1"}),
+            json!({"action": "reject_waiver", "link_id": "waiver-1"}),
+            json!({"action": "accept_goal_review", "goal_id": goal_id}),
+            json!({"action": "accept_plan_review", "plan_id": plan_id}),
+        ] {
+            let output = crate::tools::call_tool(&ctx, "planning_manage", &args);
+            assert_eq!(output["ok"], false, "{output}");
+            let message = output["error"]["message"].as_str().unwrap();
+            assert!(message.starts_with("Unknown planning action"), "{output}");
+        }
+        for field in [
+            json!({"approval": {"authority": "operator"}}),
+            json!({"approved": true}),
+        ] {
+            let mut args = json!({"action": "declare_requirement", "kind": "waiver",
+                "plan_id": plan_id, "title": "Skip", "reason": "later", "requirement_id": check});
+            args.as_object_mut()
+                .unwrap()
+                .extend(field.as_object().unwrap().clone());
+            let output = crate::tools::call_tool(&ctx, "planning_manage", &args);
+            assert_eq!(output["ok"], false, "{output}");
+            let field = field.as_object().unwrap().keys().next().unwrap().clone();
+            assert_eq!(
+                output["error"]["details"]["unknown_arguments"],
+                json!([field]),
+                "{output}"
+            );
+        }
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+
+    #[test]
+    fn an_agent_task_awaiting_review_is_not_harness_evidence() {
+        let (workspace, _harness, ctx, _goal_id, plan_id) = review_fixture();
+        let home = tempdir().expect("home");
+        let task_id = uuid::Uuid::new_v4().to_string();
+        let task: crate::agents::store::AgentTask = serde_json::from_value(json!({
+            "task_id": task_id,
+            "project_id": "project",
+            "workspace_root": workspace.path(),
+            "workspace_name": "test",
+            "agent": "codex",
+            "caller": "local",
+            "prompt_preview": "test",
+            "state": "awaiting_review",
+            "created_at_ms": 100
+        }))
+        .expect("agent task");
+        let root = crate::agents::store::root(home.path());
+        crate::agents::store::write(
+            &crate::agents::store::task_dir(&root, "project", &task_id),
+            &task,
+        )
+        .expect("persist agent task");
+
+        let path = workspace.path().join(PLANNING_RELATIVE_PATH);
+        let before = std::fs::read(&path).unwrap();
+        let error = link_task(
+            &ctx,
+            &AuthContext::local_operator(),
+            &json!({"plan_id": plan_id, "task_id": task_id}),
+        )
+        .unwrap_err();
+        assert_eq!(error.code(), "TASK_RECORD_MISMATCH", "{error:?}");
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
 }
