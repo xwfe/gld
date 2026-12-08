@@ -1496,7 +1496,8 @@ Harness `finish` 行为保持；提请和验收的门槛见下文。本能力是
 
 ### 批准 waiver
 
-AI 用 `declare_requirement` 申请的 waiver 只能由人在本机批准或驳回，MCP 没有这两个动作：
+AI 用 `declare_requirement` 申请的 waiver 只能在本机命令行批准或驳回，MCP 没有这两个动作。
+能跑 `gld` 命令行的本机进程都能做这一步，包括 `exec_command` 和以同一系统用户运行的委派 agent；A1.4 分不出操作的是人还是 AI，所以这只是不经 MCP，不保证是人点的。
 
 ```bash
 gld planning waiver approve <link-id>                  # 批准，绑定当前要求摘要
@@ -1530,6 +1531,8 @@ completion 里 waiver 的 `approval_status`：没批准是 `pending`；批准时
 同一份 `review_request`。再次提请会覆盖它。
 
 ### 人工验收和驳回
+
+MCP 没有验收和驳回动作，只能在本机命令行做。能跑 `gld` 命令行的本机进程都能做这一步，包括 `exec_command` 和以同一系统用户运行的委派 agent；A1.4 分不出操作的是人还是 AI，所以这只是不经 MCP，不保证是人点的。
 
 `gld planning goal|plan accept <id>` 先在当前快照上复核，依次检查：
 
