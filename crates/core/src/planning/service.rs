@@ -8,10 +8,10 @@ use crate::harness::Harness;
 
 use super::completion::{completion_report, valid_record_id, CompletionTarget};
 use super::model::{
-    new_id, timestamp, CommandLedger, ExecutionCheckpoint, Goal, GoalStatus, Plan, PlanStatus,
-    PlanStep, PlanStepStatus, PlanningLink, PlanningLinkKind, PlanningLinkStatus,
-    PlanningLinkTarget, PlanningMode, PlanningProposal, PlanningState, ProposalStatus, ReviewGate,
-    ReviewRequest, ReviewSnapshot, SuccessCriterion, WaiverApproval,
+    new_id, timestamp, Acceptance, CommandLedger, ExecutionCheckpoint, Goal, GoalStatus, Plan,
+    PlanStatus, PlanStep, PlanStepStatus, PlanningLink, PlanningLinkKind, PlanningLinkStatus,
+    PlanningLinkTarget, PlanningMode, PlanningProposal, PlanningState, ProposalStatus, Rejection,
+    ReviewGate, ReviewRequest, ReviewSnapshot, SuccessCriterion, WaiverApproval,
 };
 use super::review::{graph_links, link_target_digest, requirements_digest};
 use super::store::PlanningStore;
@@ -129,18 +129,45 @@ impl PlanningService {
         })
     }
 
-    pub fn accept_goal_review(&self, goal_id: &str) -> AppResult<Goal> {
+    /// 人工验收：先在当前快照上复核提请时的要求摘要、授权和证据，任何一项不再成立就拒绝，
+    /// 目标保持待验收，`state.json` 不改。
+    pub fn accept_goal_review(
+        &self,
+        goal_id: &str,
+        source: Value,
+        harness: &Harness,
+        grant_active: &dyn Fn(&str) -> bool,
+    ) -> AppResult<Goal> {
         self.store.update(|state| {
             let goal_index = state
                 .goals
                 .iter()
                 .position(|goal| goal.id == goal_id)
                 .ok_or_else(|| AppError::Message(format!("goal not found: {goal_id}")))?;
-            if state.goals[goal_index].status != GoalStatus::AwaitingAcceptance {
+            let goal = &state.goals[goal_index];
+            if goal.status != GoalStatus::AwaitingAcceptance {
                 return Err(AppError::Message(
                     "Goal is not waiting for human acceptance".into(),
                 ));
             }
+            let checked = acceptance_check(
+                state,
+                CompletionTarget::Goal(goal),
+                goal.review_request.as_ref(),
+                harness,
+                grant_active,
+            )?;
+            let plan_digests: Vec<(String, String)> = goal
+                .plan_ids
+                .iter()
+                .filter_map(|id| state.plans.iter().find(|plan| &plan.id == id))
+                .map(|plan| {
+                    (
+                        plan.id.clone(),
+                        requirements_digest(state, CompletionTarget::Plan(plan)),
+                    )
+                })
+                .collect();
 
             let now = timestamp();
             let linked_plan_ids = state.goals[goal_index].plan_ids.clone();
@@ -150,6 +177,12 @@ impl PlanningService {
                 goal.archived_at = Some(now.clone());
                 goal.review_feedback = None;
                 goal.updated_at = now.clone();
+                goal.acceptance = Some(checked.acceptance(
+                    &now,
+                    source.clone(),
+                    goal.review_request.take(),
+                    None,
+                ));
             }
 
             for plan in &mut state.plans {
@@ -161,6 +194,16 @@ impl PlanningService {
                     plan.review_feedback = None;
                     plan.updated_at = now.clone();
                     plan.revision = plan.revision.saturating_add(1);
+                    let mut acceptance = checked.acceptance(
+                        &now,
+                        source.clone(),
+                        plan.review_request.take(),
+                        Some(goal_id.to_string()),
+                    );
+                    if let Some((_, digest)) = plan_digests.iter().find(|(id, _)| id == &plan.id) {
+                        acceptance.requirements_digest = digest.clone();
+                    }
+                    plan.acceptance = Some(acceptance);
                 }
             }
 
@@ -190,13 +233,22 @@ impl PlanningService {
                     "Goal is not waiting for human acceptance".into(),
                 ));
             }
+            let digest =
+                requirements_digest(state, CompletionTarget::Goal(&state.goals[goal_index]));
             let linked_plan_ids = state.goals[goal_index].plan_ids.clone();
             let now = timestamp();
+            let feedback = feedback.and_then(non_empty);
             {
                 let goal = &mut state.goals[goal_index];
                 goal.status = GoalStatus::Active;
                 goal.review_requested_at = None;
-                goal.review_feedback = feedback.and_then(non_empty);
+                goal.review_request = None;
+                goal.review_feedback = feedback.clone();
+                goal.last_rejection = Some(Rejection {
+                    rejected_at: now.clone(),
+                    feedback,
+                    requirements_digest: digest,
+                });
                 goal.updated_at = now.clone();
             }
             for plan in &mut state.plans {
@@ -205,6 +257,7 @@ impl PlanningService {
                 {
                     plan.status = PlanStatus::Active;
                     plan.review_requested_at = None;
+                    plan.review_request = None;
                     plan.updated_at = now.clone();
                     plan.revision = plan.revision.saturating_add(1);
                 }
@@ -214,24 +267,42 @@ impl PlanningService {
         })
     }
 
-    pub fn accept_plan_review(&self, plan_id: &str) -> AppResult<Plan> {
+    /// 同 [`Self::accept_goal_review`]，只验收一个 Plan。
+    pub fn accept_plan_review(
+        &self,
+        plan_id: &str,
+        source: Value,
+        harness: &Harness,
+        grant_active: &dyn Fn(&str) -> bool,
+    ) -> AppResult<Plan> {
         self.store.update(|state| {
-            let plan = state
+            let index = state
                 .plans
-                .iter_mut()
-                .find(|plan| plan.id == plan_id)
+                .iter()
+                .position(|plan| plan.id == plan_id)
                 .ok_or_else(|| AppError::Message(format!("plan not found: {plan_id}")))?;
+            let plan = &state.plans[index];
             if plan.status != PlanStatus::AwaitingAcceptance {
                 return Err(AppError::Message(
                     "Plan is not waiting for human acceptance".into(),
                 ));
             }
+            let checked = acceptance_check(
+                state,
+                CompletionTarget::Plan(plan),
+                plan.review_request.as_ref(),
+                harness,
+                grant_active,
+            )?;
             let now = timestamp();
+            let plan = &mut state.plans[index];
             plan.status = PlanStatus::Archived;
             plan.archived_at = Some(now.clone());
             plan.review_feedback = None;
-            plan.updated_at = now;
+            plan.updated_at = now.clone();
             plan.revision = plan.revision.saturating_add(1);
+            plan.acceptance =
+                Some(checked.acceptance(&now, source, plan.review_request.take(), None));
             let output = plan.clone();
             if state.focus_plan_id.as_deref() == Some(plan_id) {
                 state.focus_plan_id = None;
@@ -242,20 +313,29 @@ impl PlanningService {
 
     pub fn reject_plan_review(&self, plan_id: &str, feedback: Option<String>) -> AppResult<Plan> {
         self.store.update(|state| {
-            let plan = state
+            let index = state
                 .plans
-                .iter_mut()
-                .find(|plan| plan.id == plan_id)
+                .iter()
+                .position(|plan| plan.id == plan_id)
                 .ok_or_else(|| AppError::Message(format!("plan not found: {plan_id}")))?;
-            if plan.status != PlanStatus::AwaitingAcceptance {
+            if state.plans[index].status != PlanStatus::AwaitingAcceptance {
                 return Err(AppError::Message(
                     "Plan is not waiting for human acceptance".into(),
                 ));
             }
+            let digest = requirements_digest(state, CompletionTarget::Plan(&state.plans[index]));
             let now = timestamp();
+            let feedback = feedback.and_then(non_empty);
+            let plan = &mut state.plans[index];
             plan.status = PlanStatus::Active;
             plan.review_requested_at = None;
-            plan.review_feedback = feedback.and_then(non_empty);
+            plan.review_request = None;
+            plan.review_feedback = feedback.clone();
+            plan.last_rejection = Some(Rejection {
+                rejected_at: now.clone(),
+                feedback,
+                requirements_digest: digest,
+            });
             plan.updated_at = now;
             plan.revision = plan.revision.saturating_add(1);
             let output = plan.clone();
@@ -1247,6 +1327,91 @@ fn review_gate<T>(
     })
 }
 
+/// 验收前复核通过时当前快照上的结论，用来写 `acceptance`。
+struct AcceptanceCheck {
+    digest: String,
+    snapshot: ReviewSnapshot,
+    assessment: String,
+}
+
+impl AcceptanceCheck {
+    fn acceptance(
+        &self,
+        now: &str,
+        source: Value,
+        review_request: Option<ReviewRequest>,
+        via_goal_id: Option<String>,
+    ) -> Acceptance {
+        Acceptance {
+            accepted_at: now.to_string(),
+            source,
+            review_request,
+            requirements_digest: self.digest.clone(),
+            snapshot: self.snapshot.clone(),
+            assessment: self.assessment.clone(),
+            via_goal_id,
+        }
+    }
+}
+
+/// 按顺序复核：有声明却没有提请记录、要求摘要变了、提请用的 grant 不再有效、
+/// 提请时成立的证据现在不成立。
+fn acceptance_check(
+    state: &PlanningState,
+    target: CompletionTarget<'_>,
+    request: Option<&ReviewRequest>,
+    harness: &Harness,
+    grant_active: &dyn Fn(&str) -> bool,
+) -> AppResult<AcceptanceCheck> {
+    let digest = requirements_digest(state, target);
+    match request {
+        None if !graph_links(state, &target).is_empty() => {
+            return Err(coded(
+                "REVIEW_REQUEST_STALE",
+                "this target has declared requirements but no review_request; request review again",
+            ));
+        }
+        None => {}
+        Some(request) => {
+            if request.requirements_digest != digest {
+                return Err(coded(
+                    "REVIEW_REQUIREMENTS_CHANGED",
+                    "requirements changed after review was requested; request review again",
+                ));
+            }
+            if let Some(grant_id) = request.source.get("grant_id").and_then(Value::as_str) {
+                if !grant_active(grant_id) {
+                    return Err(coded(
+                        "REVIEW_AUTHORIZATION_CHANGED",
+                        format!("grant {grant_id} that requested review is no longer active"),
+                    ));
+                }
+            }
+        }
+    }
+    let report = completion_report(state, target, harness);
+    let assessment = report["assessment"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    if request.is_some_and(|request| request.gate == ReviewGate::EvidenceSatisfied)
+        && assessment != "evidence_satisfied"
+    {
+        return Err(coded(
+            "REVIEW_EVIDENCE_STALE",
+            format!(
+                "evidence no longer holds on the current snapshot ({assessment}); blockers: {}",
+                report["blockers"]
+            ),
+        ));
+    }
+    Ok(AcceptanceCheck {
+        digest,
+        snapshot: report_snapshot(&report),
+        assessment,
+    })
+}
+
 fn report_snapshot(report: &Value) -> ReviewSnapshot {
     let text = |key: &str| report["snapshot"][key].as_str().map(str::to_string);
     ReviewSnapshot {
@@ -1455,10 +1620,34 @@ mod tests {
         assert_eq!(reviewed_plan.status, PlanStatus::AwaitingAcceptance);
         assert_eq!(reviewed_goal.status, GoalStatus::AwaitingAcceptance);
 
-        let archived_goal = service.accept_goal_review(&goal.id).expect("accept goal");
+        let archived_goal = service
+            .accept_goal_review(
+                &goal.id,
+                json!({"authority": "operator"}),
+                &harness.0,
+                &|_| unreachable!("legacy requests carry no grant"),
+            )
+            .expect("accept goal");
         let state = service.state().expect("state");
         assert_eq!(archived_goal.status, GoalStatus::Archived);
         assert!(archived_goal.archived_at.is_some());
+        let acceptance = archived_goal.acceptance.as_ref().expect("acceptance");
+        assert_eq!(acceptance.source["authority"], "operator");
+        assert_eq!(
+            acceptance.review_request.as_ref().unwrap().gate,
+            ReviewGate::LegacyNotDeclared
+        );
+        assert!(archived_goal.review_request.is_none());
+        let archived_plan = state.plans.iter().find(|item| item.id == plan.id).unwrap();
+        assert_eq!(
+            archived_plan
+                .acceptance
+                .as_ref()
+                .unwrap()
+                .via_goal_id
+                .as_deref(),
+            Some(goal.id.as_str())
+        );
         assert_eq!(state.focus_goal_id, None);
         assert_eq!(state.focus_plan_id, None);
         assert_eq!(
@@ -1499,5 +1688,201 @@ mod tests {
             Some("Add one more regression test")
         );
         assert_eq!(state.focus_goal_id.as_deref(), Some(goal.id.as_str()));
+        assert!(rejected.review_request.is_none());
+        let rejection = rejected.last_rejection.as_ref().expect("last_rejection");
+        assert_eq!(
+            rejection.feedback.as_deref(),
+            Some("Add one more regression test")
+        );
+        assert_eq!(
+            rejection.requirements_digest,
+            requirements_digest(&state, CompletionTarget::Goal(&state.goals[0]))
+        );
+    }
+
+    fn awaiting_plan(source: Value) -> (tempfile::TempDir, PlanningService, Harness, Goal, Plan) {
+        let workspace = tempdir().expect("workspace");
+        let service = PlanningService::new(workspace.path());
+        let goal = service
+            .create_goal("Goal", "Objective", Vec::new(), Vec::new())
+            .expect("goal");
+        let plan = service
+            .create_plan(
+                Some(goal.id.clone()),
+                "Plan",
+                "Objective",
+                vec!["Step".into()],
+            )
+            .expect("plan");
+        let harness = Harness::new(workspace.path().into(), workspace.path().join(".harness"))
+            .expect("harness");
+        let ReviewOutcome::Requested(plan) = service
+            .request_plan_review(&plan.id, "ready", source, &harness)
+            .expect("request")
+        else {
+            panic!("legacy plan review must be requested")
+        };
+        (workspace, service, harness, goal, plan)
+    }
+
+    fn accept_code(result: AppResult<Plan>) -> String {
+        let message = result.unwrap_err().to_string();
+        message.split(':').next().unwrap().to_string()
+    }
+
+    #[test]
+    fn acceptance_rejects_changed_requirements_and_keeps_the_state() {
+        let (workspace, service, harness, _goal, plan) =
+            awaiting_plan(json!({"authority": "operator"}));
+        service
+            .store
+            .update(|state| {
+                state.plans[0].steps[0].title = "Renamed".into();
+                Ok(())
+            })
+            .expect("change step");
+        let path = workspace.path().join(super::super::PLANNING_RELATIVE_PATH);
+        let before = std::fs::read(&path).unwrap();
+        let result = service.accept_plan_review(&plan.id, json!({}), &harness, &|_| true);
+        assert_eq!(accept_code(result), "REVIEW_REQUIREMENTS_CHANGED");
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert_eq!(
+            service.state().unwrap().plans[0].status,
+            PlanStatus::AwaitingAcceptance
+        );
+    }
+
+    #[test]
+    fn acceptance_needs_the_requesting_grant_to_stay_active() {
+        let source = json!({"authority": "mcp", "grant_id": "grant-1"});
+        let (_workspace, service, harness, _goal, plan) = awaiting_plan(source);
+        let revoked = service.accept_plan_review(&plan.id, json!({}), &harness, &|_| false);
+        assert_eq!(accept_code(revoked), "REVIEW_AUTHORIZATION_CHANGED");
+        assert_eq!(
+            service.state().unwrap().plans[0].status,
+            PlanStatus::AwaitingAcceptance
+        );
+
+        // 轮换凭据不换 grant_id，只要 grant 仍有效就照常验收。
+        let accepted = service
+            .accept_plan_review(
+                &plan.id,
+                json!({"authority": "operator"}),
+                &harness,
+                &|id| id == "grant-1",
+            )
+            .expect("accept with active grant");
+        assert_eq!(accepted.status, PlanStatus::Archived);
+        assert_eq!(
+            accepted.acceptance.unwrap().review_request.unwrap().source["grant_id"],
+            "grant-1"
+        );
+    }
+
+    #[test]
+    fn a_linked_target_awaiting_without_a_review_request_is_stale() {
+        let (_workspace, service, harness, _goal, plan) =
+            awaiting_plan(json!({"authority": "operator"}));
+        service
+            .store
+            .update(|state| {
+                state.plans[0].review_request = None;
+                Ok(())
+            })
+            .expect("drop request");
+        let legacy = service
+            .accept_plan_review(
+                &plan.id,
+                json!({"authority": "operator"}),
+                &harness,
+                &|_| true,
+            )
+            .expect("no links: legacy accept");
+        assert!(legacy.acceptance.unwrap().review_request.is_none());
+
+        let (_workspace, service, harness, _goal, plan) =
+            awaiting_plan(json!({"authority": "operator"}));
+        service
+            .store
+            .update(|state| {
+                state.plans[0].review_request = None;
+                let now = timestamp();
+                state.links.push(PlanningLink {
+                    id: "link-1".into(),
+                    kind: PlanningLinkKind::Artifact,
+                    target: PlanningLinkTarget {
+                        plan_id: Some(state.plans[0].id.clone()),
+                        goal_id: None,
+                        criterion_id: None,
+                    },
+                    status: PlanningLinkStatus::Declared,
+                    required: None,
+                    task_id: None,
+                    command: None,
+                    path: Some("out.txt".into()),
+                    requirement_id: None,
+                    title: Some("Out".into()),
+                    reason: None,
+                    plan_revision: None,
+                    source: json!({"authority": "operator"}),
+                    created_at: now,
+                    revoked_at: None,
+                    revoked_source: None,
+                    approval: None,
+                });
+                Ok(())
+            })
+            .expect("old linked target");
+        let stale = service.accept_plan_review(&plan.id, json!({}), &harness, &|_| true);
+        assert_eq!(accept_code(stale), "REVIEW_REQUEST_STALE");
+        let rejected = service
+            .reject_plan_review(&plan.id, Some("redo".into()))
+            .expect("old targets can still be rejected");
+        assert_eq!(rejected.status, PlanStatus::Active);
+        assert!(rejected.last_rejection.is_some());
+    }
+
+    #[test]
+    fn goal_acceptance_records_which_goal_archived_its_plans() {
+        let workspace = tempdir().expect("workspace");
+        let service = PlanningService::new(workspace.path());
+        let goal = service
+            .create_goal("Goal", "Objective", Vec::new(), Vec::new())
+            .expect("goal");
+        let plan = service
+            .create_plan(
+                Some(goal.id.clone()),
+                "Plan",
+                "Objective",
+                vec!["Step".into()],
+            )
+            .expect("plan");
+        let harness = Harness::new(workspace.path().into(), workspace.path().join(".harness"))
+            .expect("harness");
+        service
+            .request_goal_review(
+                &goal.id,
+                "ready",
+                json!({"authority": "operator"}),
+                &harness,
+            )
+            .expect("request");
+        service
+            .accept_goal_review(
+                &goal.id,
+                json!({"authority": "operator"}),
+                &harness,
+                &|_| true,
+            )
+            .expect("accept");
+        let state = service.state().unwrap();
+        let plan = state.plans.iter().find(|item| item.id == plan.id).unwrap();
+        assert_eq!(plan.status, PlanStatus::Archived);
+        let acceptance = plan.acceptance.as_ref().expect("plan acceptance");
+        assert_eq!(acceptance.via_goal_id.as_deref(), Some(goal.id.as_str()));
+        assert_eq!(
+            acceptance.requirements_digest,
+            requirements_digest(&state, CompletionTarget::Plan(plan))
+        );
     }
 }

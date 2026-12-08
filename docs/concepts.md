@@ -1529,6 +1529,27 @@ completion 里 waiver 的 `approval_status`：没批准是 `pending`；批准时
 `legacy_not_declared`）、`assessment` 和 `snapshot`（`branch`、`head`、`fingerprint`）。回包顶层也给
 同一份 `review_request`。再次提请会覆盖它。
 
+### 人工验收和驳回
+
+`gld planning goal|plan accept <id>` 先在当前快照上复核，依次检查：
+
+1. 目标图有关联却没有 `review_request`（A1.4 之前提请的）：`REVIEW_REQUEST_STALE`，让 AI 重新提请。
+   没有任何关联的旧目标照旧能验收和驳回。
+2. 要求摘要和提请时不同（改了步骤、增删关联、改了验收条目）：`REVIEW_REQUIREMENTS_CHANGED`。
+3. 提请来自 grant 时，这个 `grant_id` 必须还在且有效，否则 `REVIEW_AUTHORIZATION_CHANGED`；
+   轮换凭据不换 `grant_id`，不受影响。grant 权限缩小目前查不出来。
+4. 提请时 `gate` 是 `evidence_satisfied` 的，现在的 completion 也必须是，否则
+   `REVIEW_EVIDENCE_STALE`，消息里带当前 `blockers`（比如提请后又改了文件）。
+
+任何一项不过，目标保持 `awaiting_acceptance`，`state.json` 不改。都过了才归档，并写
+`acceptance`：`accepted_at`、`source`（operator）、提请时的 `review_request`、当前的
+`requirements_digest`、`snapshot` 和 `assessment`。验收 Goal 时一起归档的 Plan 也写
+`acceptance`，`via_goal_id` 指向那个 Goal，摘要是该 Plan 自己的。
+
+`reject` 照旧把目标改回 `active`、聚焦它并保存反馈，另外清掉 `review_request`，写
+`last_rejection`（`rejected_at`、`feedback`、当时的 `requirements_digest`）。已批准的 waiver
+保留，仍只在摘要一致时有效。
+
 已知限制：旧版 gld（v1 代码）读 v2 文件会忽略 `links`，再写一次就可能丢掉关联；降级到
 旧版本二进制前先确认没有需要保留的关联，必要时先升级回当前版本。只认 v2 的二进制读 v3 文件
 直接报 `PLANNING_SCHEMA_UNSUPPORTED`，不会改文件。

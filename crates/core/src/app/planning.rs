@@ -1,7 +1,10 @@
 use std::path::{Path, PathBuf};
 
 use super::App;
+use gld_policy::GrantStatus;
+
 use crate::error::{AppError, AppResult};
+use crate::harness::Harness;
 use crate::planning::{
     Goal, GoalStatus, Plan, PlanStatus, PlanningLink, PlanningMode, PlanningService, PlanningState,
 };
@@ -111,8 +114,15 @@ impl App {
             .update_plan(plan_id, status, updates, focus)
     }
 
+    /// 验收前在当前快照上复核；提请来自 grant 时，该 grant 必须仍存在且有效。
     pub fn accept_goal_review(&self, id: &str, goal_id: &str) -> AppResult<Goal> {
-        self.planning_service(id)?.accept_goal_review(goal_id)
+        let harness = self.acceptance_harness(id)?;
+        self.planning_service(id)?.accept_goal_review(
+            goal_id,
+            operator_source(),
+            &harness,
+            &|grant_id| self.grant_is_active(grant_id),
+        )
     }
 
     pub fn reject_goal_review(
@@ -126,7 +136,35 @@ impl App {
     }
 
     pub fn accept_plan_review(&self, id: &str, plan_id: &str) -> AppResult<Plan> {
-        self.planning_service(id)?.accept_plan_review(plan_id)
+        let harness = self.acceptance_harness(id)?;
+        self.planning_service(id)?.accept_plan_review(
+            plan_id,
+            operator_source(),
+            &harness,
+            &|grant_id| self.grant_is_active(grant_id),
+        )
+    }
+
+    fn acceptance_harness(&self, id: &str) -> AppResult<Harness> {
+        let harness_error = |error: crate::harness::HarnessError| {
+            AppError::Message(format!("cannot open Harness for acceptance: {error}"))
+        };
+        Harness::new(
+            self.workspace_root(id)?,
+            Harness::default_root().map_err(harness_error)?,
+        )
+        .map_err(harness_error)
+    }
+
+    /// 授权存储读不了时按无效处理，宁可让人重新提请也不放过已撤销的 grant。
+    fn grant_is_active(&self, grant_id: &str) -> bool {
+        self.access_store()
+            .and_then(|store| store.snapshot())
+            .is_ok_and(|snapshot| {
+                snapshot
+                    .by_grant_id(grant_id)
+                    .is_some_and(|record| record.grant.status == GrantStatus::Active)
+            })
     }
 
     pub fn reject_plan_review(

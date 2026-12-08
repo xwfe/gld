@@ -8,7 +8,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use gld_core::planning::{PlanStepStatus, PlanningService};
+use gld_core::harness::Harness;
+use gld_core::planning::{PlanStatus, PlanStepStatus, PlanningService};
 use gld_core::tools::{call_tool, ToolContext};
 use serde_json::{json, Value};
 
@@ -494,4 +495,56 @@ fn a_satisfied_plan_requests_review_with_its_snapshot() {
     );
     assert_eq!(request["source"]["authority"], "operator");
     assert_eq!(requested["plan"]["status"], "awaiting_acceptance");
+}
+
+fn requested_plan(fx: &Fixture) -> (PlanningService, Harness) {
+    declare_check(fx, PASSING);
+    verified_task(fx);
+    planning(
+        fx,
+        json!({"action": "request_plan_review", "plan_id": fx.plan_id, "summary": "done"}),
+    );
+    let harness =
+        Harness::new(fx.workspace.clone(), fx._temp.path().join("harness")).expect("harness");
+    (PlanningService::new(&fx.workspace), harness)
+}
+
+#[test]
+fn acceptance_rechecks_real_evidence_on_the_current_snapshot() {
+    let fx = git_fixture();
+    let (service, harness) = requested_plan(&fx);
+    let accepted = service
+        .accept_plan_review(
+            &fx.plan_id,
+            json!({"authority": "operator"}),
+            &harness,
+            &|_| true,
+        )
+        .expect("accept");
+    let acceptance = accepted.acceptance.expect("acceptance");
+    let request = acceptance.review_request.as_ref().expect("request");
+    assert_eq!(acceptance.assessment, "evidence_satisfied");
+    assert_eq!(acceptance.snapshot, request.snapshot);
+    assert_eq!(acceptance.requirements_digest, request.requirements_digest);
+}
+
+#[test]
+fn a_workspace_change_after_the_request_blocks_acceptance() {
+    let fx = git_fixture();
+    let (service, harness) = requested_plan(&fx);
+    fs::write(fx.workspace.join("README.md"), "改过了\n").expect("edit");
+    let error = service
+        .accept_plan_review(
+            &fx.plan_id,
+            json!({"authority": "operator"}),
+            &harness,
+            &|_| true,
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(error.starts_with("REVIEW_EVIDENCE_STALE:"), "{error}");
+    assert!(error.contains("EVIDENCE_STALE"), "{error}");
+    let plan = service.state().unwrap().plans.remove(0);
+    assert_eq!(plan.status, PlanStatus::AwaitingAcceptance);
+    assert!(plan.acceptance.is_none());
 }
