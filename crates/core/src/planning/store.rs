@@ -119,7 +119,14 @@ impl PlanningStore {
         let state: PlanningState = serde_json::from_str(&raw)?;
         match state.schema_version {
             1 => migrate_v1(state),
+            // v3 只多了可选的验收字段；v2 读进来直接当 v3 用，下次写入才落成 v3。
             2 => {
+                reject_v2_task_ids(&state)?;
+                let mut state = state;
+                state.schema_version = PLANNING_SCHEMA_VERSION;
+                Ok(state)
+            }
+            3 => {
                 reject_v2_task_ids(&state)?;
                 Ok(state)
             }
@@ -188,6 +195,7 @@ fn migrate_v1(mut state: PlanningState) -> AppResult<PlanningState> {
                 created_at: plan.updated_at.clone(),
                 revoked_at: None,
                 revoked_source: None,
+                approval: None,
             });
         }
     }
@@ -297,7 +305,7 @@ mod tests {
     }
 
     #[test]
-    fn v1_task_ids_migrate_in_memory_and_only_write_as_v2() {
+    fn v1_task_ids_migrate_in_memory_and_only_write_as_v3() {
         let dir = tempfile::tempdir().expect("tempdir");
         let store = PlanningStore::new(dir.path());
         let path = dir.path().join(PLANNING_RELATIVE_PATH);
@@ -306,7 +314,7 @@ mod tests {
         fs::write(&path, raw).unwrap();
 
         let state = store.load().expect("v1 load migrates");
-        assert_eq!(state.schema_version, 2);
+        assert_eq!(state.schema_version, 3);
         assert!(state.plans[0].task_ids.is_empty());
         assert_eq!(state.links.len(), 2, "duplicate task_ids migrate once");
         assert!(state
@@ -343,7 +351,7 @@ mod tests {
         store.update(|_| Ok(())).expect("write migrates");
         let saved: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(saved["schema_version"], 2);
+        assert_eq!(saved["schema_version"], 3);
         assert!(saved["plans"][0].get("task_ids").is_none());
         let saved_links = saved["links"].as_array().unwrap();
         let saved_ids = saved_links
@@ -354,9 +362,39 @@ mod tests {
     }
 
     #[test]
+    fn v2_state_loads_without_rewrite_and_writes_as_v3() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = PlanningStore::new(dir.path());
+        let path = dir.path().join(PLANNING_RELATIVE_PATH);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let raw = r#"{"schema_version":2,"revision":4,"goals":[{"id":"goal-1","title":"G","objective":"O","status":"awaiting_acceptance","created_at":"1","updated_at":"1","review_requested_at":"2"}],"links":[{"id":"link-1","kind":"waiver","target":{"goal_id":"goal-1"},"requirement_id":"link-0","reason":"r","source":{"authority":"mcp"},"plan_revision":null,"status":"declared","created_at":"1","revoked_at":null,"revoked_source":null}]}"#;
+        fs::write(&path, raw).unwrap();
+
+        let state = store.load().expect("v2 load");
+        assert_eq!(state.schema_version, 3);
+        assert!(state.goals[0].review_request.is_none());
+        assert!(state.goals[0].acceptance.is_none());
+        assert!(state.goals[0].last_rejection.is_none());
+        assert!(state.links[0].approval.is_none());
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            raw,
+            "load must not rewrite"
+        );
+
+        store.update(|_| Ok(())).expect("write migrates");
+        let saved: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(saved["schema_version"], 3);
+        assert!(saved["goals"][0].get("review_request").is_none());
+        assert!(saved["links"][0].get("approval").is_none());
+        assert_eq!(store.load().unwrap().schema_version, 3);
+    }
+
+    #[test]
     fn unsupported_corrupt_and_unknown_schema_fail_without_rewrite() {
         for (name, raw) in [
-            ("unsupported", r#"{"schema_version":3}"#),
+            ("unsupported", r#"{"schema_version":4}"#),
             ("corrupt", r#"{"schema_version":"#),
             ("unknown", r#"{"schema_version":2,"surprise":true}"#),
             (
@@ -405,6 +443,7 @@ mod tests {
             created_at: "1".into(),
             revoked_at: None,
             revoked_source: None,
+            approval: None,
         });
         assert!(migrate_v1(state).is_err());
     }
@@ -444,6 +483,7 @@ mod tests {
                     created_at: "1".into(),
                     revoked_at: None,
                     revoked_source: None,
+                    approval: None,
                 });
                 Ok(((), true))
             })

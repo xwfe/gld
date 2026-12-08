@@ -423,6 +423,9 @@ impl PlanningService {
                 review_summary: None,
                 review_feedback: None,
                 execution_checkpoint: None,
+                review_request: None,
+                acceptance: None,
+                last_rejection: None,
             };
             let plan = Plan {
                 id: new_id(),
@@ -449,6 +452,9 @@ impl PlanningService {
                 review_requested_at: None,
                 review_summary: None,
                 review_feedback: None,
+                review_request: None,
+                acceptance: None,
+                last_rejection: None,
             };
             state.focus_goal_id = Some(goal.id.clone());
             state.focus_plan_id = Some(plan.id.clone());
@@ -499,6 +505,9 @@ impl PlanningService {
                 review_summary: None,
                 review_feedback: None,
                 execution_checkpoint: None,
+                review_request: None,
+                acceptance: None,
+                last_rejection: None,
             };
             if state.focus_goal_id.is_none() {
                 state.focus_goal_id = Some(goal.id.clone());
@@ -593,6 +602,9 @@ impl PlanningService {
                 review_requested_at: None,
                 review_summary: None,
                 review_feedback: None,
+                review_request: None,
+                acceptance: None,
+                last_rejection: None,
             };
             if let Some(id) = goal_id.as_deref() {
                 if let Some(goal) = state.goals.iter_mut().find(|goal| goal.id == id) {
@@ -767,6 +779,7 @@ impl PlanningService {
                 created_at: timestamp(),
                 revoked_at: None,
                 revoked_source: None,
+                approval: None,
             };
             state.links.push(link.clone());
             Ok((link, true))
@@ -824,6 +837,7 @@ impl PlanningService {
                 created_at: timestamp(),
                 revoked_at: None,
                 revoked_source: None,
+                approval: None,
             };
             state.links.push(link.clone());
             Ok((link, true))

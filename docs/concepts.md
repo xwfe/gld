@@ -1417,10 +1417,12 @@ Goal 检查验收条目及显式关联的 Plan；Plan 检查步骤及未撤销�
 列为阻塞；`required: false` 的任务照常报告状态并带 `required`，未完成、待执行步骤或缺验证引用
 不算阻塞，记录缺失、损坏或身份不符仍阻塞。一次评估最多读取 100 个任务记录，超出部分同样返回阻塞，不静默跳过。
 
-显式关联保存在同一份 `.gld/planning/state.json` 的顶层 `links` 里，schema 版本为 2。
+显式关联保存在同一份 `.gld/planning/state.json` 的顶层 `links` 里，schema 版本为 3。
+v3 比 v2 只多几个可选字段：Goal / Plan 的 `review_request`、`acceptance`、`last_rejection`，
+waiver 关联的 `approval`；v2 文件读进来直接当 v3 用，字段都为空。
 v1 文件里的 `Plan.task_ids` 只在内存迁移成 task 关联：id 由 Plan 和任务稳定派生，
-`created_at` 取 Plan 的 `updated_at`，同一 Plan 内重复任务只迁一条；只有下一次写入才落成
-v2，`state` / `completion` 查询不回写。schema 2 文件若仍带非空 `task_ids`、版本号不支持、
+`created_at` 取 Plan 的 `updated_at`，同一 Plan 内重复任务只迁一条。v1、v2 都只有下一次写入
+才落成 v3，`state` / `completion` 查询不回写。schema 2 或 3 文件若仍带非空 `task_ids`、版本号不支持、
 字段未知或 JSON 损坏，读取直接报错且不改文件；这类 schema 问题保留
 `PLANNING_SCHEMA_UNSUPPORTED` 错误码。关联校验失败返回具体错误码（如
 `LINK_TARGET_NOT_FOUND`、`LINK_CRITERION_NOT_FOUND`、`TASK_RECORD_MISMATCH`、
@@ -1485,8 +1487,16 @@ review 要求暂时都报 `unknown`（`REVIEW_NOT_ASSESSABLE`）：审查记录�
 [RFC-0017 的 A1.1–A1.3](rfc/0017-main-bot-and-channel-orchestration.md)，正式完成门槛由后续
 A1.4 交付。
 
+验收要比对的“要求”用一个要求摘要（SHA-256）表示，只覆盖要做成什么：Goal 的 `objective`、
+验收条目（`id`、`text`、`completed`）和 `plan_ids`；目标图里每个 Plan 的 `objective` 和步骤
+（`id`、`title`、`status`）；目标图里所有未撤销关联的 `kind`、`target`、`required`、`task_id`、
+`command`、`path`、`requirement_id`、`reason`。Goal 的目标图是它自己加 `plan_ids` 里的 Plan，Plan
+的目标图只有它自己。时间戳、Goal / Plan 状态、审查字段、执行账本、`revision` 和 waiver 批准都
+不算，所以只是跑命令、提请或被批准不会让摘要变；改步骤状态、增删关联、改验收条目文字、增减 Plan 会变。
+
 已知限制：旧版 gld（v1 代码）读 v2 文件会忽略 `links`，再写一次就可能丢掉关联；降级到
-旧版本二进制前先确认没有需要保留的关联，必要时先升级回当前版本。
+旧版本二进制前先确认没有需要保留的关联，必要时先升级回当前版本。只认 v2 的二进制读 v3 文件
+直接报 `PLANNING_SCHEMA_UNSUPPORTED`，不会改文件。
 
 ---
 
