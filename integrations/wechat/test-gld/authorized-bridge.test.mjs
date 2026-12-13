@@ -6,10 +6,11 @@ import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import test from 'node:test';
 import { WechatBridge } from '../src/bridge.mjs';
+import { main } from '../src/cli.mjs';
 import { ChatCommands } from '../src/commands.mjs';
 import { ILinkClient, OFFICIAL_ORIGIN } from '../src/ilink.mjs';
 import { McpClient } from '../src/mcp.mjs';
-import { StateStore } from '../src/store.mjs';
+import { StateStore, readState } from '../src/store.mjs';
 
 // 与 crates/cli/tests/common/env.rs 一致，避开系统临时端口池和 GLD 的默认端口段。
 async function freePort() {
@@ -93,6 +94,41 @@ test('real GLD dynamic AllProjects bridge, readonly enforcement, rotation and re
   assert.equal(issued.grant.permissions.write, false, 'Fixture must use a readonly grant');
   const endpoint = 'http://127.0.0.1:' + port + '/mcp';
   const transport = [];
+  const startupReplies = [];
+  const nativeFetch = globalThis.fetch;
+  let startupMessage;
+  let startupPolls = 0;
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    if (url === endpoint) return nativeFetch(url, options);
+    const target = new URL(url);
+    assert.equal(target.origin, OFFICIAL_ORIGIN);
+    switch (target.pathname) {
+      case '/ilink/bot/msg/notifystart':
+      case '/ilink/bot/msg/notifystop':
+        return Response.json({ ret: 0 });
+      case '/ilink/bot/getupdates':
+        startupPolls += 1;
+        if (startupMessage) {
+          const message = startupMessage;
+          startupMessage = undefined;
+          return Response.json({ ret: 0, get_updates_buf: 'rebound-cursor', msgs: [message] });
+        }
+        return new Response(null, { status: 403 });
+      case '/ilink/bot/sendmessage':
+        startupReplies.push(JSON.parse(options.body).msg.item_list[0].text_item.text);
+        return Response.json({ ret: 0 });
+      default:
+        throw new Error('Unexpected synthetic iLink request');
+    }
+  });
+  const bridgeCli = (command, token) => main([command, '--home', bridgeHome], {
+    GLD_MCP_URL: endpoint, GLD_MCP_TOKEN: token,
+  });
+  async function runUntilPolled(token) {
+    const before = startupPolls;
+    await assert.rejects(bridgeCli('run', token), { code: 'HTTP_403' });
+    assert.ok(startupPolls > before, 'The bridge must get past the GLD check and poll WeChat');
+  }
 
   const liveFetch = async (url, options) => {
     assert.equal(url, endpoint, 'MCP test traffic must stay on the isolated loopback server');
@@ -140,6 +176,11 @@ test('real GLD dynamic AllProjects bridge, readonly enforcement, rotation and re
     botId: 'fixture-bot', ownerId: 'fixture-owner@im.wechat',
     botToken: 'synthetic-wechat-token', baseUrl: OFFICIAL_ORIGIN,
   } });
+  await store.close();
+  await runUntilPolled(issued.secret);
+  const initialGld = (await readState(bridgeHome)).gld;
+  assert.equal(initialGld?.grantId, issued.grant.id, 'Startup must bind the real authenticated grant ID');
+  store = await StateStore.open(bridgeHome);
   const bridge = new WechatBridge({
     store, ilink,
     commands: new ChatCommands(original, { agent: 'wechat-test-agent-never-installed', allowRun: true }),
@@ -255,6 +296,12 @@ test('real GLD dynamic AllProjects bridge, readonly enforcement, rotation and re
     'Rotation must issue a new secret');
   await assert.rejects(original.callTool('list_workspaces', {}), { code: 'MCP_UNAUTHORIZED' });
   assert.equal(transport.at(-1).status, 401);
+  await store.close();
+  await runUntilPolled(rotated.secret);
+  store = await StateStore.open(bridgeHome);
+  bridge.store = store;
+  assert.deepEqual(store.state.gld, initialGld, 'Rotated credentials must retain the original binding');
+  assert.equal(store.state.session.workspace.id, projectId, 'Rotation must retain the selected project');
   const replacement = new McpClient({ url: endpoint, token: rotated.secret, fetchImpl: liveFetch });
   await replacement.initialize();
   bridge.commands = new ChatCommands(replacement, { allowRun: true, agent: 'wechat-test-agent-never-installed' });
@@ -268,8 +315,35 @@ test('real GLD dynamic AllProjects bridge, readonly enforcement, rotation and re
   const afterRevocation = await chat('/projects');
   assert.ok(afterRevocation.includes('MCP_UNAUTHORIZED'), 'WeChat must report revoked GLD credentials');
   assert.equal(store.state.jobs.length, 0);
+
+  await store.save({ ...store.state, jobs: [{ workspaceId: projectId, taskId: 'old-reference', state: 'succeeded' }] });
+  await store.close();
+  const recreated = await json(['grant', 'add', 'wechat-test-reader', '--ttl', '1h']);
+  assert.equal(recreated.grant.name, issued.grant.name);
+  assert.notEqual(recreated.grant.id, issued.grant.id, 'The same name must not reuse a revoked grant ID');
+  const stateFile = join(bridgeHome, 'state.json');
+  const before = await readFile(stateFile, 'utf8');
+  const pollsBeforeMismatch = startupPolls;
+  await assert.rejects(bridgeCli('run', recreated.secret), { code: 'GLD_IDENTITY_CHANGED' });
+  assert.equal(startupPolls, pollsBeforeMismatch);
+  assert.equal(await readFile(stateFile, 'utf8'), before);
+
+  await bridgeCli('rebind-gld', recreated.secret);
+  const rebound = await readState(bridgeHome);
+  assert.equal(rebound.gld.grantId, recreated.grant.id);
+  assert.deepEqual(rebound.session, {});
+  assert.deepEqual(rebound.jobs, []);
+  startupMessage = {
+    message_id: String(messageId + 1), message_type: 1, message_state: 2,
+    from_user_id: 'fixture-owner@im.wechat', context_token: 'synthetic-context',
+    item_list: [{ type: 1, text_item: { text: '/projects' } }],
+  };
+  await runUntilPolled(recreated.secret);
+  assert.equal(startupReplies.length, 1, 'The rebound bridge must answer /projects');
+  assert.ok(startupReplies[0].includes(projectId) && startupReplies[0].includes(readdedId));
   assert.equal(await readFile(join(project, 'marker.txt'), 'utf8'), 'isolated-wechat-project\n');
   const allReplies = outbound.join('\n');
   assert.ok(!allReplies.includes(issued.secret) && !allReplies.includes(rotated.secret),
     'WeChat replies must not expose GLD credentials');
+  assert.ok(!startupReplies[0].includes(recreated.secret), 'The rebound reply must not expose the new credential');
 });
