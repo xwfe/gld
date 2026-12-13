@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { login } from '../src/cli.mjs';
+import { login, main } from '../src/cli.mjs';
 import { StateStore, readState } from '../src/store.mjs';
 
 const confirmed = { status: 'confirmed', ilink_bot_id: 'bot', ilink_user_id: 'owner',
@@ -84,4 +84,81 @@ test('status is usable while running, and neither it nor CLI parse errors disclo
   const invalid = spawnSync(process.execPath, [cli, '--secret=never-print-this-token'], { encoding: 'utf8' });
   assert.equal(invalid.status, 1);
   assert.doesNotMatch(invalid.stdout + invalid.stderr, /never-print/);
+});
+
+const bridgeBinding = {
+  botId: 'bot', ownerId: 'owner', botToken: 'synthetic-bot-token', baseUrl: confirmed.baseurl,
+};
+const mcpUrl = 'http://127.0.0.1:12345/mcp';
+const mcpToken = 'gld_token_v1.' + 'a'.repeat(32) + '.' + Buffer.alloc(32).toString('base64url');
+
+async function startupFixture(t, caller, state = {}) {
+  const { home, store } = await fixture(t, []);
+  await store.save({ ...store.state, binding: bridgeBinding, ...state });
+  await store.close();
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    if (url !== mcpUrl) {
+      calls.push(new URL(url).pathname);
+      return new Response(null, { status: 403 });
+    }
+    const body = JSON.parse(options.body);
+    calls.push(body.params?.name ?? body.method);
+    if (body.method === 'notifications/initialized') return new Response(null, { status: 202 });
+    const result = {
+      initialize: { protocolVersion: '2025-06-18' },
+      'tools/list': { tools: [{ name: 'list_workspaces' }] },
+      'tools/call': { structuredContent: { caller, workspaces: [] } },
+    }[body.method];
+    return Response.json({ jsonrpc: '2.0', id: body.id, result });
+  });
+  const cli = (command, ...args) => main([command, '--home', home, ...args], {
+    GLD_MCP_URL: mcpUrl, GLD_MCP_TOKEN: mcpToken, GLD_GRANT_ID: 'not-authenticated',
+  });
+  const bytes = () => readFile(join(home, 'state.json'), 'utf8');
+  return { home, calls, cli, bytes };
+}
+
+test('run binds only the authenticated GLD grant before contacting WeChat', async t => {
+  const f = await startupFixture(t, { kind: 'mcp', grant_id: 'actual-grant', credential: 'token' });
+  const stderr = t.mock.method(console, 'error', () => {});
+  await assert.rejects(f.cli('run'), { code: 'HTTP_403' });
+  const state = await readState(f.home);
+  assert.equal(state.gld?.grantId, 'actual-grant');
+  assert.ok(Number.isSafeInteger(state.gld.boundAt));
+  assert.ok(stderr.mock.calls.some(call => call.arguments[0] === '[wechat] gld_identity_bound'));
+  assert.deepEqual(f.calls.slice(0, 5), ['initialize', 'notifications/initialized', 'tools/list',
+    'list_workspaces', '/ilink/bot/msg/notifystart']);
+  const stdout = t.mock.method(console, 'log', () => {});
+  await f.cli('status');
+  assert.equal(JSON.parse(stdout.mock.calls[0].arguments[0]).gldGrantId, 'actual-grant');
+});
+
+test('run accepts the same grant without rewriting state', async t => {
+  const gld = { grantId: 'same-grant', boundAt: 123 };
+  const f = await startupFixture(t, { kind: 'mcp', grant_id: gld.grantId }, { gld });
+  const before = await f.bytes();
+  await assert.rejects(f.cli('run'), { code: 'HTTP_403' });
+  assert.ok(f.calls.includes('list_workspaces'));
+  assert.ok(f.calls.includes('/ilink/bot/getupdates'));
+  assert.equal(await f.bytes(), before);
+});
+
+test('run refuses another grant without polling or changing any state bytes', async t => {
+  const f = await startupFixture(t, { kind: 'mcp', grant_id: 'new-grant' }, {
+    gld: { grantId: 'old-grant', boundAt: 123 },
+    inbox: [{ key: 'pending', status: 'pending', text: '/projects' }],
+  });
+  const before = await f.bytes();
+  await assert.rejects(f.cli('run'), { code: 'GLD_IDENTITY_CHANGED' });
+  assert.deepEqual(f.calls, ['initialize', 'notifications/initialized', 'tools/list', 'list_workspaces']);
+  assert.equal(await f.bytes(), before);
+});
+
+test('run refuses GLD responses without an authenticated grant ID', async t => {
+  const f = await startupFixture(t, undefined);
+  const before = await f.bytes();
+  await assert.rejects(f.cli('run'), { code: 'GLD_IDENTITY_UNAVAILABLE' });
+  assert.deepEqual(f.calls, ['initialize', 'notifications/initialized', 'tools/list', 'list_workspaces']);
+  assert.equal(await f.bytes(), before);
 });

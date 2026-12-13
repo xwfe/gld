@@ -136,6 +136,10 @@ node integrations/wechat/src/cli.mjs run --allow-run --agent codex
 终端显示启动成功后，在微信与已绑定的 ClawBot 私聊中发送 `/help`。
 桥接通过出站 HTTPS 长轮询收消息，不需要为微信配置入站 webhook 或另开公网监听。
 
+首次使用状态目录（包括从旧版桥接升级）时，请先确认配置的是要绑定的 grant 的 token。
+桥接会从 GLD 查询稳定的授权 ID 并保存到状态文件，再开始收消息。新版保存的状态不能用旧版桥接打开。
+同一 grant 轮换后，只需更新 token 再启动；撤销后用同名重建是另一个 grant，不能直接沿用该目录启动。
+
 `--agent` 默认是 `codex`，名称来自项目 `/agents` 返回的名单。
 `--allow-run` 开启桥接侧的派发与停止入口；GLD 的当前授权、项目策略和本机批准仍会逐次检查。
 它不会替你创建 grant、开启项目委派或批准 Agent。运行命令会一直占用终端；
@@ -195,7 +199,7 @@ node integrations/wechat/src/cli.mjs run --allow-run --agent codex
 node integrations/wechat/src/cli.mjs status
 ```
 
-输出只包含是否绑定、是否需要重新登录、所选项目、各类消息回执数量和任务 ID/状态，
+输出只包含是否绑定、是否需要重新登录、已绑定的 GLD 授权 ID（`gldGrantId`）、所选项目、各类消息回执数量和任务 ID/状态，
 不展示 Bot token、会话上下文、消息正文或登录链接。
 回执中的 `sent` 表示发送 API 已接受请求，不代表手机已经收到或用户已读。
 
@@ -203,6 +207,8 @@ node integrations/wechat/src/cli.mjs status
 | --- | --- |
 | `LOGIN_REQUIRED`、`REAUTH_REQUIRED` | 停止桥接，在同一个数据目录重新运行 `login`，再启动 `run` |
 | `INVALID_MCP_TOKEN`、`MCP_UNAUTHORIZED` | 核对独立 v1 token；有效授权更换秘密用 `gld grant rotate`，已撤销的授权需重新创建，再更新环境变量并重启桥接 |
+| `GLD_IDENTITY_UNAVAILABLE` | 确认 GLD 支持在项目列表里返回调用方身份，并检查专用 token |
+| `GLD_IDENTITY_CHANGED` | 用原 grant 的有效 token 启动，或给新 grant 使用另一个桥接状态目录 |
 | `MCP_TOOL_UNAVAILABLE` | 当前授权的工具列表没有所需工具；只读 grant 也不能查询 Agent 名单或任务，核对 `agent_manage` 是否可见 |
 | `MCP_FORBIDDEN`、`AGENT_DELEGATION_NOT_ALLOWED` | 检查该 token 的项目权限、写权限与项目委派配置；在本机处理授权 |
 | `PROJECT_NOT_FOUND` | 重新发送 `/projects`，使用仍有权限的完整名称或 ID 选择项目 |

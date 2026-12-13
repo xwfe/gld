@@ -55,6 +55,22 @@ test('readState does not create files or take the writer lock', async t => {
   await store.close();
 });
 
+test('v1 migrates in memory and preserves transport state until the next save', async t => {
+  const path = await directory(t);
+  const original = { ...initialState(), version: 1, binding, cursor: 'old-cursor',
+    session: { workspace: { id: 'old-project' } }, inbox: [{ key: 'old-receipt' }] };
+  delete original.gld;
+  const content = JSON.stringify(original);
+  const statePath = join(path, 'state.json');
+  await writeFile(statePath, content);
+  const store = await StateStore.open(path);
+  t.after(() => store.close());
+  assert.deepEqual(store.state, { ...original, version: 2, gld: null });
+  assert.equal(await readFile(statePath, 'utf8'), content);
+  await store.save();
+  assert.deepEqual(JSON.parse(await readFile(statePath, 'utf8')), store.state);
+});
+
 test('directory, state and lock are private on POSIX', { skip: process.platform === 'win32' }, async t => {
   const path = await directory(t);
   const store = await StateStore.open(path);
@@ -106,7 +122,7 @@ test('corrupt state is preserved and a failed open releases its lock', async t =
 test('unsupported schema and malformed binding are rejected without replacement', async t => {
   const path = await directory(t);
   for (const [state, code] of [
-    [{ ...initialState(), version: 2 }, 'STORE_VERSION'],
+    [{ ...initialState(), version: 3 }, 'STORE_VERSION'],
     [{ ...initialState(), binding: { botToken: 'synthetic-token' } }, 'STORE_INVALID'],
   ]) {
     const content = JSON.stringify(state);

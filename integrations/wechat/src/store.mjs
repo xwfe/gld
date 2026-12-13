@@ -24,8 +24,9 @@ export class StoreError extends Error {
 
 export function initialState() {
   return {
-    version: 1,
+    version: 2,
     binding: null,
+    gld: null,
     cursor: '',
     contextToken: null,
     session: {},
@@ -41,7 +42,8 @@ function object(value) {
 
 function validateState(state) {
   if (!object(state)) throw new StoreError('STORE_INVALID');
-  if (state.version !== 1) throw new StoreError('STORE_VERSION');
+  if (state.version === 1) state = { ...state, version: 2, gld: null };
+  if (state.version !== 2) throw new StoreError('STORE_VERSION');
   if (
     typeof state.cursor !== 'string'
     || !(state.contextToken === null || typeof state.contextToken === 'string')
@@ -49,6 +51,9 @@ function validateState(state) {
     || !Array.isArray(state.inbox)
     || !Array.isArray(state.jobs)
     || typeof state.reauthRequired !== 'boolean'
+    || !(state.gld === null || (object(state.gld)
+      && typeof state.gld.grantId === 'string' && state.gld.grantId.trim().length > 0
+      && Number.isSafeInteger(state.gld.boundAt) && state.gld.boundAt >= 0))
     || !(state.binding === null || (object(state.binding)
       && ['botId', 'ownerId', 'baseUrl', 'botToken'].every(
         key => typeof state.binding[key] === 'string' && state.binding[key].length > 0,
@@ -186,8 +191,8 @@ export class StateStore {
     let content;
     let snapshot;
     try {
-      content = JSON.stringify(nextState, null, 2) + '\n';
-      snapshot = parseState(content);
+      snapshot = parseState(JSON.stringify(nextState));
+      content = JSON.stringify(snapshot, null, 2) + '\n';
     } catch (error) {
       if (error instanceof StoreError) throw error;
       throw new StoreError('STORE_INVALID');
