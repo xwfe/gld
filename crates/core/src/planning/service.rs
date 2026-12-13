@@ -1725,9 +1725,40 @@ mod tests {
         (workspace, service, harness, goal, plan)
     }
 
-    fn accept_code(result: AppResult<Plan>) -> String {
+    fn accept_code<T: std::fmt::Debug>(result: AppResult<T>) -> String {
         let message = result.unwrap_err().to_string();
         message.split(':').next().unwrap().to_string()
+    }
+
+    #[test]
+    fn acceptance_rejects_changed_goal_constraints_without_writing() {
+        let workspace = tempdir().unwrap();
+        let service = PlanningService::new(workspace.path());
+        let harness = test_harness(&workspace);
+        let goal = service
+            .create_goal("Goal", "Objective", Vec::new(), Vec::new())
+            .unwrap();
+        let request = service
+            .request_goal_review(&goal.id, "Ready", json!({"authority": "mcp"}), &harness.0)
+            .unwrap();
+        assert!(matches!(request, ReviewOutcome::Requested(_)));
+        service
+            .update_goal(
+                &goal.id,
+                None,
+                None,
+                None,
+                Some(vec!["No new dependencies".into()]),
+                None,
+                None,
+            )
+            .unwrap();
+
+        let path = workspace.path().join(super::super::PLANNING_RELATIVE_PATH);
+        let before = std::fs::read(&path).unwrap();
+        let result = service.accept_goal_review(&goal.id, json!({}), &harness.0, &|_| true);
+        assert_eq!(accept_code(result), "REVIEW_REQUIREMENTS_CHANGED");
+        assert_eq!(std::fs::read(&path).unwrap(), before);
     }
 
     #[test]

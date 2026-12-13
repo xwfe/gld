@@ -91,6 +91,7 @@ pub fn requirements_digest(state: &PlanningState, target: CompletionTarget<'_>) 
             "type": "goal",
             "id": goal.id,
             "objective": goal.objective,
+            "constraints": goal.constraints,
             "success_criteria": goal.success_criteria.iter().map(|criterion| json!({
                 "id": criterion.id,
                 "text": criterion.text,

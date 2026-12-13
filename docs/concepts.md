@@ -1489,12 +1489,16 @@ review 要求暂时都报 `unknown`（`REVIEW_NOT_ASSESSABLE`）：审查记录�
 Harness `finish` 行为保持；提请和验收的门槛见下文。本能力是
 [RFC-0017 的 A1.1–A1.4](rfc/0017-main-bot-and-channel-orchestration.md)。
 
-验收要比对的“要求”用一个要求摘要（SHA-256）表示，只覆盖要做成什么：Goal 的 `objective`、
+验收要比对的“要求”用一个要求摘要（SHA-256）表示，只覆盖要做成什么：Goal 的 `objective`、按原顺序的 `constraints`、
 验收条目（`id`、`text`、`completed`）和 `plan_ids`；目标图里每个 Plan 的 `objective` 和步骤
 （`id`、`title`、`status`）；目标图里所有未撤销关联的 `kind`、`target`、`required`、`task_id`、
 `command`、`path`、`requirement_id`、`reason`。Goal 的目标图是它自己加 `plan_ids` 里的 Plan，Plan
 的目标图只有它自己。时间戳、Goal / Plan 状态、审查字段、执行账本、`revision` 和 waiver 批准都
-不算，所以只是跑命令、提请或被批准不会让摘要变；改步骤状态、增删关联、改验收条目文字、增减 Plan 会变。
+不算，所以只是跑命令、提请或被批准不会让摘要变；改 Goal 约束、改步骤状态、增删关联、改验收条目文字、增减 Plan 会变。
+
+升级后，即使约束为空，按旧摘要提请的待验收 Goal 也要重新提请；直接验收会报
+`REVIEW_REQUIREMENTS_CHANGED`。以 Goal 摘要批准的 waiver 会变为 `stale`，需要重新批准。
+这是有意收紧：旧摘要没有核对 Goal 的约束。Plan 的摘要不变。
 
 ### 批准 waiver
 
