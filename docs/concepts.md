@@ -1527,8 +1527,10 @@ completion 里 waiver 的 `approval_status`：没批准是 `pending`；批准时
 
 - 目标图里有任何未撤销的关联（task、check、review、artifact、waiver），completion 必须是
   `evidence_satisfied`，否则返回 `REVIEW_EVIDENCE_NOT_SATISFIED`，`details` 带当时的 `assessment`
-  和 `blockers`，`state.json` 一个字节不改。先按 `blockers` 补证据再提请。
+  和 `blockers`。先按 `blockers` 补证据再提请。
 - 一个关联都没有的旧目标照旧直接提请，记 `gate: legacy_not_declared`。
+
+提请失败时，无论用独立工具还是 `planning_manage`，都不写 `state.json` 或执行账本，revision 不变。
 
 提请成功时 Goal / Plan 进入 `awaiting_acceptance`，清掉上次的 `review_feedback`，并写
 `review_request`：`requested_at`、`source`（由调用方身份推导，经 grant 调用时带 `grant_id`，

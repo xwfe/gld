@@ -135,6 +135,16 @@ fn record_execution_ledger(
     {
         return;
     }
+    let action = if name == "planning_manage" {
+        args.get("action").and_then(Value::as_str)
+    } else {
+        Some(name)
+    };
+    if output.get("ok").and_then(Value::as_bool) == Some(false)
+        && matches!(action, Some("request_goal_review" | "request_plan_review"))
+    {
+        return;
+    }
     // 按命令终态记，不按顶层 ok：退出 7 的命令 ok 也是 true（审查 D03）。
     let outcome = outcome::classify(output);
     let task_id = tracked_task_id
@@ -1574,6 +1584,65 @@ mod planning_tests {
                 "{args}"
             );
         }
+    }
+
+    #[test]
+    fn refused_review_requests_do_not_write_planning_state_or_ledger() {
+        let (workspace, _harness, ctx) = context();
+        let service = PlanningService::new(ctx.workspace.root());
+        let goal = service
+            .create_goal("Goal", "Objective", vec!["Done".into()], Vec::new())
+            .unwrap();
+        let plan = service
+            .create_plan(
+                Some(goal.id.clone()),
+                "Plan",
+                "Objective",
+                vec!["Step".into()],
+            )
+            .unwrap();
+        for target in [json!({"goal_id": goal.id}), json!({"plan_id": plan.id})] {
+            let mut args = target;
+            args["action"] = json!("declare_requirement");
+            args["kind"] = json!("check");
+            args["title"] = json!("Unverified");
+            args["command"] = json!("cargo test");
+            let declared = call_tool(&ctx, "planning_manage", &args);
+            assert_eq!(declared["ok"], true, "{declared}");
+        }
+        let path = workspace.path().join(PLANNING_RELATIVE_PATH);
+        let before_bytes = std::fs::read(&path).unwrap();
+        let before = service.state().unwrap();
+        let before_execution = json!(before.execution);
+        let mut observed = Vec::new();
+        for (action, standalone_args) in [
+            (
+                "request_goal_review",
+                json!({"goal_id": goal.id, "summary": "Ready"}),
+            ),
+            (
+                "request_plan_review",
+                json!({"plan_id": plan.id, "summary": "Ready"}),
+            ),
+        ] {
+            let mut manage_args = standalone_args.clone();
+            manage_args["action"] = json!(action);
+            for (tool, args) in [("planning_manage", manage_args), (action, standalone_args)] {
+                let denied = call_tool(&ctx, tool, &args);
+                assert_eq!(denied["ok"], false, "{denied}");
+                assert_eq!(
+                    denied["error"]["code"], "REVIEW_EVIDENCE_NOT_SATISFIED",
+                    "{denied}"
+                );
+                let state = service.state().unwrap();
+                observed.push((
+                    state.revision,
+                    std::fs::read(&path).unwrap() == before_bytes,
+                    json!(state.execution) == before_execution,
+                ));
+            }
+        }
+        assert_eq!(observed, [(before.revision, true, true); 4]);
     }
 
     #[test]
