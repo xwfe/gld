@@ -50,6 +50,7 @@ yaml-rust2 = { version = "0.13", default-features = false }
 
 [dev-dependencies]
 axum = { version = "0.8", features = ["form", "ws"] }
+gld-agent = { workspace = true, features = ["test-hooks"] }
 tempfile = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]

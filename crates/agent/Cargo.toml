@@ -7,6 +7,9 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 
+[features]
+test-hooks = []
+
 [dependencies]
 gld-runtime = { workspace = true }
 serde = { workspace = true }

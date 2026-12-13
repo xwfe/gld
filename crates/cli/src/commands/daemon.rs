@@ -345,7 +345,11 @@ pub(crate) async fn refuse_while_commands_run(
         rows.push((name, what, secs, record.pid, json));
     }
     for task in &delegated {
-        let secs = now.saturating_sub(task.started_at_ms.unwrap_or(task.created_at_ms)) / 1000;
+        let since = task
+            .started_at_ms
+            .or(task.dispatched_at_ms)
+            .unwrap_or(task.created_at_ms);
+        let secs = now.saturating_sub(since) / 1000;
         let preview: String = task.prompt_preview.chars().take(40).collect();
         let what = format!("委派给 {}：{}", task.agent, preview.replace('\n', " "));
         let json = json!({

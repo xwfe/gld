@@ -2405,13 +2405,21 @@ gld agent approve 3f2a --agent claude --effort high   # 放行时换 Agent、模
    ask 档停在"等你放行"：`gld agent show` 看它提议了哪家、什么模型和强度、做什么，照着放行，或者用 `--agent`、`--model`、`--effort`
    当场改。换了 Agent 就用新那家的默认模型和强度，除非一起改；改了什么记进任务的 `approval_changes`，AI 等结果时看得到。
    你换谁都行，不受 `agents` 名单限制（那份名单管的是 AI 能选谁）。
-2. gld 在项目目录里用命令行起这个 Agent 的无交互模式，按项目的 `agent-approval` 放权（见下面
+2. gld 先把任务记为 `dispatching`（派发中），存下 `dispatched_at_ms`（派发时间，毫秒），再在项目目录里用命令行起这个 Agent 的无交互模式。
+   如果连派发记录都写不下，回 `AGENT_STATE_UNAVAILABLE`，Agent 不会启动，可以重试放行。放权按项目的 `agent-approval`（见下面
    [能用哪些 Agent、怎么放权](#能用哪些-agent怎么放权)）：默认 `all` 用它"全放开"的参数，**能动你账号能动的一切**，
    不只是项目目录；`self` 用它自己的自动审批模式。gld 在提示后面加一段：交接目录在哪、结尾写四段 recap、别 git commit。
-3. 跑的时候，gld 对这个项目的 `apply_patch`、`exec_command` 回 `AGENT_TASK_RUNNING`，同一个项目同时只许一个委派。
+3. 派发中和在跑时，gld 对这个项目的 `apply_patch`、`exec_command` 回 `AGENT_TASK_RUNNING`，同一个项目同时只许一个委派。
    总时长默认 30 分钟（最长 2 小时），5 分钟没有任何输出按卡住停掉。
 4. 跑完进入"等审核"：AI 自己看这次的 diff、跑测试，再 `action=review verdict=accept|reject`。
    **Agent 说"测试都过了"不算数**，验收照旧只认 gld 跑的命令（[任务怎么收尾](#任务怎么收尾带证据才算-completed)）。
+
+| 委派状态 | 怎么做 |
+| --- | --- |
+| `waiting_local_approval`（等你放行） | 在本机用 `gld agent approve` 放行，或用 `gld agent deny` 拒绝。 |
+| `dispatching`（派发中）、`running`（在跑） | 用 `agent_manage action=wait` 等结果，不用再放行。 |
+| `awaiting_review`（等审核） | 检查改动、跑测试，再给审核结论。 |
+| `unknown`（结局不知道） | 起它的 gld 已中断，Agent 可能仍在跑。先在本机检查进程和项目；这条记录不能再放行。 |
 
 ### 交回审核时，AI 拿到什么
 

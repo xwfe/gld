@@ -86,6 +86,39 @@ pub fn reserve(task_id: &str, project_root: &Path) -> Result<(), String> {
     Ok(())
 }
 
+pub fn release(task_id: &str) {
+    live().remove(task_id);
+}
+
+#[cfg(all(unix, feature = "test-hooks"))]
+#[doc(hidden)]
+pub mod dispatch_test_hook {
+    use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
+
+    use super::*;
+
+    type Pause = (PathBuf, SyncSender<()>, Receiver<()>);
+    static PAUSE: Mutex<Option<Pause>> = Mutex::new(None);
+
+    pub fn pause_after_spawn_in(root: &Path) -> (Receiver<()>, SyncSender<()>) {
+        let (spawned, observe) = sync_channel(1);
+        let (resume, wait) = sync_channel(1);
+        *PAUSE.lock().unwrap() = Some((root.to_path_buf(), spawned, wait));
+        (observe, resume)
+    }
+
+    pub(super) fn after_spawn(root: &Path) {
+        let pause = {
+            let mut hook = PAUSE.lock().unwrap();
+            hook.take_if(|(path, _, _)| same_dir(path, root))
+        };
+        if let Some((_, spawned, wait)) = pause {
+            let _ = spawned.send(());
+            let _ = wait.recv_timeout(Duration::from_secs(5));
+        }
+    }
+}
+
 /// 把结局写进记录、再放开项目，两步在同一把锁里做。
 ///
 /// 分开做的话，中间有一小段：记录已经写着跑完了，项目却还占着。这时照着记录再起一个委派，
@@ -218,10 +251,11 @@ pub fn launch(launch: Launch) -> Result<AgentTask, String> {
             return Err(task.failure.clone().unwrap_or_default());
         }
     };
+    #[cfg(all(unix, feature = "test-hooks"))]
+    dispatch_test_hook::after_spawn(&root);
     task.pid = Some(child.id());
     task.state = State::Running;
     task.started_at_ms = Some(now_ms());
-    task.owner_pid = Some(std::process::id());
     if let Err(error) = store::write(&task_dir, &task) {
         eprintln!("委派记录写不进 {}：{error}", task_dir.display());
     }
@@ -732,6 +766,7 @@ mod tests {
             effort: String::new(),
             approval_changes: Vec::new(),
             state: State::Running,
+            dispatched_at_ms: None,
             created_at_ms: 1,
             timeout_minutes: 30,
             started_at_ms: Some(1),

@@ -180,6 +180,7 @@ pub fn start(request: StartRequest<'_>) -> Result<AgentTask, AgentError> {
         state: State::WaitingLocalApproval,
         created_at_ms: run::now_ms(),
         timeout_minutes,
+        dispatched_at_ms: None,
         started_at_ms: None,
         finished_at_ms: None,
         pid: None,
@@ -340,7 +341,15 @@ fn launch(
     })?;
     let root = PathBuf::from(&task.workspace_root);
     run::reserve(&task.task_id, &root).map_err(|other| busy(&other))?;
+    task.state = State::Dispatching;
     task.owner = Some(owner);
+    task.owner_pid = Some(std::process::id());
+    task.dispatched_at_ms = Some(run::now_ms());
+    task.failure = None;
+    if let Err(error) = save(&dir, &task) {
+        run::release(&task.task_id);
+        return Err(error);
+    }
     let total_timeout = Duration::from_secs(task.timeout_minutes * 60);
     run::launch(run::Launch {
         task,
@@ -374,8 +383,8 @@ pub fn stop(data_home: &Path, task_id: &str) -> Result<AgentTask, AgentError> {
             save(&dir, &task)?;
             Ok(task)
         }
-        State::Running if run::request_stop(&task.task_id) => Ok(task),
-        State::Running => Err(AgentError::new(
+        State::Dispatching | State::Running if run::request_stop(&task.task_id) => Ok(task),
+        State::Dispatching | State::Running => Err(AgentError::new(
             "AGENT_NOT_HERE",
             format!(
                 "任务 {} 是 pid {} 的 gld 进程起的，不在这个进程里，停不了；在起它的那个进程里停（一般是守护进程：gld agent stop）",
@@ -396,7 +405,7 @@ pub fn stop_for_grant(data_home: &Path, grant_id: &str) -> usize {
             task.grant
                 .as_ref()
                 .is_some_and(|grant| grant.id == grant_id)
-                && matches!(task.state, State::Running | State::WaitingLocalApproval)
+                && !task.state.is_finished()
         })
         .filter(|task| stop(data_home, &task.task_id).is_ok())
         .count()
@@ -502,7 +511,7 @@ pub fn wait(
     let deadline = Instant::now() + max;
     loop {
         let (dir, task) = get(data_home, task_id)?;
-        if task.state != State::Running || Instant::now() >= deadline {
+        if !task.state.is_active() || Instant::now() >= deadline {
             return Ok((dir, task));
         }
         std::thread::sleep(Duration::from_millis(200));
@@ -513,7 +522,7 @@ pub fn wait(
 pub fn running_under(data_home: &Path, owner_pid: u32) -> Vec<AgentTask> {
     list(data_home, None)
         .into_iter()
-        .filter(|task| task.state == State::Running && task.owner_pid == Some(owner_pid))
+        .filter(|task| task.state.is_active() && task.owner_pid == Some(owner_pid))
         .collect()
 }
 
@@ -553,11 +562,11 @@ fn save(dir: &Path, task: &AgentTask) -> Result<(), AgentError> {
 
 /// 读到的状态要是已经不成立了，改过来并写回去（下一个读的人看到的是同一个结论）。
 ///
-/// - `running`：本进程起的却不在本进程的表里，或者起它的进程不在了 → `unknown`。不猜结局、不杀那个 pid。
+/// - `dispatching` / `running`：本进程起的却不在本进程的表里，或者起它的进程不在了 → `unknown`。不猜结局、不杀那个 pid。
 /// - `waiting_local_approval` 超过 24 小时 → `expired`。
 fn settle(agents_root: &Path, dir: &Path, mut task: AgentTask) -> AgentTask {
     let changed = match task.state {
-        State::Running => {
+        State::Dispatching | State::Running => {
             let lost = match task.owner.as_deref() {
                 Some(owner) if owner == crate::tools::runs::instance_id() => {
                     if run::is_live(&task.task_id) {
@@ -565,10 +574,13 @@ fn settle(agents_root: &Path, dir: &Path, mut task: AgentTask) -> AgentTask {
                     } else {
                         // 手里这份可能是它收尾之前读的。收尾是写完记录才从表里拿掉（`run::finish`），
                         // 所以表里没有它的时候，盘上已经是结局了：以盘上的为准，别拿 `unknown` 盖掉。
-                        match store::read(dir) {
-                            Some(latest) if latest.state != State::Running => return latest,
-                            _ => true,
+                        if let Some(latest) = store::read(dir) {
+                            if !latest.state.is_active() {
+                                return latest;
+                            }
+                            task = latest;
                         }
+                        true
                     }
                 }
                 Some(owner) => !crate::tools::runs::owner_alive(agents_root, owner),
@@ -576,6 +588,8 @@ fn settle(agents_root: &Path, dir: &Path, mut task: AgentTask) -> AgentTask {
             };
             if lost {
                 task.state = State::Unknown;
+                task.failure =
+                    Some("派发结果未知：gld 在起 Agent 前后中断，进程可能已经在跑".into());
             }
             lost
         }

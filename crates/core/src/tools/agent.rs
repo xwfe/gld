@@ -272,7 +272,7 @@ fn present(mut detail: TaskDetail) -> Value {
         State::WaitingLocalApproval => format!(
             "Ask the user to approve it on this machine with `gld agent approve {short}` (or deny it), then call agent_manage action=wait task_id={id}."
         ),
-        State::Running => format!(
+        State::Dispatching | State::Running => format!(
             "Call agent_manage action=wait task_id={id} (up to 30 s per call) until the state changes. The project's apply_patch and exec_command are refused while it runs."
         ),
         State::AwaitingReview | State::Failed | State::Timeout | State::Stopped | State::Interrupted => {

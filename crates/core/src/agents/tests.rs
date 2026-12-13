@@ -794,6 +794,89 @@ fn a_running_record_without_a_live_owner_reads_as_unknown() {
     );
 }
 
+#[test]
+fn dispatching_is_visible_before_running_and_cannot_be_approved_again() {
+    let f = Fixture::new();
+    f.agent("fake", "cat >/dev/null\necho ok", STDOUT, "");
+    let waiting = f.start("fake", Approval::Ask).expect("存下");
+    let id = &waiting.task_id;
+    let (spawned, resume) = run::dispatch_test_hook::pause_after_spawn_in(&f.root());
+    let (visible, again, denied, running_under_owner) = std::thread::scope(|scope| {
+        let first = scope.spawn(|| approve(f.data_home(), id).expect("放行"));
+        spawned
+            .recv_timeout(Duration::from_secs(5))
+            .expect("已起进程");
+        let (_, visible) = get(f.data_home(), id).expect("任务");
+        let again = approve(f.data_home(), id).expect_err("不能再次放行");
+        let denied = deny(f.data_home(), id).expect_err("不能拒绝已派发的任务");
+        let running_under_owner = running_under(f.data_home(), std::process::id());
+        resume.send(()).expect("继续");
+        f.finished(&first.join().expect("放行线程"));
+        (visible, again, denied, running_under_owner)
+    });
+    assert_eq!(visible.state, State::Dispatching);
+    assert!(!visible.state.is_finished());
+    assert_eq!(visible.owner_pid, Some(std::process::id()));
+    assert!(visible.dispatched_at_ms.is_some());
+    assert_eq!(again.code, "AGENT_TASK_STATE");
+    assert_eq!(denied.code, "AGENT_TASK_STATE");
+    assert_eq!(running_under_owner, vec![visible]);
+}
+
+#[test]
+fn a_dispatching_record_without_a_live_owner_reads_as_unknown() {
+    let f = Fixture::new();
+    f.agent("fake", "cat >/dev/null\necho ok", STDOUT, "");
+    for owner in [Some("0000000000000000000000000000dead".into()), None] {
+        let waiting = f.start("fake", Approval::Ask).expect("存下");
+        let (dir, mut task) = get(f.data_home(), &waiting.task_id).expect("任务");
+        task.state = State::Dispatching;
+        task.owner = owner;
+        task.dispatched_at_ms = Some(run::now_ms());
+        store::write(&dir, &task).expect("写");
+
+        let (_, read) = get(f.data_home(), &task.task_id).expect("任务");
+        assert_eq!(read.state, State::Unknown);
+        assert_eq!(
+            read.failure.as_deref(),
+            Some("派发结果未知：gld 在起 Agent 前后中断，进程可能已经在跑")
+        );
+        assert_eq!(store::read(&dir).expect("盘上"), read);
+        assert_eq!(
+            approve(f.data_home(), &task.task_id)
+                .expect_err("不能再次放行")
+                .code,
+            "AGENT_TASK_STATE"
+        );
+    }
+}
+
+#[test]
+fn a_failed_dispatch_write_leaves_the_task_retryable_without_spawning() {
+    let f = Fixture::new();
+    f.agent("fake", "cat >/dev/null\necho ran > ran.txt", STDOUT, "");
+    let waiting = f.start("fake", Approval::Ask).expect("存下");
+    let id = &waiting.task_id;
+    let (dir, _) = get(f.data_home(), id).expect("任务");
+    let temp = dir.join(format!("{}.tmp.{}", store::TASK_FILE, std::process::id()));
+    fs::create_dir(&temp).expect("挡住临时文件写入");
+    let result = approve(f.data_home(), id);
+    fs::remove_dir(&temp).expect("恢复写入");
+    if let Ok(running) = &result {
+        f.finished(running);
+    }
+    assert_eq!(
+        result.expect_err("写盘失败").code,
+        "AGENT_STATE_UNAVAILABLE"
+    );
+    assert_eq!(store::read(&dir).expect("盘上"), waiting);
+    assert!(!f.root().join("ran.txt").exists());
+    assert!(running_in(&f.root()).is_none());
+    let done = f.finished(&approve(f.data_home(), id).expect("重新放行"));
+    assert_eq!(done.state, State::AwaitingReview);
+    assert!(f.root().join("ran.txt").exists());
+}
+
 /// 回给审核的 diff 只有这次任务自己的改动：之前没提交的改动、没跟踪的文件不算进来（审查 §44：
 /// 跟 HEAD 比时上一轮没提交的改动混在一起，ChatGPT 分不清）。用户的暂存区原样不动。
 #[test]

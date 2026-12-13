@@ -15,6 +15,7 @@ const HELP = [
 
 const STATES = {
   waiting_local_approval: '等待本机批准',
+  dispatching: '派发中',
   running: '执行中',
   awaiting_review: 'Agent 已交回结果，等待审核',
   accepted: '任务已审核接受',

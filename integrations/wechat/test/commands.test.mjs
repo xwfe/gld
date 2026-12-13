@@ -152,6 +152,12 @@ test('waiting_local_approval and awaiting_review remain approval/review states',
   assert.ok(!result.text.includes('DO NOT DUMP'));
 });
 
+test('dispatching status shows that the Agent is being launched', async () => {
+  const { commands } = fixture({ status: () => ({ task_id: 'task-one', state: 'dispatching' }) });
+  const result = await commands.handle('/status', initial);
+  assert.match(result.text, /派发中/);
+});
+
 test('polling uses the job workspace even after the selected chat project changes', async () => {
   const { commands, calls } = fixture();
   const result = await commands.pollJob({ workspaceId: 'original-project', taskId: 'task-one', state: 'running' });

@@ -29,6 +29,7 @@ pub const DIFF_FILE: &str = "task.diff";
 pub enum State {
     /// ask 档：等用户在本机 `gld agent approve`。
     WaitingLocalApproval,
+    Dispatching,
     Running,
     /// Agent 跑完了，交回审核。
     AwaitingReview,
@@ -53,12 +54,17 @@ pub enum State {
 impl State {
     /// Agent 已经停了、改动也定了：可以审，也可以重新起一个。
     pub fn is_finished(self) -> bool {
-        !matches!(self, State::WaitingLocalApproval | State::Running)
+        self != State::WaitingLocalApproval && !self.is_active()
+    }
+
+    pub fn is_active(self) -> bool {
+        matches!(self, State::Dispatching | State::Running)
     }
 
     pub fn as_str(self) -> &'static str {
         match self {
             State::WaitingLocalApproval => "waiting_local_approval",
+            State::Dispatching => "dispatching",
             State::Running => "running",
             State::AwaitingReview => "awaiting_review",
             State::Accepted => "accepted",
@@ -116,6 +122,8 @@ pub struct AgentTask {
     /// 总时长上限。ask 档等放行之后才起，所以要记下来。
     #[serde(default = "default_timeout_minutes")]
     pub timeout_minutes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dispatched_at_ms: Option<u64>,
     #[serde(default)]
     pub started_at_ms: Option<u64>,
     #[serde(default)]
@@ -299,6 +307,7 @@ mod tests {
             effort: String::new(),
             approval_changes: Vec::new(),
             state: State::Running,
+            dispatched_at_ms: None,
             created_at_ms: created,
             timeout_minutes: 30,
             started_at_ms: None,

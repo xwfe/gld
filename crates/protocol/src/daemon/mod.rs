@@ -57,7 +57,9 @@ use serde_json::Value;
 /// 18：新增 desktop_probe（`gld doctor --desktop`）。
 /// 19：授权切换为新 scope/permissions/status 与凭据元数据；不传旧明文凭据或兼容旧 grant。
 /// 20：新增独立 API token 的创建/轮换入口，旧创建 IPC 仍拒绝。
-pub const PROTOCOL_VERSION: u32 = 21;
+/// 21：新增 approve_waiver、reject_waiver（本机批准或驳回豁免）。
+/// 22：Agent 任务记录增加 dispatching 状态和派发时间。
+pub const PROTOCOL_VERSION: u32 = 22;
 
 /// 从这个协议起守护进程才有执行代。更老的一律当作不支持：提前拒绝，不发任何会动在线状态的请求。
 pub const FIRST_PROTOCOL_WITH_GENERATIONS: u32 = 16;

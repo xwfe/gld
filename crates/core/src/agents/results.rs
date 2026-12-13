@@ -44,14 +44,19 @@ pub const RUNNING_TAIL_BYTES: usize = 768;
 pub const DIFF_MAX_BYTES: usize = 64 * 1024;
 
 pub fn detail(dir: &Path, task: AgentTask) -> TaskDetail {
-    let tail_bytes = if task.state == State::Running {
+    let tail_bytes = if task.state.is_active() {
         RUNNING_TAIL_BYTES
     } else {
         OUTPUT_TAIL_BYTES
     };
     let output_tail = matches!(
         task.state,
-        State::Running | State::Failed | State::Timeout | State::Stopped | State::Interrupted
+        State::Dispatching
+            | State::Running
+            | State::Failed
+            | State::Timeout
+            | State::Stopped
+            | State::Interrupted
     )
     .then(|| {
         let (mut stdout, mut stderr) = output_tail(dir, tail_bytes);

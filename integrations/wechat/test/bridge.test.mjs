@@ -183,6 +183,15 @@ test('task return uses its original project and latest owner context after proje
   assert.equal(f.store.state.session.workspace.id, 'project-b');
 });
 
+test('a dispatching job remains active and is polled for its result', async (t) => {
+  const f = await fixture(t);
+  const job = { workspaceId: 'project-a', taskId: 'task-a', state: 'dispatching' };
+  await f.store.save({ ...f.store.state, jobs: [job] });
+  await f.bridge.pollJobs();
+  assert.deepEqual(f.store.state.jobs, [{ ...job, state: 'awaiting_review' }]);
+  assert.equal(f.store.state.inbox[0].reply, '等待审核');
+});
+
 test('missing context or unsafe numeric message ID cannot start work', async (t) => {
   const f = await fixture(t);
   await f.bridge.receive({ msgs: [message('1', { context_token: '' }),
