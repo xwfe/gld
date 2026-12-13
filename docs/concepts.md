@@ -1554,6 +1554,8 @@ MCP 没有验收和驳回动作，只能在本机命令行做。能跑 `gld` 命
 `acceptance`：`accepted_at`、`source`（operator）、提请时的 `review_request`、当前的
 `requirements_digest`、`snapshot` 和 `assessment`。验收 Goal 时一起归档的 Plan 也写
 `acceptance`，`via_goal_id` 指向那个 Goal，摘要是该 Plan 自己的。
+Goal 或 Plan 改为非归档状态就清掉自己的 `acceptance`，包括随 Goal 一起验收归档的 Plan。
+此前的 `last_rejection` 保留；只改回归档不会恢复正式完成，必须重新提请并验收。
 
 `reject` 照旧把目标改回 `active`、聚焦它并保存反馈，另外清掉 `review_request`，写
 `last_rejection`（`rejected_at`、`feedback`、当时的 `requirements_digest`）。已批准的 waiver

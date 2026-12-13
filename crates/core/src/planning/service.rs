@@ -77,6 +77,7 @@ impl PlanningService {
             };
             let goal = &mut state.goals[index];
             goal.status = GoalStatus::AwaitingAcceptance;
+            goal.acceptance = None;
             goal.review_requested_at = Some(request.requested_at.clone());
             goal.review_summary = Some(summary);
             goal.review_feedback = None;
@@ -119,6 +120,7 @@ impl PlanningService {
             };
             let plan = &mut state.plans[index];
             plan.status = PlanStatus::AwaitingAcceptance;
+            plan.acceptance = None;
             plan.review_requested_at = Some(request.requested_at.clone());
             plan.review_summary = Some(summary);
             plan.review_feedback = None;
@@ -241,6 +243,7 @@ impl PlanningService {
             {
                 let goal = &mut state.goals[goal_index];
                 goal.status = GoalStatus::Active;
+                goal.acceptance = None;
                 goal.review_requested_at = None;
                 goal.review_request = None;
                 goal.review_feedback = feedback.clone();
@@ -256,6 +259,7 @@ impl PlanningService {
                     && plan.status == PlanStatus::AwaitingAcceptance
                 {
                     plan.status = PlanStatus::Active;
+                    plan.acceptance = None;
                     plan.review_requested_at = None;
                     plan.review_request = None;
                     plan.updated_at = now.clone();
@@ -328,6 +332,7 @@ impl PlanningService {
             let feedback = feedback.and_then(non_empty);
             let plan = &mut state.plans[index];
             plan.status = PlanStatus::Active;
+            plan.acceptance = None;
             plan.review_requested_at = None;
             plan.review_request = None;
             plan.review_feedback = feedback.clone();
@@ -664,6 +669,9 @@ impl PlanningService {
             }
             if let Some(value) = status {
                 goal.status = value;
+                if value != GoalStatus::Archived {
+                    goal.acceptance = None;
+                }
             }
             if let Some(values) = constraints {
                 goal.constraints = values.into_iter().filter_map(non_empty).collect();
@@ -754,6 +762,9 @@ impl PlanningService {
                 .ok_or_else(|| AppError::Message(format!("plan not found: {plan_id}")))?;
             if let Some(value) = status {
                 plan.status = value;
+                if value != PlanStatus::Archived {
+                    plan.acceptance = None;
+                }
             }
             for (step_id, step_status, notes) in step_updates {
                 let step = plan
@@ -1659,6 +1670,63 @@ mod tests {
                 .status,
             PlanStatus::Archived
         );
+    }
+
+    #[test]
+    fn rearchiving_a_reopened_goal_or_plan_requires_fresh_acceptance() {
+        let workspace = tempdir().unwrap();
+        let service = PlanningService::new(workspace.path());
+        let harness = test_harness(&workspace);
+        let goal = service
+            .create_goal("Goal", "Objective", Vec::new(), Vec::new())
+            .unwrap();
+        let plan = service
+            .create_plan(Some(goal.id.clone()), "Plan", "Objective", Vec::new())
+            .unwrap();
+        service
+            .request_goal_review(&goal.id, "Ready", json!({"authority": "mcp"}), &harness.0)
+            .unwrap();
+        service
+            .accept_goal_review(
+                &goal.id,
+                json!({"authority": "operator"}),
+                &harness.0,
+                &|_| true,
+            )
+            .unwrap();
+        let state = service.state().unwrap();
+        assert!(state.goals[0].acceptance.is_some());
+        assert_eq!(
+            state.plans[0].acceptance.as_ref().unwrap().via_goal_id,
+            Some(goal.id.clone())
+        );
+
+        for (goal_status, plan_status) in [
+            (GoalStatus::Active, PlanStatus::Active),
+            (GoalStatus::Archived, PlanStatus::Archived),
+        ] {
+            service
+                .update_goal(&goal.id, None, None, Some(goal_status), None, None, None)
+                .unwrap();
+            service
+                .update_plan(&plan.id, Some(plan_status), Vec::new(), None)
+                .unwrap();
+        }
+
+        let state = service.state().unwrap();
+        let goal_report =
+            completion_report(&state, CompletionTarget::Goal(&state.goals[0]), &harness.0);
+        let plan_report =
+            completion_report(&state, CompletionTarget::Plan(&state.plans[0]), &harness.0);
+        assert_eq!(
+            [
+                goal_report["formal_completion"].as_bool(),
+                plan_report["formal_completion"].as_bool()
+            ],
+            [Some(false), Some(false)]
+        );
+        assert!(state.goals[0].acceptance.is_none());
+        assert!(state.plans[0].acceptance.is_none());
     }
 
     #[test]
