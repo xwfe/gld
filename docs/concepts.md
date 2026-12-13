@@ -94,7 +94,9 @@ gld prune             # 列完问一次，确认后删（-y 不问）
 
 ### AI 那边看到什么
 
-- `list_workspaces`：列出服务里的项目（名称、id、路径、工具集）。
+- `list_workspaces`：列出服务里的项目（名称、id、路径、工具集）。`caller` 标识本次已认证的调用方：
+  MCP grant 返回 `kind: "mcp"`、稳定的 `grant_id` 和 `credential` 类型（`token`、`oauth`、`url` 或 `tunnel`）；
+  本机操作员只返回 `kind: "local_operator"`。只读 grant 同样能查询；回包不含凭据 ID 或秘密。
 - 工作区工具都有**必填**参数 `workspace`，填项目的名称或 id；服务级的
   `list_mcp_tools` / `call_mcp_tool` / `read_mcp_result` 不带它：
 
@@ -789,6 +791,8 @@ write 可以带来以执行账号运行命令的能力，项目范围不是操�
 ### 统一授权：gld grant
 
 Grant 表示“允许谁访问哪些项目、做哪些操作”，凭据表示“客户端如何证明自己”。
+GrantId 是授权主体的稳定 ID，轮换凭据不会改变它；撤销后用同名重新创建的是新主体。
+`gld_token_v1` 中间段是凭据 ID，不是 GrantId；客户端要识别主体，应读取 `list_workspaces` 的 `caller.grant_id`。
 模型统一为一套 grant 与三种 `CredentialKind`。专用 API token 已有创建和轮换命令，其他方式按各自入口继续完成接入：
 
 | 接入方式 | 用途 | 当前阶段 |
