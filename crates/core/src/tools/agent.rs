@@ -271,6 +271,12 @@ fn present(mut detail: TaskDetail) -> Value {
         State::Dispatching | State::Running => format!(
             "Call agent_manage action=wait task_id={id} (up to 30 s per call) until the state changes. The project's apply_patch and exec_command are refused while it runs."
         ),
+        State::Stopped | State::Interrupted
+            if detail.task.dispatched_at_ms.is_some() && detail.task.started_at_ms.is_none() =>
+        {
+            "This delegation ended before the agent process started; there is no task diff to review."
+                .to_string()
+        }
         State::AwaitingReview | State::Failed | State::Timeout | State::Stopped | State::Interrupted => {
             let diff = if detail.diff_truncated {
                 format!(

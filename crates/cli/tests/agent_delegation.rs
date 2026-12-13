@@ -672,6 +672,55 @@ fn self_approval_is_listed_and_enforced() {
 }
 
 #[test]
+fn stopping_during_dispatch_does_not_report_that_the_agent_started() {
+    let env = Env::new();
+    agent(&env, "fake", "exit 1");
+    std::fs::write(
+        env.home.path().join("fake.sh"),
+        r#"#!/bin/sh
+if [ "$1" = "--version" ]; then
+    touch version-probe
+    while [ ! -f resume ]; do sleep 0.02; done
+    echo fake-agent
+    exit 0
+fi
+touch agent-ran
+"#,
+    )
+    .unwrap();
+    project(&env);
+    env.ok(&["set", "it", "agent-delegation=ask"]);
+    let waiting = manage(&env, &["action=start", "agent=fake", "prompt=测试"]);
+    let id = waiting["task_id"].as_str().unwrap();
+    let agents = gld_core::agents::store::root(env.home.path());
+    let task_dir = gld_core::agents::store::find(&agents, id).unwrap();
+    let approved = std::thread::scope(|scope| {
+        let approve = scope.spawn(|| env.ok(&["agent", "approve", id]));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !task_dir.join("version-probe").exists() {
+            assert!(Instant::now() < deadline, "version probe did not start");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let stop = env.gld(&["--json", "agent", "stop", id]);
+        std::fs::File::create(task_dir.join("resume")).unwrap();
+        assert!(stop.status.success(), "{stop:?}");
+        let stopped: Value = serde_json::from_slice(&stop.stdout).unwrap();
+        assert_eq!(stopped["state"], "dispatching", "{stopped}");
+        approve.join().unwrap()
+    });
+
+    assert!(approved.contains("Agent 未启动"), "{approved}");
+    let final_task = manage(&env, &["action=status", &format!("task_id={id}")]);
+    assert_eq!(final_task["state"], "stopped", "{final_task}");
+    assert!(final_task["next_action"]
+        .as_str()
+        .unwrap()
+        .contains("before the agent process started"));
+    assert!(!env.project.path().join("agent-ran").exists());
+    env.ok(&["daemon", "stop"]);
+}
+
+#[test]
 fn a_running_task_holds_writes_and_restart_until_stopped() {
     let env = Env::new();
     agent(

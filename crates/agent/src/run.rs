@@ -90,7 +90,7 @@ pub fn release(task_id: &str) {
     live().remove(task_id);
 }
 
-#[cfg(all(unix, feature = "test-hooks"))]
+#[cfg(all(unix, any(test, feature = "test-hooks")))]
 #[doc(hidden)]
 pub mod dispatch_test_hook {
     use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
@@ -98,22 +98,39 @@ pub mod dispatch_test_hook {
     use super::*;
 
     type Pause = (PathBuf, SyncSender<()>, Receiver<()>);
-    static PAUSE: Mutex<Option<Pause>> = Mutex::new(None);
+    static BEFORE_SPAWN: Mutex<Option<Pause>> = Mutex::new(None);
+    static AFTER_SPAWN: Mutex<Option<Pause>> = Mutex::new(None);
 
     pub fn pause_after_spawn_in(root: &Path) -> (Receiver<()>, SyncSender<()>) {
-        let (spawned, observe) = sync_channel(1);
+        pause_in(&AFTER_SPAWN, root)
+    }
+
+    pub fn pause_before_spawn_in(root: &Path) -> (Receiver<()>, SyncSender<()>) {
+        pause_in(&BEFORE_SPAWN, root)
+    }
+
+    fn pause_in(hook: &Mutex<Option<Pause>>, root: &Path) -> (Receiver<()>, SyncSender<()>) {
+        let (reached, observe) = sync_channel(1);
         let (resume, wait) = sync_channel(1);
-        *PAUSE.lock().unwrap() = Some((root.to_path_buf(), spawned, wait));
+        *hook.lock().unwrap() = Some((root.to_path_buf(), reached, wait));
         (observe, resume)
     }
 
     pub(super) fn after_spawn(root: &Path) {
+        pause(&AFTER_SPAWN, root);
+    }
+
+    pub(super) fn before_spawn(root: &Path) {
+        pause(&BEFORE_SPAWN, root);
+    }
+
+    fn pause(hook: &Mutex<Option<Pause>>, root: &Path) {
         let pause = {
-            let mut hook = PAUSE.lock().unwrap();
+            let mut hook = hook.lock().unwrap();
             hook.take_if(|(path, _, _)| same_dir(path, root))
         };
-        if let Some((_, spawned, wait)) = pause {
-            let _ = spawned.send(());
+        if let Some((_, reached, wait)) = pause {
+            let _ = reached.send(());
             let _ = wait.recv_timeout(Duration::from_secs(5));
         }
     }
@@ -233,6 +250,15 @@ pub fn launch(launch: Launch) -> Result<AgentTask, String> {
             .as_deref()
             .is_some_and(|version| profile.verified.iter().any(|ok| version.contains(ok)));
 
+    #[cfg(all(unix, any(test, feature = "test-hooks")))]
+    dispatch_test_hook::before_spawn(&root);
+    let why = reason.load(Ordering::SeqCst);
+    if why != REASON_NONE {
+        task.state = stopped_state(why);
+        task.finished_at_ms = Some(now_ms());
+        finish(&task_dir, &task);
+        return Ok(task);
+    }
     let spawned = spawn(
         &argv,
         &root,
@@ -251,7 +277,7 @@ pub fn launch(launch: Launch) -> Result<AgentTask, String> {
             return Err(task.failure.clone().unwrap_or_default());
         }
     };
-    #[cfg(all(unix, feature = "test-hooks"))]
+    #[cfg(all(unix, any(test, feature = "test-hooks")))]
     dispatch_test_hook::after_spawn(&root);
     task.pid = Some(child.id());
     task.state = State::Running;
@@ -368,6 +394,14 @@ enum Ending {
     TimedOut(String),
 }
 
+fn stopped_state(why: u8) -> State {
+    if why == REASON_INTERRUPTED {
+        State::Interrupted
+    } else {
+        State::Stopped
+    }
+}
+
 fn watch(
     mut child: Child,
     mut task: AgentTask,
@@ -443,11 +477,7 @@ fn watch(
             }
         }
         Ending::Stopped(why) => {
-            task.state = if why == REASON_INTERRUPTED {
-                State::Interrupted
-            } else {
-                State::Stopped
-            };
+            task.state = stopped_state(why);
             task.recap = read_result(&profile, &task_dir).ok();
         }
         Ending::TimedOut(why) => {
@@ -743,6 +773,59 @@ pub fn now_ms() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn stopping_during_dispatch_returns_stopped_without_spawning() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join("project");
+        fs::create_dir(&root).unwrap();
+        let task: AgentTask = serde_json::from_value(serde_json::json!({
+            "task_id": uuid::Uuid::new_v4().to_string(),
+            "project_id": "project",
+            "workspace_root": root,
+            "workspace_name": "project",
+            "agent": "fake",
+            "caller": "local",
+            "prompt_preview": "test",
+            "state": "dispatching",
+            "created_at_ms": 1,
+            "dispatched_at_ms": 2
+        }))
+        .unwrap();
+        let id = task.task_id.clone();
+        let task_dir = store::task_dir(home.path(), &task.project_id, &id);
+        store::write(&task_dir, &task).unwrap();
+        let profile = serde_json::from_value(serde_json::json!({
+            "command": ["/bin/sh", "-c", "touch agent-ran"],
+            "result": {"from": "stdout"}
+        }))
+        .unwrap();
+        reserve(&id, &root).unwrap();
+        let (before_spawn, resume) = dispatch_test_hook::pause_before_spawn_in(&root);
+        let stopped = std::thread::scope(|scope| {
+            let launching = scope.spawn(|| {
+                launch(Launch {
+                    task,
+                    task_dir: task_dir.clone(),
+                    profile,
+                    prompt: String::new(),
+                    total_timeout: Duration::from_secs(10),
+                    remove_env: Vec::new(),
+                })
+            });
+            before_spawn.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert!(request_stop(&id));
+            resume.send(()).unwrap();
+            launching.join().unwrap().unwrap()
+        });
+        assert_eq!(stopped.state, State::Stopped);
+        assert!(stopped.finished_at_ms.is_some());
+        assert_eq!(stopped.pid, None);
+        assert_eq!(store::read(&task_dir).unwrap(), stopped);
+        assert!(!root.join("agent-ran").exists());
+        assert!(running_in(&root).is_none());
+    }
 
     #[cfg(unix)]
     #[test]

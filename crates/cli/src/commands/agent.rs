@@ -28,7 +28,12 @@ pub async fn run(ctx: &mut Ctx, command: AgentCmd) -> CliResult {
                     effort,
                 })
                 .await?;
-            done(ctx, &task, "已放行，Agent 起来了")?;
+            let what = match task.state {
+                State::Stopped => "派发已叫停，Agent 未启动",
+                State::Interrupted => "派发已中断，Agent 未启动",
+                _ => "已放行，Agent 起来了",
+            };
+            done(ctx, &task, what)?;
             if !task.approval_changes.is_empty() && !ctx.out.json {
                 ctx.out
                     .line(format!("改了：{}", task.approval_changes.join("；")));

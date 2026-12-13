@@ -2418,6 +2418,7 @@ gld agent dismiss 3f2a --note "已检查项目和进程"      # 解除未知结�
    [能用哪些 Agent、怎么放权](#能用哪些-agent怎么放权)）：默认 `all` 用它"全放开"的参数，**能动你账号能动的一切**，
    不只是项目目录；`self` 用它自己的自动审批模式。gld 在提示后面加一段：交接目录在哪、结尾写四段 recap、别 git commit。
 3. 派发中和在跑时，gld 对这个项目的 `apply_patch`、`exec_command` 回 `AGENT_TASK_RUNNING`，同一个项目同时只许一个委派。
+   派发中可以用 `gld agent stop` 叫停；如果委派进程还没启动，就不再启动，任务记为 `stopped`。
    总时长默认 30 分钟（最长 2 小时），5 分钟没有任何输出按卡住停掉。
 4. 跑完进入"等审核"：AI 自己看这次的 diff、跑测试，再 `action=review verdict=accept|reject`。
    **Agent 说"测试都过了"不算数**，验收照旧只认 gld 跑的命令（[任务怎么收尾](#任务怎么收尾带证据才算-completed)）。
