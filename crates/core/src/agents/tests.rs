@@ -923,7 +923,12 @@ fn a_running_record_with_a_dispatch_time_blocks_new_requests_after_owner_loss() 
 
     let result = f.start("fake", Approval::Ask);
     assert_eq!(result.unwrap_err().code, "AGENT_TASK_UNKNOWN");
-    assert_eq!(store::read(&dir).unwrap().state, State::Unknown);
+    let settled = store::read(&dir).unwrap();
+    assert_eq!(settled.state, State::Unknown);
+    assert_eq!(
+        settled.failure.as_deref(),
+        Some("结果未知：gld 在 Agent 运行期间中断，进程可能仍在跑")
+    );
     assert_eq!(list(f.data_home(), None).len(), 1);
 }
 

@@ -709,9 +709,13 @@ fn settle(agents_root: &Path, dir: &Path, mut task: AgentTask) -> AgentTask {
                 None => true,
             };
             if lost {
+                let message = if task.state == State::Running {
+                    "结果未知：gld 在 Agent 运行期间中断，进程可能仍在跑"
+                } else {
+                    "派发结果未知：gld 在起 Agent 前后中断，进程可能已经在跑"
+                };
                 task.state = State::Unknown;
-                task.failure =
-                    Some("派发结果未知：gld 在起 Agent 前后中断，进程可能已经在跑".into());
+                task.failure = Some(message.into());
             }
             lost
         }
