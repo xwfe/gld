@@ -6886,3 +6886,20 @@ A3.1（PR #32）合入后已变基到 `e39ddaa`；桥接保留 `dispatching` 活
 PR #33 Devin Review 补修：原 B1 设计在切换时把 `processing` 标成失败；GLD 可能已执行，只是桥接没收到结果。
 现在与重启恢复一致，保留为 `outcome_unknown`（`EXECUTION_OUTCOME_UNKNOWN`），不重放；`pending` 仍标成失败，
 `sending` 留给下次启动恢复，活动任务的 `--discard-jobs` 规则不变。回归用例先验证错误标成失败，修复后通过。
+
+## 186. 2026-12-13：D20-A3.1b 自动审查补修
+
+以 PR #32 合入后的 `e39ddaa` 为基线。三处补修均用隔离 `GLD_HOME` 先证实失败，再验证通过：
+
+1. 有派发时间且未处理的 `unknown` 现在挡住工作区收尾和 prune 清理委派记录。修复前 `cleanup_blocked` 为 false、prune 把记录列为可删；修复后 finish 被拒且保留目录、prune 把记录列为忙碌。dismiss 后可清理；没有派发时间的旧记录不挡。
+2. 交接目录已删除时，dismiss 不再报 `AGENT_HANDOFF_UNAVAILABLE`：只把本机记录改为 `rejected`，不重建目录，随后可发起新委派。目录还在却写不进审核意见时，仍报原错误并保留未知结局。
+3. 在起委派进程前暂停并叫停，修复前返回 `running`，修复后返回已持久化的 `stopped`，脚本没写执行标记，项目已释放。假 Agent 端到端用例也证实放行不再说 Agent 已启动，工具不再提示审核这次未运行的 diff。
+
+定向测试：`agents::` 38 passed，`managed_workspaces` 核心 41 / CLI 4 passed，`prune` 8 passed，`tools::agent::` 5 passed，`agent_delegation` 11 passed，均 0 failed。auto 档派发记录写失败时仍由本机手动放行，本轮只补文档。协议版本、CLI 帮助和 schema 不变；未换装本机、重启在用守护进程、操作真实授权或运行付费 Agent。
+
+变基到 PR #33 合入后的 `984a996` 后，用新建的隔离 `GLD_HOME` 跑完整验证：
+
+- `cargo test --workspace --all-targets --locked`：79 个目标，1707 passed / 0 failed / 0 ignored；含 `install_script` 13 passed / 0 failed / 0 ignored。
+- Clippy（`-D warnings`）、`cargo fmt --all -- --check`、`git diff --check`、`x86_64-pc-windows-gnu` 交叉检查（`-D warnings`）均通过。
+- `integrations/wechat`：`npm test` 76 passed / 0 failed / 0 skipped；`npm run test:gld` 1 passed / 0 failed / 0 skipped。两项均无取消或待办。
+- `scripts/gen-cli-docs.sh` 通过，`docs/cli.md` 无差异。
