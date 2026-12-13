@@ -67,6 +67,19 @@ fn digest_is_stable_hex_and_differs_between_targets() {
 }
 
 #[test]
+fn goal_constraints_change_the_digest_in_order() {
+    let (_dir, mut state) = state_with_links();
+    let original_goal = goal_digest(&state);
+    let original_plan = plan_digest(&state);
+    state.goals[0].constraints = vec!["No new dependencies".into(), "Keep API stable".into()];
+    let with_constraints = goal_digest(&state);
+    assert_ne!(with_constraints, original_goal);
+    state.goals[0].constraints.reverse();
+    assert_ne!(goal_digest(&state), with_constraints);
+    assert_eq!(plan_digest(&state), original_plan);
+}
+
+#[test]
 fn digest_ignores_ledger_review_status_revision_and_waiver_approval() {
     let (_dir, state) = state_with_links();
     let goal = goal_digest(&state);

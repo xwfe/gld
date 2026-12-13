@@ -6828,3 +6828,17 @@ MCP 侧没有新增批准或验收动作：`planning_manage` 对 `approve_waiver
 验证：行为提交的新用例都先确认失败后通过（各提交说明写了怎么造红）；`crates/core/tests/planning_evidence.rs` 用真实 Git 工作区覆盖提请后验收成功、改文件后 `REVIEW_EVIDENCE_STALE` 与之后驳回。预审后补 app 层用例：隔离 home 里建真实 token grant 并按它提请两个 Plan，轮换凭据后第一个照常验收，`remove_grant_local` 撤销后第二个报 `REVIEW_AUTHORIZATION_CHANGED`、仍待验收、`state.json` 不变；把 `grant_is_active` 改成恒为 true 时该用例失败。全新隔离 GLD_HOME：cargo test --workspace --all-targets --locked 为 79 个目标 / 1679 passed / 0 failed / 0 ignored，install_script 13 passed / 0 failed，`planning:: tools:: harness:: app::planning::` 209 passed，planning_evidence 11 passed，daemon_contract 6 passed；clippy、fmt、git diff --check、Windows GNU 交叉检查均通过；gen-cli-docs 后工作区干净；integrations/wechat npm test 66 passed / 0 failed，npm run test:gld 1 passed / 0 failed（需 `GLD_TEST_BIN` 指向本次构建的二进制）。
 
 未做：MCP 没有批准和验收动作，但能跑 `gld` 命令行的本机进程（`exec_command`、以同一系统用户运行的委派 agent）都能执行 `gld planning goal|plan accept` 和 `gld planning waiver approve`，A1.4 分不出是人还是 AI 在操作，已在 `docs/concepts.md` 写明、`task_plan.md` 记待办；grant 范围缩小不判为授权变化；Windows 只做交叉编译检查；没有自主循环、调度、模型调用和 B8 审查来源；架构图 `records.json` / `records.svg` 仍停在 A1.1，留在 `task_plan.md` 待办。
+
+## 183. 2026-12-13：D20-A1.4 的五条审查修复
+
+PR #30 以 `af6a413` 合入 main（合并提交 `b6ef2ea`）；本次后续修复补齐五条审查意见：
+
+1. CLI 和工具进程的进程内锁互不相干，可能覆盖对方的写入。`update` 和已有规划目录的 `update_if_changed` 持 `state.lock` 完成读改写；缺目录的只读操作不创建目录，读取仍依赖原子替换。造红：独立句柄持锁时基线提前返回；修复后两种更新都等到释放才完成。基线和完成证据快照共用的扫描跳过整个 `.gld/`。
+2. Goal 约束以前不进入要求摘要。现在按原顺序纳入，Plan 摘要不变。造红：基线改约束后摘要不变且验收仍成功；修复后摘要变化、验收报 `REVIEW_REQUIREMENTS_CHANGED` 且状态文件不变。旧 Goal 提请与 Goal waiver 批准要重做。
+3. 重开再归档会复用旧验收。设为非归档状态时清除 `acceptance`，保留 `last_rejection`。造红：先验收 Goal（同时归档 Plan），再改为 active 后直接重新归档；基线两者都报正式完成，修复后两者都报未正式完成。
+4. 证据不足拒绝提请时，规划服务不写状态，但分发层还会记执行账本。现在只跳过失败的提请。造红：Goal 和 Plan 分别经聚合及独立工具提请，基线四次均改动字节、revision 和账本；修复后都不变。
+5. Goal 待验收时，两项独立工具也能像 `planning_manage` 一样重提，项目写入限制不变。造红：先提请 Goal 和 Plan，改步骤后用独立工具重提；基线两次都报 `GOAL_NOT_ACTIVE`，修复后都替换并保存提请，`apply_patch` 仍被拒。
+
+全新隔离 `GLD_HOME`：`cargo test --workspace --all-targets --locked` 共 79 个目标 / 1685 passed / 0 failed / 0 ignored，含 `install_script` 13 passed / 0 failed。严格 clippy、fmt、`git diff --check`、Windows GNU 交叉检查通过；`scripts/gen-cli-docs.sh` 后工作区干净。微信集成 `npm test` 66 passed / 0 failed，`npm run test:gld` 1 passed / 0 failed。
+
+daemon 协议、CLI 帮助、规划 schema 版本和架构图未改。未换装本机、重启在用守护进程、操作真实 grant、发版或推送。

@@ -1338,13 +1338,15 @@ Skill 那几行里另外两种标记（`◦` 用户点名才用、`✗` 没收�
 
 给"让 AI 改代码之前先说清楚要干什么"用的闸门。状态存在项目里的
 `.gld/planning/state.json`。
+命令行和工具进程用同一个 `.gld/planning/state.lock` 排队写入，避免互相覆盖。
+读取不拿文件锁；规划目录不存在时，只读查询不会创建它。工作区指纹不计入 `.gld/`。
 
 **这个目录默认不进版本库**：gld 第一次建 `.gld/` 时会在里面放一个只忽略它自己的
 `.gitignore`（内容就一行 `*`），免得 AI 每动一次 Planning，你的 `git status`
 里就多一条改动。它不碰项目根的 `.gitignore`。
 
 想让团队共享 Goal / Plan，把 `.gld/.gitignore` 删掉即可——它只在目录被创建的
-那一刻写一次，之后不会再补回来。
+那一刻写一次，之后不会再补回来。只提交状态文件，不要提交 `state.lock`。
 
 ```bash
 gld planning mode plan      # 切换
@@ -1355,7 +1357,7 @@ gld planning ls             # 看当前模式、Goal、Plan、执行台账
 | --- | --- | --- |
 | `direct` | 什么都能做（默认） | 日常。你自己盯着 |
 | `plan` | **只读**。写文件、跑命令一律被拒（`PLAN_MODE_READ_ONLY`），但能读代码、能创建 Goal / Plan | 让 AI 先调研 + 出方案，你看过再放行 |
-| `goal` | 必须有一个**你已聚焦且状态为 active 的 Goal** 才能写，否则拒（`GOAL_CONTEXT_REQUIRED`） | 多轮长任务，防止 AI 跑偏去改无关的东西 |
+| `goal` | 必须有一个**你已聚焦且状态为 active 的 Goal** 才能改项目内容，否则拒 | 多轮长任务，防止 AI 跑偏去改无关的东西 |
 
 `goal` 模式的典型流程：
 
@@ -1369,7 +1371,7 @@ gld planning goal accept <id>                 # 人工验收通过并归档
 gld planning goal reject <id> --feedback "兼容性没做"
 ```
 
-**没聚焦 Goal 就切到 goal 模式，AI 会一个字都写不了**并反复报
+**没聚焦 Goal 就切到 goal 模式，AI 不能改项目内容**并反复报
 `GOAL_CONTEXT_REQUIRED`——这是设计如此，但第一次遇到很容易以为是坏了。
 
 MCP 的 `planning_manage` 必须提供精确匹配支持列表的 `action`。缺失、类型错误或未知动作
@@ -1487,12 +1489,16 @@ review 要求暂时都报 `unknown`（`REVIEW_NOT_ASSESSABLE`）：审查记录�
 Harness `finish` 行为保持；提请和验收的门槛见下文。本能力是
 [RFC-0017 的 A1.1–A1.4](rfc/0017-main-bot-and-channel-orchestration.md)。
 
-验收要比对的“要求”用一个要求摘要（SHA-256）表示，只覆盖要做成什么：Goal 的 `objective`、
+验收要比对的“要求”用一个要求摘要（SHA-256）表示，只覆盖要做成什么：Goal 的 `objective`、按原顺序的 `constraints`、
 验收条目（`id`、`text`、`completed`）和 `plan_ids`；目标图里每个 Plan 的 `objective` 和步骤
 （`id`、`title`、`status`）；目标图里所有未撤销关联的 `kind`、`target`、`required`、`task_id`、
 `command`、`path`、`requirement_id`、`reason`。Goal 的目标图是它自己加 `plan_ids` 里的 Plan，Plan
 的目标图只有它自己。时间戳、Goal / Plan 状态、审查字段、执行账本、`revision` 和 waiver 批准都
-不算，所以只是跑命令、提请或被批准不会让摘要变；改步骤状态、增删关联、改验收条目文字、增减 Plan 会变。
+不算，所以只是跑命令、提请或被批准不会让摘要变；改 Goal 约束、改步骤状态、增删关联、改验收条目文字、增减 Plan 会变。
+
+升级后，即使约束为空，按旧摘要提请的待验收 Goal 也要重新提请；直接验收会报
+`REVIEW_REQUIREMENTS_CHANGED`。以 Goal 摘要批准的 waiver 会变为 `stale`，需要重新批准。
+这是有意收紧：旧摘要没有核对 Goal 的约束。Plan 的摘要不变。
 
 ### 批准 waiver
 
@@ -1521,14 +1527,17 @@ completion 里 waiver 的 `approval_status`：没批准是 `pending`；批准时
 
 - 目标图里有任何未撤销的关联（task、check、review、artifact、waiver），completion 必须是
   `evidence_satisfied`，否则返回 `REVIEW_EVIDENCE_NOT_SATISFIED`，`details` 带当时的 `assessment`
-  和 `blockers`，`state.json` 一个字节不改。先按 `blockers` 补证据再提请。
+  和 `blockers`。先按 `blockers` 补证据再提请。
 - 一个关联都没有的旧目标照旧直接提请，记 `gate: legacy_not_declared`。
+
+提请失败时，无论用独立工具还是 `planning_manage`，都不写 `state.json` 或执行账本，revision 不变。
 
 提请成功时 Goal / Plan 进入 `awaiting_acceptance`，清掉上次的 `review_feedback`，并写
 `review_request`：`requested_at`、`source`（由调用方身份推导，经 grant 调用时带 `grant_id`，
 不能自带 `source`）、`requirements_digest`、`gate`（`evidence_satisfied` 或
 `legacy_not_declared`）、`assessment` 和 `snapshot`（`branch`、`head`、`fingerprint`）。回包顶层也给
-同一份 `review_request`。再次提请会覆盖它。
+同一份 `review_request`。再次提请会覆盖它。Goal 模式下，即使聚焦的 Goal 正待验收，
+也可以通过独立工具或 `planning_manage` 重新提请；改项目内容仍须有聚焦的 active Goal。
 
 ### 人工验收和驳回
 
@@ -1548,6 +1557,8 @@ MCP 没有验收和驳回动作，只能在本机命令行做。能跑 `gld` 命
 `acceptance`：`accepted_at`、`source`（operator）、提请时的 `review_request`、当前的
 `requirements_digest`、`snapshot` 和 `assessment`。验收 Goal 时一起归档的 Plan 也写
 `acceptance`，`via_goal_id` 指向那个 Goal，摘要是该 Plan 自己的。
+Goal 或 Plan 改为非归档状态就清掉自己的 `acceptance`，包括随 Goal 一起验收归档的 Plan。
+此前的 `last_rejection` 保留；只改回归档不会恢复正式完成，必须重新提请并验收。
 
 `reject` 照旧把目标改回 `active`、聚焦它并保存反馈，另外清掉 `review_request`，写
 `last_rejection`（`rejected_at`、`feedback`、当时的 `requirements_digest`）。已批准的 waiver
