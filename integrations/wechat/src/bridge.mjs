@@ -3,7 +3,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { TEXT_CHUNK_LIMIT } from './ilink.mjs';
 
 const FINISHED = new Set(['sent', 'failed', 'ignored']);
-const ACTIVE_JOBS = new Set(['running', 'waiting_local_approval', 'starting', 'queued']);
+const ACTIVE_JOBS = new Set(['dispatching', 'running', 'waiting_local_approval', 'starting', 'queued']);
 const RECEIPT_LIMIT = 256;
 
 export function messageKey(botId, ownerId, messageId) {

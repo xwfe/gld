@@ -1,6 +1,19 @@
 use super::*;
 
 #[test]
+fn request_lock_file_does_not_block_finish() {
+    let home = tempfile::tempdir().unwrap();
+    let store = Store::new(home.path().into());
+    let (record, _) = store.start("owner", "one", "").unwrap();
+    let agent_root = crate::agents::store::root(home.path()).join(runs::project_id(&record.root));
+    fs::create_dir_all(&agent_root).unwrap();
+    fs::File::create(agent_root.join(crate::agents::store::REQUESTS_LOCK)).unwrap();
+    let mut op = store.operation("owner", &record.id).unwrap();
+    assert_eq!(op.finish(&[], None).unwrap()["closed"], true);
+    assert!(!record.root.exists());
+}
+
+#[test]
 fn finish_keeps_verified_outputs_and_retries_without_reopening_directory() {
     let home = tempfile::tempdir().unwrap();
     let store = Store::new(home.path().into());

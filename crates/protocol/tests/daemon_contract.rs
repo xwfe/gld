@@ -73,6 +73,17 @@ fn planning_and_prune_keep_existing_state_spellings() {
 }
 
 #[test]
+fn dismiss_agent_task_uses_the_version_22_daemon_contract() {
+    assert_eq!(PROTOCOL_VERSION, 22);
+    for input in [
+        json!({"op":"dismiss_agent_task","task_id":"task"}),
+        json!({"op":"dismiss_agent_task","task_id":"task","note":"checked"}),
+    ] {
+        canonical_request(input.clone(), input);
+    }
+}
+
+#[test]
 fn optional_overrides_and_flags_keep_omission_rules() {
     canonical_request(
         json!({"op":"approve_agent_task","task_id":"task"}),
@@ -119,7 +130,7 @@ fn response_envelopes_and_error_display_keep_the_wire_contract() {
         let decoded: Response = serde_json::from_value(fixture).unwrap();
         assert_eq!(decoded.into_result().unwrap_err().to_string(), "message");
     }
-    assert_eq!(PROTOCOL_VERSION, 21);
+    assert_eq!(PROTOCOL_VERSION, 22);
     assert_eq!(FIRST_PROTOCOL_WITH_GENERATIONS, 16);
 }
 

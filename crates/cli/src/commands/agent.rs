@@ -42,12 +42,22 @@ pub async fn run(ctx: &mut Ctx, command: AgentCmd) -> CliResult {
                 .await?;
             done(ctx, &task, "已拒")
         }
+        AgentCmd::Dismiss { task, note } => {
+            let task: AgentTask = ctx
+                .backend
+                .call_typed(Request::DismissAgentTask {
+                    task_id: task,
+                    note,
+                })
+                .await?;
+            done(ctx, &task, "已解除委派阻塞（未停止进程）")
+        }
         AgentCmd::Stop { task } => {
             let task: AgentTask = ctx
                 .backend
                 .call_typed(Request::StopAgentTask { task_id: task })
                 .await?;
-            let what = if task.state == State::Running {
+            let what = if task.state.is_active() {
                 "叫停了，等它收尾（几秒内状态变成 stopped）"
             } else {
                 "已作废"
@@ -267,6 +277,7 @@ fn agent_text(task: &AgentTask) -> String {
 fn state_text(state: State) -> &'static str {
     match state {
         State::WaitingLocalApproval => "等你放行",
+        State::Dispatching => "派发中",
         State::Running => "在跑",
         State::AwaitingReview => "等审核",
         State::Accepted => "已通过",

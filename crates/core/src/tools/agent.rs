@@ -153,11 +153,7 @@ fn start(
         agent_approval: &ctx.agent_approval,
         model: args.get("model").and_then(Value::as_str),
         effort: args.get("effort").and_then(Value::as_str),
-        timeout_minutes: Some(crate::tools::args::bounded(
-            args,
-            "agent_manage",
-            "timeout_minutes",
-        )),
+        timeout_minutes: args.get("timeout_minutes").and_then(Value::as_u64),
     })
     .map_err(convert)?;
     let (dir, task) = agents::get(data_home, &task.task_id).map_err(convert)?;
@@ -272,7 +268,7 @@ fn present(mut detail: TaskDetail) -> Value {
         State::WaitingLocalApproval => format!(
             "Ask the user to approve it on this machine with `gld agent approve {short}` (or deny it), then call agent_manage action=wait task_id={id}."
         ),
-        State::Running => format!(
+        State::Dispatching | State::Running => format!(
             "Call agent_manage action=wait task_id={id} (up to 30 s per call) until the state changes. The project's apply_patch and exec_command are refused while it runs."
         ),
         State::AwaitingReview | State::Failed | State::Timeout | State::Stopped | State::Interrupted => {
@@ -293,6 +289,9 @@ fn present(mut detail: TaskDetail) -> Value {
                 "Review it yourself. {diff} git_diff compares with HEAD and also shows any earlier uncommitted changes.{committed} Run the relevant tests with exec_command, then agent_manage action=review task_id={id} verdict=accept|reject note=\"what you checked\". The agent's own claims are not evidence."
             )
         }
+        State::Unknown => format!(
+            "The outcome is unknown and the agent may still be running. Ask the user to inspect the project and processes locally, then run `gld agent dismiss {id}`. Do not restart the same work."
+        ),
         State::Rejected => "Rejected. To continue, start a new task whose prompt or brief includes the review note.".to_string(),
         _ => "Nothing to do for this task.".to_string(),
     };
@@ -363,7 +362,10 @@ fn string_arg<'a>(args: &'a Value, key: &str) -> Result<&'a str, WorkspaceError>
 fn convert(error: AgentError) -> WorkspaceError {
     let category = match error.code {
         "INVALID_ARGUMENT" | "AGENT_UNKNOWN" | "AGENT_APPROVAL_UNSUPPORTED" => "argument",
-        "AGENT_TASK_RUNNING" | "AGENT_TASK_STATE" => "conflict",
+        "AGENT_TASK_RUNNING"
+        | "AGENT_TASK_STATE"
+        | "AGENT_REQUEST_CONFLICT"
+        | "AGENT_TASK_UNKNOWN" => "conflict",
         "AGENT_TASK_NOT_FOUND" | "AGENT_TASK_AMBIGUOUS" | "AGENT_DIFF_UNAVAILABLE" => "not_found",
         _ => "runtime",
     };
@@ -398,6 +400,33 @@ fn on_path(program: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_keyed_start_distinguishes_omitted_and_explicit_timeouts() {
+        let home = tempfile::tempdir().unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let ctx = ToolContext::for_test(workspace.path().into(), home.path().join("harness"))
+            .unwrap()
+            .with_agent_delegation("ask");
+        let caller = AuthContext::local_operator();
+        let mut args = json!({
+            "agent": "codex",
+            "prompt": "test",
+            "client_request_id": "same-key",
+        });
+        let first = start(&ctx, &caller, home.path(), &args).unwrap();
+        assert_eq!(first["timeout_minutes"], agents::DEFAULT_TIMEOUT_MINUTES);
+        args["timeout_minutes"] = json!(agents::DEFAULT_TIMEOUT_MINUTES);
+        let error = start(&ctx, &caller, home.path(), &args).unwrap_err();
+        assert!(matches!(
+            error,
+            WorkspaceError::ToolDetails {
+                code: "AGENT_REQUEST_CONFLICT",
+                category: "conflict",
+                ..
+            }
+        ));
+    }
 
     #[test]
     fn persisted_runs_and_agent_tasks_follow_grant_identity_across_reopen_and_rotation() {

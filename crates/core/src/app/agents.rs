@@ -50,6 +50,10 @@ impl App {
         agents::deny(&crate::home::data_home()?, task_id).map_err(convert)
     }
 
+    pub fn dismiss_agent_task(&self, task_id: &str, note: Option<&str>) -> AppResult<AgentTask> {
+        agents::dismiss(&crate::home::data_home()?, task_id, note).map_err(convert)
+    }
+
     pub fn stop_agent_task_local(&self, task_id: &str) -> AppResult<AgentTask> {
         agents::stop(&crate::home::data_home()?, task_id).map_err(convert)
     }

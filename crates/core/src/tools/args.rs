@@ -319,6 +319,7 @@ mod tests {
     #[test]
     fn every_call_site_names_an_entry() {
         let sources = [
+            include_str!("../agents/mod.rs"),
             include_str!("agent.rs"),
             include_str!("../../../runtime/src/exec/mod.rs"),
             include_str!("../../../runtime/src/file.rs"),

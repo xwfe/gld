@@ -326,6 +326,9 @@ pub async fn dispatch(
             ok(&started)
         }
         R::DenyAgentTask { task_id } => ok(&app.deny_agent_task(&task_id)?),
+        R::DismissAgentTask { task_id, note } => {
+            ok(&app.dismiss_agent_task(&task_id, note.as_deref())?)
+        }
         R::StopAgentTask { task_id } => {
             // 要经管道问执行代，不占异步 worker。
             let app = app.clone();

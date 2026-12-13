@@ -151,6 +151,7 @@ impl Operation {
                 .map(|e| e.map_err(storage))
                 .collect::<Result<Vec<_>>>()?
                 .iter()
+                .filter(|e| e.file_name() != crate::agents::store::REQUESTS_LOCK)
                 .filter(|e| {
                     crate::agents::store::read(&e.path()).is_none_or(|t| !t.state.is_finished())
                 })

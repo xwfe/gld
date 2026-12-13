@@ -6842,3 +6842,23 @@ PR #30 以 `af6a413` 合入 main（合并提交 `b6ef2ea`）；本次后续修�
 全新隔离 `GLD_HOME`：`cargo test --workspace --all-targets --locked` 共 79 个目标 / 1685 passed / 0 failed / 0 ignored，含 `install_script` 13 passed / 0 failed。严格 clippy、fmt、`git diff --check`、Windows GNU 交叉检查通过；`scripts/gen-cli-docs.sh` 后工作区干净。微信集成 `npm test` 66 passed / 0 failed，`npm run test:gld` 1 passed / 0 failed。
 
 daemon 协议、CLI 帮助、规划 schema 版本和架构图未改。未换装本机、重启在用守护进程、操作真实 grant、发版或推送。
+
+## 184. 2026-12-13：D20-A3.1 本机委派的派发记录与崩溃恢复
+
+起 Agent 前先写入 `dispatching`、执行者与 `dispatched_at_ms`；写不下就释放项目占用，不起进程。派发完成后才记 `running`；派发中或运行中失去执行者时，读到即记为 `unknown`，不猜进程是否仍在跑。WeChat 桥接把 `dispatching` 显示为“派发中”并继续轮询。守护进程 `PROTOCOL_VERSION` 从 21 升到 22；后续增补请求摘要和 dismiss，没有再次升版本。
+
+同一项目用 `.requests.lock` 串行检查幂等键并写首条任务。相同调用方和请求 ID 的重试先核对 `request_digest`（规范化 JSON 的 SHA-256，模型、推理强度和超时按调用方原值），摘要相同或旧任务无摘要就返回原任务；内容不同报 `AGENT_REQUEST_CONFLICT`。任务列表和 prune 不把锁文件当任务，`managed_workspaces` 收尾也跳过它。
+
+有派发时间且未处理的 `unknown` 阻塞项目的新委派和这条任务的 MCP 审核（`AGENT_TASK_UNKNOWN`）；同键重试不重起，旧式 `unknown` 不阻塞。先在本机检查项目和进程，再用 `gld agent dismiss <id> [--note <text>]` 记录为 `rejected` 并写交接目录的 `review.md`；这不会停止进程。已更新 `docs/concepts.md`，并用 `scripts/gen-cli-docs.sh` 重生成 `docs/cli.md`。
+
+验证：使用隔离 `GLD_HOME` 和假 Agent 脚本，新增回归用例先失败、修复后通过。派发意图写入失败时未执行脚本、仍可放行；停在 spawn 后而 `running` 尚未写入的窗口时，另一线程能读到 `dispatching`，再次放行被拒。模拟派发中及运行中执行者丢失，分别验证读盘转为 `unknown` 和阻塞新委派；同键重试没有新增脚本执行标记，MCP 不能审掉未知结局，CLI 解除后才可发起新委派。另测旧记录兼容、同键并发只建一个目录、同键改参数冲突、锁文件不挡工作树清理、协议往返和 CLI 参数解析。
+
+门禁（全新隔离 `GLD_HOME`、串行）：`cargo test --workspace --all-targets --locked` 为 79 个目标 / 1691 passed / 0 failed / 0 ignored，其中 `install_script` 13 passed / 0 failed；Clippy（`-D warnings`）、fmt、`git diff --check b6ef2ea..HEAD` 和 Windows GNU 交叉检查均通过。WeChat `npm test` 68 passed / 0 failed / 0 skipped，`npm run test:gld` 1 passed / 0 failed / 0 skipped；重跑 `scripts/gen-cli-docs.sh` 后工作区干净。
+
+未做：跨机租约代次、单调时钟、旧代次迟到结果拒收、调度意图（A4）、跨项目协调引用（B5）、Windows 委派。本机 CLI 分不出人和 AI：MCP 没有 dismiss 动作，但任何能运行 `gld` 的本机进程（含 `exec_command`、委派 Agent）也能执行 dismiss。没有运行付费 Agent，没有改在用的二进制、守护进程或授权。
+
+预审补修：共用启动路径在占用项目之前也查未处理的 `unknown`，挡住已经在等放行的任务。假 Agent 用例先确认修复前能错误放行；修复后返回 `AGENT_TASK_UNKNOWN`，等放行记录不变、脚本未启动，dismiss 后才可放行并跑完。运行中失联现在写“结果未知：gld 在 Agent 运行期间中断，进程可能仍在跑”，派发中仍用原说明；运行记录断言先失败后通过。
+
+补修后门禁（全新隔离 `GLD_HOME`、串行）：`agents::` 36 passed、`daemon_contract` 7 passed、`agent_delegation` 10 passed，均 0 failed。`cargo test --workspace --all-targets --locked` 为 79 个目标 / 1692 passed / 0 failed / 0 ignored，其中 `install_script` 13 passed / 0 failed；Clippy（`-D warnings`）、fmt、`git diff --check b6ef2ea..HEAD` 和 Windows GNU 交叉检查均通过。WeChat `npm test` 68 passed / 0 failed / 0 skipped，`npm run test:gld` 1 passed / 0 failed / 0 skipped；重跑 `scripts/gen-cli-docs.sh` 后工作区干净。
+
+变基到 A1.4 修复合并后的 `cb875fb`：A3.1 的代码、测试和脚本补丁不变，§183 保留，本节仍为 §184。全新隔离 `GLD_HOME` 串行重跑：`cargo test --workspace --all-targets --locked` 为 79 个目标 / 1698 passed / 0 failed / 0 ignored，含 `install_script` 13 passed / 0 failed；Clippy（`-D warnings`）、fmt、`git diff --check cb875fb..HEAD` 和 Windows GNU 交叉检查均通过。WeChat `npm test` 68 passed / 0 failed / 0 skipped，`npm run test:gld` 1 passed / 0 failed / 0 skipped；重跑 `scripts/gen-cli-docs.sh` 后工作区干净。

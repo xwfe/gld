@@ -57,6 +57,7 @@ RFC-0004 之前的命令（`ws`、`destroy`、`hub`、`ps`、`tunnel`、`gateway
 - [gld agent show](#gld-agent-show)
 - [gld agent approve](#gld-agent-approve)
 - [gld agent deny](#gld-agent-deny)
+- [gld agent dismiss](#gld-agent-dismiss)
 - [gld agent stop](#gld-agent-stop)
 - [gld logs](#gld-logs)
 - [gld health](#gld-health)
@@ -133,7 +134,7 @@ Commands:
   join         用一次性邀请配对，生成目标机的私有节点配置
   leave        让目标机退出 Hub：删除本机节点配置和凭据，不碰项目文件；Hub 上的登记由操作员撤销
   grant        专用 API token：默认动态全部项目、只读，可指定范围并随时轮换或撤销
-  agent        委派给本机 Agent 的任务：看、放行、拒绝、停（AI 用 agent_manage 发起）
+  agent        委派给本机 Agent 的任务：看、放行、拒绝、停、解除未知结局（AI 用 agent_manage 发起）
   mcp          本机装好的 MCP server：看装了哪些、开哪几个经服务转给 AI、试着起一个
   computer     本机桌面执行器预检；不接入现有守护进程、不安装或公开控制工具
   desktop      桌面能力的准备工作：提前办好系统授权，AI 用的时候才不会卡在没人点的弹框上
@@ -1631,13 +1632,14 @@ Options:
 ## gld agent
 
 ```text
-委派给本机 Agent 的任务：看、放行、拒绝、停（AI 用 agent_manage 发起）
+委派给本机 Agent 的任务：看、放行、拒绝、停、解除未知结局（AI 用 agent_manage 发起）
 
   gld agent ls              所有项目的委派：跑到哪、哪些等你放行、哪些等审核
   gld agent show 3f2a       一个任务的提示、recap、改了哪些文件、这次的 diff
   gld agent approve 3f2a    ask 档下放行（任务 id 给前 4 位以上就行）
   gld agent deny 3f2a       拒掉
   gld agent stop 3f2a       停掉在跑的
+  gld agent dismiss 3f2a    在本机检查项目和进程后，解除未知结局造成的委派阻塞
 
 项目要先开：gld set <项目> agent-delegation=ask（或 auto）。Agent 是全权跑的
 （能动你账号能动的一切），做完交回 AI 审核。怎么用、风险在哪见
@@ -1650,6 +1652,7 @@ Commands:
   show     一个任务的详情：提示、recap、改了哪些文件（各增删几行）、这次的 diff、交接报告、最后的输出
   approve  放行一个等你点头的任务（项目开的是 ask 档）；可以顺手换 Agent、模型、推理强度
   deny     拒掉一个等你点头的任务
+  dismiss  在本机检查项目和进程后，解除未知结局造成的委派阻塞；不会停止进程
   stop     停掉在跑的（或作废还在等放行的）
 
 Options:
@@ -1786,6 +1789,28 @@ Arguments:
   <TASK>
 
 Options:
+  -w, --workspace <WS>  目标项目：id、id 前缀（≥4 位）、名称或路径；省略时按当前目录推断 [env: GLD_WORKSPACE=]
+      --json            以 JSON 输出结果（脚本友好；提示信息仍走 stderr）
+      --no-autostart    守护进程未运行时不要自动拉起（需要它时以退出码 3 报错）
+      --timeout <SECS>  等待守护进程响应的秒数（默认 30，启动服务 / 隧道类为 180）
+      --home <DIR>      数据目录（等价于环境变量 GLD_HOME，默认 ~/.config/gld） [env: GLD_HOME=]
+      --no-color        关闭彩色输出（也可设置环境变量 NO_COLOR）
+  -h, --help            Print help
+  -V, --version         Print version
+```
+
+## gld agent dismiss
+
+```text
+在本机检查项目和进程后，解除未知结局造成的委派阻塞；不会停止进程
+
+Usage: gld agent dismiss [OPTIONS] <TASK>
+
+Arguments:
+  <TASK>
+
+Options:
+      --note <NOTE>     记录检查结果
   -w, --workspace <WS>  目标项目：id、id 前缀（≥4 位）、名称或路径；省略时按当前目录推断 [env: GLD_WORKSPACE=]
       --json            以 JSON 输出结果（脚本友好；提示信息仍走 stderr）
       --no-autostart    守护进程未运行时不要自动拉起（需要它时以退出码 3 报错）

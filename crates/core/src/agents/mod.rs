@@ -22,6 +22,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use fs2::FileExt;
+use sha2::{Digest, Sha256};
+
 use profile::AgentProfile;
 use store::{AgentTask, Review, State};
 
@@ -31,7 +34,6 @@ pub use run::{interrupt_all, live_count, running_in};
 pub const PROMPT_MAX_BYTES: usize = 64 * 1024;
 /// 交接报告最多回多少字节。
 pub const REPORT_MAX_BYTES: usize = 64 * 1024;
-pub const MAX_TIMEOUT_MINUTES: u64 = 120;
 /// ask 档等多久没人放行就作废。
 pub const APPROVAL_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -110,6 +112,37 @@ fn find_profile(data_home: &Path, agent: &str) -> Result<AgentProfile, AgentErro
     })
 }
 
+fn lock_requests(project_dir: &Path) -> std::io::Result<fs::File> {
+    gld_runtime::runs::create_private_dir(project_dir)?;
+    let mut options = fs::OpenOptions::new();
+    options.create(true).truncate(false).read(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let file = options.open(project_dir.join(store::REQUESTS_LOCK))?;
+    FileExt::lock_exclusive(&file)?;
+    Ok(file)
+}
+
+fn request_digest(request: &StartRequest<'_>, prompt: &str, agent_approval: &str) -> String {
+    let canonical = serde_json::json!({
+        "agent": request.agent,
+        "agent_approval": agent_approval,
+        "approval": match request.approval {
+            Approval::Ask => "ask",
+            Approval::Auto => "auto",
+        },
+        "brief": request.brief,
+        "effort": request.effort,
+        "model": request.model,
+        "prompt": prompt,
+        "timeout_minutes": request.timeout_minutes,
+    });
+    format!("{:x}", Sha256::digest(canonical.to_string()))
+}
+
 /// 发起一个委派。auto 档直接起；ask 档存下来等本机放行。
 pub fn start(request: StartRequest<'_>) -> Result<AgentTask, AgentError> {
     let prompt = request.prompt.trim();
@@ -122,20 +155,11 @@ pub fn start(request: StartRequest<'_>) -> Result<AgentTask, AgentError> {
             format!("prompt 超过 {PROMPT_MAX_BYTES} 字节；背景材料放进 brief"),
         ));
     }
-    let timeout_minutes = request
-        .timeout_minutes
-        .unwrap_or(DEFAULT_TIMEOUT_MINUTES)
-        .clamp(1, MAX_TIMEOUT_MINUTES);
-    let profile = find_profile(request.data_home, request.agent)?;
     let agent_approval = if request.agent_approval == "self" {
         "self"
     } else {
         "all"
     };
-    check_approval(request.data_home, &profile, agent_approval)?;
-    let (model, effort) = profile
-        .resolve(request.model, request.effort)
-        .map_err(|message| AgentError::new("INVALID_ARGUMENT", message))?;
     let root = request
         .workspace_root
         .canonicalize()
@@ -143,16 +167,50 @@ pub fn start(request: StartRequest<'_>) -> Result<AgentTask, AgentError> {
     let project_id = crate::tools::runs::project_id(&root);
     let agents_root = store::root(request.data_home);
 
-    if let Some(wanted) = request.client_request_id {
-        let same = list(request.data_home, Some(&project_id))
+    let (requests_lock, request_digest) = if let Some(wanted) = request.client_request_id {
+        let lock = lock_requests(&agents_root.join(&project_id)).map_err(|error| {
+            AgentError::new(
+                "AGENT_STATE_UNAVAILABLE",
+                format!("拿不到项目的委派请求锁：{error}"),
+            )
+        })?;
+        let digest = request_digest(&request, prompt, agent_approval);
+        let same = store::list(&agents_root, Some(&project_id))
             .into_iter()
-            .find(|task| {
+            .find(|(_, task)| {
                 task.caller == request.caller && task.client_request_id.as_deref() == Some(wanted)
             });
-        if let Some(task) = same {
-            return Ok(task);
+        if let Some((dir, task)) = same {
+            if task
+                .request_digest
+                .as_ref()
+                .is_some_and(|seen| seen != &digest)
+            {
+                return Err(AgentError::new(
+                    "AGENT_REQUEST_CONFLICT",
+                    format!(
+                        "请求 ID 已用于内容不同的任务 {}；要发起新委派，请换一个请求 ID",
+                        task.task_id
+                    ),
+                ));
+            }
+            return Ok(settle(&agents_root, &dir, task));
         }
-    }
+        (Some(lock), Some(digest))
+    } else {
+        (None, None)
+    };
+    let timeout_minutes = crate::tools::args::bounded(
+        &serde_json::json!({ "timeout_minutes": request.timeout_minutes }),
+        "agent_manage",
+        "timeout_minutes",
+    );
+    let profile = find_profile(request.data_home, request.agent)?;
+    check_approval(request.data_home, &profile, agent_approval)?;
+    let (model, effort) = profile
+        .resolve(request.model, request.effort)
+        .map_err(|message| AgentError::new("INVALID_ARGUMENT", message))?;
+    check_unknown_outcome(&agents_root, &project_id)?;
     if let Some(other) = running_in(&root) {
         return Err(busy(&other));
     }
@@ -172,6 +230,7 @@ pub fn start(request: StartRequest<'_>) -> Result<AgentTask, AgentError> {
         caller: request.caller.to_string(),
         grant: request.grant,
         client_request_id: request.client_request_id.map(str::to_string),
+        request_digest,
         prompt_preview: preview,
         agent_approval: agent_approval.to_string(),
         model,
@@ -180,6 +239,7 @@ pub fn start(request: StartRequest<'_>) -> Result<AgentTask, AgentError> {
         state: State::WaitingLocalApproval,
         created_at_ms: run::now_ms(),
         timeout_minutes,
+        dispatched_at_ms: None,
         started_at_ms: None,
         finished_at_ms: None,
         pid: None,
@@ -209,6 +269,7 @@ pub fn start(request: StartRequest<'_>) -> Result<AgentTask, AgentError> {
                 format!("任务记录写不进去：{error}"),
             )
         })?;
+    drop(requests_lock);
     match request.approval {
         Approval::Ask => Ok(task),
         Approval::Auto => launch(request.data_home, dir, task, profile, full_prompt),
@@ -332,6 +393,7 @@ fn launch(
 ) -> Result<AgentTask, AgentError> {
     check_approval(data_home, &profile, &task.agent_approval)?;
     let agents_root = store::root(data_home);
+    check_unknown_outcome(&agents_root, &task.project_id)?;
     let owner = crate::tools::runs::take_owner_lock(&agents_root, |_| {}).ok_or_else(|| {
         AgentError::new(
             "AGENT_STATE_UNAVAILABLE",
@@ -340,7 +402,15 @@ fn launch(
     })?;
     let root = PathBuf::from(&task.workspace_root);
     run::reserve(&task.task_id, &root).map_err(|other| busy(&other))?;
+    task.state = State::Dispatching;
     task.owner = Some(owner);
+    task.owner_pid = Some(std::process::id());
+    task.dispatched_at_ms = Some(run::now_ms());
+    task.failure = None;
+    if let Err(error) = save(&dir, &task) {
+        run::release(&task.task_id);
+        return Err(error);
+    }
     let total_timeout = Duration::from_secs(task.timeout_minutes * 60);
     run::launch(run::Launch {
         task,
@@ -364,6 +434,38 @@ pub fn deny(data_home: &Path, task_id: &str) -> Result<AgentTask, AgentError> {
     Ok(task)
 }
 
+/// 本机确认不再等待结局；不尝试停止进程。
+pub fn dismiss(
+    data_home: &Path,
+    task_id: &str,
+    note: Option<&str>,
+) -> Result<AgentTask, AgentError> {
+    let (dir, mut task) = get(data_home, task_id)?;
+    if task.state != State::Unknown {
+        return Err(not_in_state(&task, "结局未知"));
+    }
+    let note = note.unwrap_or_default();
+    let handoff = handoff_dir(Path::new(&task.workspace_root), &task.task_id);
+    store::write_private(
+        &handoff.join("review.md"),
+        &format!("# 审核：dismiss\n\n{note}\n"),
+    )
+    .map_err(|error| {
+        AgentError::new(
+            "AGENT_HANDOFF_UNAVAILABLE",
+            format!("审核意见写不进去：{error}"),
+        )
+    })?;
+    task.state = State::Rejected;
+    task.review = Some(Review {
+        verdict: "dismiss".into(),
+        note: note.into(),
+        at_ms: run::now_ms(),
+    });
+    save(&dir, &task)?;
+    Ok(task)
+}
+
 /// 叫停：在跑的停进程（异步收尾，状态稍后变成 stopped）；还在等放行的直接作废。
 pub fn stop(data_home: &Path, task_id: &str) -> Result<AgentTask, AgentError> {
     let (dir, mut task) = get(data_home, task_id)?;
@@ -374,8 +476,8 @@ pub fn stop(data_home: &Path, task_id: &str) -> Result<AgentTask, AgentError> {
             save(&dir, &task)?;
             Ok(task)
         }
-        State::Running if run::request_stop(&task.task_id) => Ok(task),
-        State::Running => Err(AgentError::new(
+        State::Dispatching | State::Running if run::request_stop(&task.task_id) => Ok(task),
+        State::Dispatching | State::Running => Err(AgentError::new(
             "AGENT_NOT_HERE",
             format!(
                 "任务 {} 是 pid {} 的 gld 进程起的，不在这个进程里，停不了；在起它的那个进程里停（一般是守护进程：gld agent stop）",
@@ -396,7 +498,7 @@ pub fn stop_for_grant(data_home: &Path, grant_id: &str) -> usize {
             task.grant
                 .as_ref()
                 .is_some_and(|grant| grant.id == grant_id)
-                && matches!(task.state, State::Running | State::WaitingLocalApproval)
+                && !task.state.is_finished()
         })
         .filter(|task| stop(data_home, &task.task_id).is_ok())
         .count()
@@ -410,6 +512,9 @@ pub fn review(
     note: &str,
 ) -> Result<AgentTask, AgentError> {
     let (dir, mut task) = get(data_home, task_id)?;
+    if is_unresolved_unknown(&task) {
+        return Err(unknown_outcome(&task));
+    }
     let state = match verdict {
         "accept" => State::Accepted,
         "reject" => State::Rejected,
@@ -502,7 +607,7 @@ pub fn wait(
     let deadline = Instant::now() + max;
     loop {
         let (dir, task) = get(data_home, task_id)?;
-        if task.state != State::Running || Instant::now() >= deadline {
+        if !task.state.is_active() || Instant::now() >= deadline {
             return Ok((dir, task));
         }
         std::thread::sleep(Duration::from_millis(200));
@@ -513,7 +618,7 @@ pub fn wait(
 pub fn running_under(data_home: &Path, owner_pid: u32) -> Vec<AgentTask> {
     list(data_home, None)
         .into_iter()
-        .filter(|task| task.state == State::Running && task.owner_pid == Some(owner_pid))
+        .filter(|task| task.state.is_active() && task.owner_pid == Some(owner_pid))
         .collect()
 }
 
@@ -542,6 +647,32 @@ fn not_in_state(task: &AgentTask, wanted: &str) -> AgentError {
     )
 }
 
+fn is_unresolved_unknown(task: &AgentTask) -> bool {
+    task.state == State::Unknown && task.dispatched_at_ms.is_some() && task.review.is_none()
+}
+
+fn check_unknown_outcome(agents_root: &Path, project_id: &str) -> Result<(), AgentError> {
+    if let Some(task) = store::list(agents_root, Some(project_id))
+        .into_iter()
+        .filter(|(_, task)| task.state.is_active() || task.state == State::Unknown)
+        .map(|(dir, task)| settle(agents_root, &dir, task))
+        .find(is_unresolved_unknown)
+    {
+        return Err(unknown_outcome(&task));
+    }
+    Ok(())
+}
+
+fn unknown_outcome(task: &AgentTask) -> AgentError {
+    AgentError::new(
+        "AGENT_TASK_UNKNOWN",
+        format!(
+            "委派任务 {id} 的结局未知，Agent 进程可能仍在跑。请在本机检查项目和进程，确认后运行 gld agent dismiss {id}；不要重起同一工作",
+            id = task.task_id
+        ),
+    )
+}
+
 fn save(dir: &Path, task: &AgentTask) -> Result<(), AgentError> {
     store::write(dir, task).map_err(|error| {
         AgentError::new(
@@ -553,11 +684,11 @@ fn save(dir: &Path, task: &AgentTask) -> Result<(), AgentError> {
 
 /// 读到的状态要是已经不成立了，改过来并写回去（下一个读的人看到的是同一个结论）。
 ///
-/// - `running`：本进程起的却不在本进程的表里，或者起它的进程不在了 → `unknown`。不猜结局、不杀那个 pid。
+/// - `dispatching` / `running`：本进程起的却不在本进程的表里，或者起它的进程不在了 → `unknown`。不猜结局、不杀那个 pid。
 /// - `waiting_local_approval` 超过 24 小时 → `expired`。
 fn settle(agents_root: &Path, dir: &Path, mut task: AgentTask) -> AgentTask {
     let changed = match task.state {
-        State::Running => {
+        State::Dispatching | State::Running => {
             let lost = match task.owner.as_deref() {
                 Some(owner) if owner == crate::tools::runs::instance_id() => {
                     if run::is_live(&task.task_id) {
@@ -565,17 +696,26 @@ fn settle(agents_root: &Path, dir: &Path, mut task: AgentTask) -> AgentTask {
                     } else {
                         // 手里这份可能是它收尾之前读的。收尾是写完记录才从表里拿掉（`run::finish`），
                         // 所以表里没有它的时候，盘上已经是结局了：以盘上的为准，别拿 `unknown` 盖掉。
-                        match store::read(dir) {
-                            Some(latest) if latest.state != State::Running => return latest,
-                            _ => true,
+                        if let Some(latest) = store::read(dir) {
+                            if !latest.state.is_active() {
+                                return latest;
+                            }
+                            task = latest;
                         }
+                        true
                     }
                 }
                 Some(owner) => !crate::tools::runs::owner_alive(agents_root, owner),
                 None => true,
             };
             if lost {
+                let message = if task.state == State::Running {
+                    "结果未知：gld 在 Agent 运行期间中断，进程可能仍在跑"
+                } else {
+                    "派发结果未知：gld 在起 Agent 前后中断，进程可能已经在跑"
+                };
                 task.state = State::Unknown;
+                task.failure = Some(message.into());
             }
             lost
         }

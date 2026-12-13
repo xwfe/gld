@@ -49,7 +49,7 @@ COMMANDS=(
   "mcp" "mcp list" "mcp on" "mcp off" "mcp test"
   "computer" "computer probe"
   "grant" "grant add" "grant rotate" "grant browser" "grant list" "grant remove"
-  "agent" "agent list" "agent show" "agent approve" "agent deny" "agent stop"
+  "agent" "agent list" "agent show" "agent approve" "agent deny" "agent dismiss" "agent stop"
   "logs" "health" "doctor"
   "tool" "tool list" "tool schema" "tool call"
   "secret" "secret list" "secret set" "secret regenerate" "secret keys"

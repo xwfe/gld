@@ -82,7 +82,17 @@ impl Fixture {
         client_request_id: Option<&str>,
         agent_approval: &str,
     ) -> Result<AgentTask, AgentError> {
-        start(StartRequest {
+        start(self.request(agent, approval, client_request_id, agent_approval))
+    }
+
+    fn request<'a>(
+        &'a self,
+        agent: &'a str,
+        approval: Approval,
+        client_request_id: Option<&'a str>,
+        agent_approval: &'a str,
+    ) -> StartRequest<'a> {
+        StartRequest {
             data_home: self.data_home(),
             workspace_root: self.project.path(),
             workspace_name: "demo",
@@ -97,7 +107,7 @@ impl Fixture {
             model: None,
             effort: None,
             timeout_minutes: None,
-        })
+        }
     }
 
     /// auto 档起一个，带上 AI 提议的模型和推理强度。
@@ -476,6 +486,105 @@ fn the_same_client_request_id_returns_the_same_task() {
 }
 
 #[test]
+fn concurrent_keyed_starts_wait_for_the_project_lock_and_share_one_task() {
+    let f = Fixture::new();
+    f.agent("fake", "cat >/dev/null\necho ok", STDOUT, "");
+    let project = store::root(f.data_home()).join(crate::tools::runs::project_id(&f.root()));
+    fs::create_dir_all(&project).unwrap();
+    let lock = fs::File::create(project.join(store::REQUESTS_LOCK)).unwrap();
+    fs2::FileExt::lock_exclusive(&lock).unwrap();
+    let barrier = std::sync::Barrier::new(3);
+    let (send, receive) = std::sync::mpsc::channel();
+    let (while_locked, first, second) = std::thread::scope(|scope| {
+        for _ in 0..2 {
+            scope.spawn(|| {
+                barrier.wait();
+                send.send(f.start_with("fake", Approval::Ask, Some("shared")))
+                    .unwrap();
+            });
+        }
+        barrier.wait();
+        let while_locked = receive.recv_timeout(Duration::from_millis(200));
+        drop(lock);
+        let first = match while_locked.as_ref() {
+            Ok(result) => result.clone(),
+            Err(_) => receive.recv_timeout(Duration::from_secs(5)).unwrap(),
+        };
+        let second = receive.recv_timeout(Duration::from_secs(5)).unwrap();
+        (while_locked, first.unwrap(), second.unwrap())
+    });
+    assert_eq!(
+        while_locked,
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+    );
+    assert_eq!(first.task_id, second.task_id);
+    assert_eq!(store::list(&store::root(f.data_home()), None).len(), 1);
+    assert_eq!(
+        fs::read_dir(project)
+            .unwrap()
+            .filter(|e| e.as_ref().unwrap().file_type().unwrap().is_dir())
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn reusing_a_request_id_with_different_content_conflicts() {
+    let f = Fixture::new();
+    f.agent("fake", "cat >/dev/null\necho ok", STDOUT, "");
+    let request = || f.request("fake", Approval::Ask, Some("req"), "all");
+    let first = start(request()).unwrap();
+    for changed in [
+        StartRequest {
+            prompt: "不同的提示",
+            ..request()
+        },
+        StartRequest {
+            timeout_minutes: Some(DEFAULT_TIMEOUT_MINUTES),
+            ..request()
+        },
+    ] {
+        let error = start(changed).unwrap_err();
+        assert_eq!(error.code, "AGENT_REQUEST_CONFLICT");
+    }
+    let padded = format!("  {}\n", request().prompt);
+    assert_eq!(
+        start(StartRequest {
+            prompt: &padded,
+            ..request()
+        })
+        .unwrap(),
+        first
+    );
+    assert_eq!(list(f.data_home(), None), vec![first]);
+}
+
+#[test]
+fn a_legacy_record_without_a_request_digest_still_matches_its_key() {
+    let f = Fixture::new();
+    f.agent("fake", "cat >/dev/null\necho ok", STDOUT, "");
+    let request = || f.request("fake", Approval::Ask, Some("legacy"), "all");
+    let original = start(request()).unwrap();
+    let (dir, _) = get(f.data_home(), &original.task_id).unwrap();
+    let path = dir.join(store::TASK_FILE);
+    let mut record: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert!(record
+        .as_object_mut()
+        .unwrap()
+        .remove("request_digest")
+        .is_some());
+    fs::write(path, serde_json::to_vec(&record).unwrap()).unwrap();
+    let legacy = start(StartRequest {
+        prompt: "不同的提示",
+        ..request()
+    })
+    .unwrap();
+    assert_eq!(legacy.task_id, original.task_id);
+    assert_eq!(legacy.request_digest, None);
+    assert_eq!(list(f.data_home(), None), vec![legacy]);
+}
+
+#[test]
 fn unknown_agents_and_empty_prompts_are_refused() {
     let f = Fixture::new();
     let error = f.start("nobody", Approval::Auto).expect_err("没有这个档案");
@@ -792,6 +901,152 @@ fn a_running_record_without_a_live_owner_reads_as_unknown() {
         State::Unknown,
         "要写回去"
     );
+    assert!(f.start("fake", Approval::Ask).is_ok());
+    assert_eq!(
+        review(f.data_home(), &waiting.task_id, "reject", "旧任务")
+            .unwrap()
+            .state,
+        State::Rejected
+    );
+}
+
+#[test]
+fn a_running_record_with_a_dispatch_time_blocks_new_requests_after_owner_loss() {
+    let f = Fixture::new();
+    f.agent("fake", "cat >/dev/null\necho ok", STDOUT, "");
+    let waiting = f.start("fake", Approval::Ask).unwrap();
+    let (dir, mut task) = get(f.data_home(), &waiting.task_id).unwrap();
+    task.state = State::Running;
+    task.owner = Some("0000000000000000000000000000dead".into());
+    task.dispatched_at_ms = Some(run::now_ms());
+    store::write(&dir, &task).unwrap();
+
+    let result = f.start("fake", Approval::Ask);
+    assert_eq!(result.unwrap_err().code, "AGENT_TASK_UNKNOWN");
+    let settled = store::read(&dir).unwrap();
+    assert_eq!(settled.state, State::Unknown);
+    assert_eq!(
+        settled.failure.as_deref(),
+        Some("结果未知：gld 在 Agent 运行期间中断，进程可能仍在跑")
+    );
+    assert_eq!(list(f.data_home(), None).len(), 1);
+}
+
+#[test]
+fn unresolved_dispatch_blocks_approval_until_dismissed() {
+    let f = Fixture::new();
+    f.agent(
+        "fake",
+        "cat >/dev/null\necho ran > ran.txt\necho ok",
+        STDOUT,
+        "",
+    );
+    let waiting = f.start("fake", Approval::Ask).unwrap();
+    let other = f.start("fake", Approval::Ask).unwrap();
+    let (dir, mut task) = get(f.data_home(), &other.task_id).unwrap();
+    task.state = State::Dispatching;
+    task.owner = Some("0000000000000000000000000000dead".into());
+    task.dispatched_at_ms = Some(run::now_ms());
+    store::write(&dir, &task).unwrap();
+
+    let blocked = approve(f.data_home(), &waiting.task_id);
+    if let Ok(running) = &blocked {
+        f.finished(running);
+    }
+    let error = blocked.unwrap_err();
+    assert_eq!(error.code, "AGENT_TASK_UNKNOWN");
+    assert!(error.message.contains(&other.task_id));
+    assert_eq!(get(f.data_home(), &waiting.task_id).unwrap().1, waiting);
+    let marker = f.root().join("ran.txt");
+    assert!(!marker.exists());
+
+    dismiss(f.data_home(), &other.task_id, None).unwrap();
+    let running = approve(f.data_home(), &waiting.task_id).unwrap();
+    assert_eq!(f.finished(&running).state, State::AwaitingReview);
+    assert_eq!(fs::read_to_string(marker).unwrap(), "ran\n");
+}
+
+#[test]
+fn dispatching_is_visible_before_running_and_cannot_be_approved_again() {
+    let f = Fixture::new();
+    f.agent("fake", "cat >/dev/null\necho ok", STDOUT, "");
+    let waiting = f.start("fake", Approval::Ask).expect("存下");
+    let id = &waiting.task_id;
+    let (spawned, resume) = run::dispatch_test_hook::pause_after_spawn_in(&f.root());
+    let (visible, again, denied, running_under_owner) = std::thread::scope(|scope| {
+        let first = scope.spawn(|| approve(f.data_home(), id).expect("放行"));
+        spawned
+            .recv_timeout(Duration::from_secs(5))
+            .expect("已起进程");
+        let (_, visible) = get(f.data_home(), id).expect("任务");
+        let again = approve(f.data_home(), id).expect_err("不能再次放行");
+        let denied = deny(f.data_home(), id).expect_err("不能拒绝已派发的任务");
+        let running_under_owner = running_under(f.data_home(), std::process::id());
+        resume.send(()).expect("继续");
+        f.finished(&first.join().expect("放行线程"));
+        (visible, again, denied, running_under_owner)
+    });
+    assert_eq!(visible.state, State::Dispatching);
+    assert!(!visible.state.is_finished());
+    assert_eq!(visible.owner_pid, Some(std::process::id()));
+    assert!(visible.dispatched_at_ms.is_some());
+    assert_eq!(again.code, "AGENT_TASK_STATE");
+    assert_eq!(denied.code, "AGENT_TASK_STATE");
+    assert_eq!(running_under_owner, vec![visible]);
+}
+
+#[test]
+fn a_dispatching_record_without_a_live_owner_reads_as_unknown() {
+    for owner in [Some("0000000000000000000000000000dead".into()), None] {
+        let f = Fixture::new();
+        f.agent("fake", "cat >/dev/null\necho ok", STDOUT, "");
+        let waiting = f.start("fake", Approval::Ask).expect("存下");
+        let (dir, mut task) = get(f.data_home(), &waiting.task_id).expect("任务");
+        task.state = State::Dispatching;
+        task.owner = owner;
+        task.dispatched_at_ms = Some(run::now_ms());
+        store::write(&dir, &task).expect("写");
+
+        let (_, read) = get(f.data_home(), &task.task_id).expect("任务");
+        assert_eq!(read.state, State::Unknown);
+        assert_eq!(
+            read.failure.as_deref(),
+            Some("派发结果未知：gld 在起 Agent 前后中断，进程可能已经在跑")
+        );
+        assert_eq!(store::read(&dir).expect("盘上"), read);
+        assert_eq!(
+            approve(f.data_home(), &task.task_id)
+                .expect_err("不能再次放行")
+                .code,
+            "AGENT_TASK_STATE"
+        );
+    }
+}
+
+#[test]
+fn a_failed_dispatch_write_leaves_the_task_retryable_without_spawning() {
+    let f = Fixture::new();
+    f.agent("fake", "cat >/dev/null\necho ran > ran.txt", STDOUT, "");
+    let waiting = f.start("fake", Approval::Ask).expect("存下");
+    let id = &waiting.task_id;
+    let (dir, _) = get(f.data_home(), id).expect("任务");
+    let temp = dir.join(format!("{}.tmp.{}", store::TASK_FILE, std::process::id()));
+    fs::create_dir(&temp).expect("挡住临时文件写入");
+    let result = approve(f.data_home(), id);
+    fs::remove_dir(&temp).expect("恢复写入");
+    if let Ok(running) = &result {
+        f.finished(running);
+    }
+    assert_eq!(
+        result.expect_err("写盘失败").code,
+        "AGENT_STATE_UNAVAILABLE"
+    );
+    assert_eq!(store::read(&dir).expect("盘上"), waiting);
+    assert!(!f.root().join("ran.txt").exists());
+    assert!(running_in(&f.root()).is_none());
+    let done = f.finished(&approve(f.data_home(), id).expect("重新放行"));
+    assert_eq!(done.state, State::AwaitingReview);
+    assert!(f.root().join("ran.txt").exists());
 }
 
 /// 回给审核的 diff 只有这次任务自己的改动：之前没提交的改动、没跟踪的文件不算进来（审查 §44：
