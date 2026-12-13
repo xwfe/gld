@@ -1466,15 +1466,15 @@ completion 回包每个 Plan 仍给 `task_ids`，但只从未撤销的 task 关�
 `changed_during_run` 原样报告，不拒收。必需任务的证据不是 `pass` 时进 `blockers`（结构上已报的
 问题不重复报）；`required: false` 的任务照常报告结论，不阻塞。
 
-check 要求只按命令原文（去掉首尾空白后完全相同）匹配目标下关联任务已接受的验收记录，completion
+check 要求只按处理后的命令文本（去掉首尾空白后完全相同）匹配目标下关联任务已接受的验收记录，completion
 不替你跑命令：Plan 目标看该 Plan 的 task 关联，Goal 目标看它各个 Plan 的 task 关联。只写
 `title` 没写 `command` 报 `unknown`（`CHECK_COMMAND_UNDECLARED`）；有一条在当前快照上仍成立的
 匹配记录就 `pass`（取最新那条）；匹配到的都不成立报 `fail`，`code` 取最新一条的原因；涉及的任务
 记录或事件日志读不了报 `unknown`；没有匹配记录报 `not_run`（`CHECK_NOT_RUN`）。`finish` 拒收的
 命令（非零退出、运行期间 gld 写过工作区）没有验收记录，所以匹配它的 check 只会是 `not_run`。
-验收记录里的命令原文截到 500 个字符并脱敏（像口令、token 的值换成 `[REDACTED]`），声明的命令
-先照同样处理再比，所以带密钥的命令照原样声明也能匹配；只差在被抹掉那部分的两条命令会被当成同一条。
-check 证据里不带密钥，但声明的 `command` 本身原样存进 `state.json`，`state` 和 `completion` 也原样显示，所以别把真实密钥写进 check 命令。
+验收记录的命令先截到 500 个字符再脱敏（像口令、token 的值换成 `[REDACTED]`）。声明的
+`command` 最多 500 个字符，按同样规则脱敏后才写入 `state.json` 和回包，匹配验收记录时也用这份文本。
+同目标、同标题的 check 用脱敏后的命令判断是否重复，只差在被抹掉的部分会被当成同一条。
 必需 check 不是 `pass` 时进 `blockers`，`required: false` 只报告。
 
 这次扫描有读不到的文件（权限不够等）时，`snapshot.complete` 为 `false`，指纹不覆盖那些文件，

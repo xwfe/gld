@@ -322,17 +322,14 @@ impl Assessment<'_> {
 
     /// 检查要求只按命令原文匹配目标下关联任务已接受的验收记录，不替调用方跑命令。
     fn check_evidence(&mut self, link: &PlanningLink) -> Value {
-        let Some(declared) = link
-            .command
+        let recorded = link.redacted_command();
+        let Some(command) = recorded
             .as_deref()
             .map(str::trim)
             .filter(|command| !command.is_empty())
         else {
             return evidence("unknown", Some("CHECK_COMMAND_UNDECLARED"));
         };
-        // 记录里存的是截断、脱敏后的原文，声明的命令照同样处理再比。
-        let recorded = crate::harness::recorded_command_text(declared);
-        let command = recorded.trim();
         let mut matched = Vec::new();
         let mut unreadable = None;
         for task_id in self.target_task_ids(&link.target) {

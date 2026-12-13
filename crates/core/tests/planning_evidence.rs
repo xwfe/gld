@@ -380,6 +380,89 @@ fn a_check_matches_a_command_whose_record_was_redacted() {
     assert!(!evidence.to_string().contains("abc123"), "{evidence}");
 }
 
+const CHECK_SECRETS: [(&str, &str); 4] = [
+    ("--token abc123secretvalue", "abc123secretvalue"),
+    ("Authorization: Bearer abcdef123456", "abcdef123456"),
+    ("PASSWORD=hunter2xyz", "hunter2xyz"),
+    ("https://u:pw123@host/x", "pw123"),
+];
+
+#[test]
+fn check_declarations_store_and_return_redacted_commands_that_match_evidence() {
+    let fx = fixture();
+    let state_path = fx.workspace.join(".gld/planning/state.json");
+    let plain_id = declare_check(&fx, PASSING);
+    let task = start_task(&fx.ctx);
+    let mut sessions = Vec::new();
+    let mut checks = Vec::new();
+    let long_command = format!(
+        "git -c \"example.value=PASSWORD=x {}\" --version",
+        "a".repeat(456)
+    );
+    assert_eq!(long_command.len(), 500);
+    let commands = CHECK_SECRETS.map(|(argument, secret)| {
+        (
+            format!("git -c \"example.value={argument}\" --version"),
+            secret,
+        )
+    });
+    for (command, secret) in commands.into_iter().chain([(long_command, "PASSWORD=x")]) {
+        sessions.push(session_id(&exec(&fx.ctx, &command)));
+        let args = json!({"action": "declare_requirement", "kind": "check",
+            "plan_id": fx.plan_id, "title": "check", "command": command});
+        let declared = planning(&fx, args.clone());
+        assert!(
+            !declared.to_string().contains(secret),
+            "declaration leaked {secret}"
+        );
+        assert!(declared["link"]["command"]
+            .as_str()
+            .unwrap()
+            .contains("[REDACTED]"));
+        let before = fs::read(&state_path).expect("state");
+        assert_eq!(planning(&fx, args)["link"], declared["link"]);
+        assert_eq!(fs::read(&state_path).expect("state"), before);
+        checks.push((declared["link"]["id"].as_str().unwrap().to_string(), secret));
+    }
+    let sessions = sessions.iter().map(String::as_str).collect::<Vec<_>>();
+    assert_eq!(
+        finish(&fx.ctx, &task, &sessions)["task"]["status"],
+        "completed"
+    );
+    link_task(&fx, &task);
+
+    let stored = fs::read_to_string(&state_path).expect("state");
+    let state = planning(&fx, json!({"action": "state", "plan_id": fx.plan_id}));
+    let report = completion(&fx);
+    for (id, secret) in checks {
+        assert!(!stored.contains(secret), "state.json leaked {secret}");
+        assert!(
+            !state.to_string().contains(secret),
+            "state response leaked {secret}"
+        );
+        assert!(
+            !report.to_string().contains(secret),
+            "completion leaked {secret}"
+        );
+        assert_eq!(
+            requirement_evidence(&report, &id)["status"],
+            "pass",
+            "{report}"
+        );
+    }
+    let stored_state: Value = serde_json::from_str(&stored).expect("state JSON");
+    let plain = stored_state["links"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|link| link["id"] == plain_id)
+        .unwrap();
+    assert_eq!(
+        serde_json::to_vec(&plain["command"]).unwrap(),
+        b"\"git --version\""
+    );
+}
+
 /// 快照没扫全时，本来会通过的证据不能算数：读不到的文件可能正好被改过。
 #[cfg(unix)]
 #[test]

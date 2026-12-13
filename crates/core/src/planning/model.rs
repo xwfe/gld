@@ -272,6 +272,17 @@ pub struct PlanningLink {
     pub approval: Option<WaiverApproval>,
 }
 
+impl PlanningLink {
+    pub(super) fn redacted_command(&self) -> Option<String> {
+        let mut command = self.command.clone()?;
+        if self.kind == PlanningLinkKind::Check {
+            // 占位符可能比密钥长；声明时已限制原文长度，不能再次截断。
+            crate::tools::history::redact_text(&mut command);
+        }
+        Some(command)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PlanningState {

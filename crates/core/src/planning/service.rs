@@ -824,7 +824,9 @@ impl PlanningService {
         };
         let command = command
             .map(|value| bounded_text(&value, "Check command", 500))
-            .transpose()?;
+            .transpose()?
+            .as_deref()
+            .map(crate::harness::recorded_command_text);
         let path = path
             .map(|value| bounded_text(&value, "Artifact path", 1024))
             .transpose()?;
@@ -1231,7 +1233,7 @@ fn same_requirement_key(
     }
     match kind {
         PlanningLinkKind::Check => {
-            link.title.as_deref() == title && link.command.as_deref() == command
+            link.title.as_deref() == title && link.redacted_command().as_deref() == command
         }
         PlanningLinkKind::Review => link.title.as_deref() == title,
         PlanningLinkKind::Artifact => {
