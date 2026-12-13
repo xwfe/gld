@@ -168,12 +168,13 @@ test('rebind requires explicit discard for active jobs and keeps transport recei
   const unknown = { key: 'unknown', status: 'outcome_unknown', error: 'EXECUTION_OUTCOME_UNKNOWN' };
   const pending = { key: 'pending', status: 'pending', text: '/projects' };
   const processing = { key: 'processing', status: 'processing', text: '/run previous grant' };
+  const sending = { key: 'sending', status: 'sending', reply: 'previous reply' };
   const f = await startupFixture(t, { kind: 'mcp', grant_id: 'next-grant' }, {
     gld: { grantId: 'old-grant', boundAt: 123 },
     session: { workspace: { id: 'old-project' } },
     jobs: [{ taskId: 'active-task', state: 'waiting_local_approval' }, { taskId: 'old-task', state: 'succeeded' }],
     cursor: 'saved-cursor', contextToken: 'saved-context',
-    inbox: [sent, pending, unknown, processing],
+    inbox: [sent, pending, unknown, processing, sending],
   });
   const before = await f.bytes();
   await assert.rejects(f.cli('rebind-gld'), { code: 'ACTIVE_JOBS_REMAIN', message: /active-task/ });
@@ -188,8 +189,12 @@ test('rebind requires explicit discard for active jobs and keeps transport recei
   assert.equal(state.cursor, 'saved-cursor');
   assert.equal(state.contextToken, 'saved-context');
   const failed = { status: 'failed', error: 'GLD_IDENTITY_CHANGED' };
-  assert.deepEqual(state.inbox, [sent, { ...pending, ...failed }, unknown, { ...processing, ...failed }]);
+  const interrupted = { ...processing, status: 'outcome_unknown', error: 'EXECUTION_OUTCOME_UNKNOWN' };
+  assert.deepEqual(state.inbox, [sent, { ...pending, ...failed }, unknown, interrupted, sending]);
   await assert.rejects(f.cli('run'), { code: 'HTTP_403' });
+  const recoveredSending = { ...sending, status: 'outcome_unknown', error: 'SEND_OUTCOME_UNKNOWN' };
+  assert.deepEqual((await readState(f.home)).inbox,
+    [sent, { ...pending, ...failed }, unknown, interrupted, recoveredSending]);
   assert.equal(f.calls.filter(call => call === 'list_workspaces').length, 3,
     'The pending /projects did not make a GLD call under the new grant');
 });

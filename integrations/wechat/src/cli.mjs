@@ -46,8 +46,13 @@ async function rebindGld(store, grantId, discardJobs) {
     const ids = JSON.stringify(active.map(job => job.taskId));
     throw fail('ACTIVE_JOBS_REMAIN', `仍有活动任务 ${ids}；确认放弃本地任务引用后再加 --discard-jobs。`);
   }
-  const inbox = store.state.inbox.map(entry => ['pending', 'processing'].includes(entry.status)
-    ? { ...entry, status: 'failed', error: 'GLD_IDENTITY_CHANGED' } : entry);
+  const inbox = store.state.inbox.map(entry => {
+    if (entry.status === 'processing') {
+      return { ...entry, status: 'outcome_unknown', error: 'EXECUTION_OUTCOME_UNKNOWN' };
+    }
+    if (entry.status === 'pending') return { ...entry, status: 'failed', error: 'GLD_IDENTITY_CHANGED' };
+    return entry;
+  });
   await store.save({ ...store.state, inbox, session: {}, jobs: [], gld: { grantId, boundAt: Date.now() } });
   console.log('已绑定当前 GLD 授权；原项目、任务引用和未执行消息不会交给新授权。');
 }

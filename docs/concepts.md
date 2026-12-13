@@ -2627,7 +2627,8 @@ POSIX 目录权限为 `0700`、状态及锁文件为 `0600`；Windows 仍按实�
 桥接在收发或恢复消息之前查询已认证的 `caller.grant_id`。首次启动（包括从 v1 状态升级）信任并绑定当前 token 对应的 GrantId，
 保存 v2 状态，旧桥接会拒绝读取。轮换同一 grant 的凭据不影响绑定；GLD 不返回 grant 身份或换了主体时，桥接拒绝启动。
 显式运行 `rebind-gld` 才能在原目录切换主体；同一 GrantId 不改文件。切换会清空所选项目和任务引用，
-把 `pending` / `processing` 标成 `failed`（`GLD_IDENTITY_CHANGED`），保留微信绑定、游标、回复上下文、已完成回执和未知结果。
+把 `pending` 标成 `failed`（`GLD_IDENTITY_CHANGED`）；执行中被打断的 `processing` 标成 `outcome_unknown`，不会交给新授权重放。
+切换保留微信绑定、游标、回复上下文、已完成回执和未知结果。
 活动任务需要 `--discard-jobs` 才能放弃本地引用；这不会停止 GLD 上的任务。
 状态文件承担传输恢复，不是 GLD 任务完成证据。当前实现与真实账号验收状态只看 [D21](../task_plan.md#d21微信-clawbot--ilink-桥接)。
 

@@ -6882,3 +6882,7 @@ daemon 协议、CLI 帮助、规划 schema 版本和架构图未改。未换装�
 未做：B3 主控开关与通道模式、B9 跨通道去重键、B2 会话记忆与授权裁剪、真实微信收发。
 未改架构图或架构归档分支，未操作真实 grant、换装本机二进制、重启在用守护进程或推送。
 A3.1（PR #32）合入后已变基到 `e39ddaa`；桥接保留 `dispatching` 活动状态并导出给 `rebind-gld` 共用。
+
+PR #33 Devin Review 补修：原 B1 设计在切换时把 `processing` 标成失败；GLD 可能已执行，只是桥接没收到结果。
+现在与重启恢复一致，保留为 `outcome_unknown`（`EXECUTION_OUTCOME_UNKNOWN`），不重放；`pending` 仍标成失败，
+`sending` 留给下次启动恢复，活动任务的 `--discard-jobs` 规则不变。回归用例先验证错误标成失败，修复后通过。
