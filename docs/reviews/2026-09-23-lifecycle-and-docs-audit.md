@@ -6903,3 +6903,8 @@ PR #33 Devin Review 补修：原 B1 设计在切换时把 `processing` 标成失
 - Clippy（`-D warnings`）、`cargo fmt --all -- --check`、`git diff --check`、`x86_64-pc-windows-gnu` 交叉检查（`-D warnings`）均通过。
 - `integrations/wechat`：`npm test` 76 passed / 0 failed / 0 skipped；`npm run test:gld` 1 passed / 0 failed / 0 skipped。两项均无取消或待办。
 - `scripts/gen-cli-docs.sh` 通过，`docs/cli.md` 无差异。
+
+## 187. 2026-12-13：D20-A3.1b 交接目录权限
+
+PR #34 审查发现：交接目录的父目录无访问权限时，`dismiss` 把权限错误当成目录已删除，不写审核意见就解除阻塞。
+回归用例锁住父目录，证实修复前误返回成功；现在只在目录确实不在时跳过写入，其他错误保留未知结局，恢复访问权限后可重试。

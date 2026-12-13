@@ -2433,6 +2433,7 @@ gld agent dismiss 3f2a --note "已检查项目和进程"      # 解除未知结�
 有派发时间、还没处理的 `unknown` 任务会挡住这个项目的新委派和放行，也不能用 `agent_manage action=review` 审掉。
 用原请求 ID 重试只会取回原任务，不会再起进程；没有派发时间的旧记录仍可审核，不挡新委派。
 `dismiss` 把结局未知的任务记为 `rejected`，把检查意见写到交接目录的 `review.md`；交接目录不在时只改本机记录。
+如果无法访问交接目录或写入意见，`dismiss` 会报 `AGENT_HANDOFF_UNAVAILABLE`，任务仍是 `unknown`；修好后可以重试。
 它不会停止进程。
 MCP 没有 dismiss 动作；但本机命令行区分不了人和 AI，任何能运行 `gld` 的本机进程（包括 `exec_command` 和委派 Agent）也能执行 dismiss。
 

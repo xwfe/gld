@@ -1007,6 +1007,37 @@ fn dismiss_preserves_unknown_if_review_note_cannot_be_written() {
 }
 
 #[test]
+fn dismiss_preserves_unknown_if_the_handoff_cannot_be_accessed() {
+    let f = Fixture::new();
+    let task = write_unknown_task(f.data_home(), &f.root(), Some(2));
+    let handoff = handoff_dir(&f.root(), &task.task_id);
+    fs::create_dir_all(&handoff).unwrap();
+    let parent = handoff.parent().unwrap();
+    let original = fs::metadata(parent).unwrap().permissions();
+    fs::set_permissions(parent, fs::Permissions::from_mode(0o000)).unwrap();
+    let metadata = fs::metadata(&handoff);
+    let result = metadata
+        .is_err()
+        .then(|| dismiss(f.data_home(), &task.task_id, Some("已检查")));
+    fs::set_permissions(parent, original).unwrap();
+    let Some(result) = result else { return };
+    assert_eq!(
+        metadata.unwrap_err().kind(),
+        std::io::ErrorKind::PermissionDenied
+    );
+    assert_eq!(result.unwrap_err().code, "AGENT_HANDOFF_UNAVAILABLE");
+    assert_eq!(get(f.data_home(), &task.task_id).unwrap().1, task);
+    assert!(!handoff.join("review.md").exists());
+
+    let dismissed = dismiss(f.data_home(), &task.task_id, Some("已检查")).unwrap();
+    assert_eq!(dismissed.state, State::Rejected);
+    assert_eq!(
+        fs::read_to_string(handoff.join("review.md")).unwrap(),
+        "# 审核：dismiss\n\n已检查\n"
+    );
+}
+
+#[test]
 fn dispatching_is_visible_before_running_and_cannot_be_approved_again() {
     let f = Fixture::new();
     f.agent("fake", "cat >/dev/null\necho ok", STDOUT, "");
