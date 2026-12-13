@@ -6860,3 +6860,5 @@ daemon 协议、CLI 帮助、规划 schema 版本和架构图未改。未换装�
 预审补修：共用启动路径在占用项目之前也查未处理的 `unknown`，挡住已经在等放行的任务。假 Agent 用例先确认修复前能错误放行；修复后返回 `AGENT_TASK_UNKNOWN`，等放行记录不变、脚本未启动，dismiss 后才可放行并跑完。运行中失联现在写“结果未知：gld 在 Agent 运行期间中断，进程可能仍在跑”，派发中仍用原说明；运行记录断言先失败后通过。
 
 补修后门禁（全新隔离 `GLD_HOME`、串行）：`agents::` 36 passed、`daemon_contract` 7 passed、`agent_delegation` 10 passed，均 0 failed。`cargo test --workspace --all-targets --locked` 为 79 个目标 / 1692 passed / 0 failed / 0 ignored，其中 `install_script` 13 passed / 0 failed；Clippy（`-D warnings`）、fmt、`git diff --check b6ef2ea..HEAD` 和 Windows GNU 交叉检查均通过。WeChat `npm test` 68 passed / 0 failed / 0 skipped，`npm run test:gld` 1 passed / 0 failed / 0 skipped；重跑 `scripts/gen-cli-docs.sh` 后工作区干净。
+
+变基到 A1.4 修复合并后的 `cb875fb`：A3.1 的代码、测试和脚本补丁不变，§183 保留，本节仍为 §184。全新隔离 `GLD_HOME` 串行重跑：`cargo test --workspace --all-targets --locked` 为 79 个目标 / 1698 passed / 0 failed / 0 ignored，含 `install_script` 13 passed / 0 failed；Clippy（`-D warnings`）、fmt、`git diff --check cb875fb..HEAD` 和 Windows GNU 交叉检查均通过。WeChat `npm test` 68 passed / 0 failed / 0 skipped，`npm run test:gld` 1 passed / 0 failed / 0 skipped；重跑 `scripts/gen-cli-docs.sh` 后工作区干净。
