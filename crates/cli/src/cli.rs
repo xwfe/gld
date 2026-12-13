@@ -262,13 +262,14 @@ pub enum Command {
     #[command(subcommand, verbatim_doc_comment)]
     Grant(GrantCmd),
 
-    /// 委派给本机 Agent 的任务：看、放行、拒绝、停（AI 用 agent_manage 发起）
+    /// 委派给本机 Agent 的任务：看、放行、拒绝、停、解除未知结局（AI 用 agent_manage 发起）
     ///
     ///   gld agent ls              所有项目的委派：跑到哪、哪些等你放行、哪些等审核
     ///   gld agent show 3f2a       一个任务的提示、recap、改了哪些文件、这次的 diff
     ///   gld agent approve 3f2a    ask 档下放行（任务 id 给前 4 位以上就行）
     ///   gld agent deny 3f2a       拒掉
     ///   gld agent stop 3f2a       停掉在跑的
+    ///   gld agent dismiss 3f2a    在本机检查项目和进程后，解除未知结局造成的委派阻塞
     ///
     /// 项目要先开：gld set <项目> agent-delegation=ask（或 auto）。Agent 是全权跑的
     /// （能动你账号能动的一切），做完交回 AI 审核。怎么用、风险在哪见
@@ -1424,6 +1425,29 @@ pub struct HubSetArgs {
 
 // ----------------------------------------------------------------- agent
 
+#[cfg(test)]
+mod agent_tests {
+    use super::*;
+
+    #[test]
+    fn dismiss_parses_a_task_id_and_optional_note() {
+        let base = ["gld", "agent", "dismiss", "3f2a"];
+        for note in [None, Some("checked locally")] {
+            let cli = Cli::try_parse_from(
+                base.into_iter()
+                    .chain(note.into_iter().flat_map(|note| ["--note", note])),
+            )
+            .unwrap();
+            let Command::Agent(AgentCmd::Dismiss { task, note: parsed }) = cli.command else {
+                panic!("expected agent dismiss");
+            };
+            assert_eq!(task, "3f2a");
+            assert_eq!(parsed.as_deref(), note);
+        }
+        assert!(Cli::try_parse_from(["gld", "agent", "dismiss"]).is_err());
+    }
+}
+
 #[derive(Debug, Subcommand)]
 pub enum AgentCmd {
     /// 所有项目的委派任务，新的在前
@@ -1458,6 +1482,14 @@ pub enum AgentCmd {
     Deny {
         #[arg(value_name = "TASK")]
         task: String,
+    },
+    /// 在本机检查项目和进程后，解除未知结局造成的委派阻塞；不会停止进程
+    Dismiss {
+        #[arg(value_name = "TASK")]
+        task: String,
+        /// 记录检查结果
+        #[arg(long)]
+        note: Option<String>,
     },
     /// 停掉在跑的（或作废还在等放行的）
     Stop {

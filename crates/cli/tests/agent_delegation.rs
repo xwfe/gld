@@ -119,6 +119,82 @@ echo 'data-home-filtered'"#,
 }
 
 #[test]
+fn unknown_dispatch_blocks_restarts_until_dismissed_locally() {
+    let env = Env::new();
+    agent(&env, "fake", "echo ran >> ran.txt\necho ok");
+    project(&env);
+    env.ok(&["set", "it", "agent-delegation=ask"]);
+    let keyed = [
+        "action=start",
+        "agent=fake",
+        "prompt=first",
+        "client_request_id=retry",
+    ];
+    let first = manage(&env, &keyed);
+    let id = first["task_id"].as_str().expect("task id");
+    let cannot_dismiss = env.gld(&["agent", "dismiss", id]);
+    let root = gld_core::agents::store::root(env.home.path());
+    let dir = gld_core::agents::store::find(&root, id).unwrap();
+    let mut task = gld_core::agents::store::read(&dir).unwrap();
+    task.state = gld_core::agents::store::State::Dispatching;
+    task.owner = Some("0000000000000000000000000000dead".into());
+    task.dispatched_at_ms = Some(task.created_at_ms);
+    gld_core::agents::store::write(&dir, &task).unwrap();
+
+    let retried = manage(&env, &keyed);
+    assert_eq!(retried["task_id"], id, "{retried}");
+    assert_eq!(retried["state"], "unknown", "{retried}");
+    assert!(!env.project.path().join("ran.txt").exists());
+
+    let next = ["action=start", "agent=fake", "prompt=second"];
+    let blocked = manage(&env, &next);
+    assert_eq!(blocked["error"]["code"], "AGENT_TASK_UNKNOWN", "{blocked}");
+    assert!(
+        blocked["summary"].as_str().unwrap().contains(id),
+        "{blocked}"
+    );
+    let reviewed = manage(
+        &env,
+        &["action=review", &format!("task_id={id}"), "verdict=reject"],
+    );
+    assert_eq!(
+        reviewed["error"]["code"], "AGENT_TASK_UNKNOWN",
+        "{reviewed}"
+    );
+    assert!(retried["next_action"]
+        .as_str()
+        .unwrap()
+        .contains("gld agent dismiss"));
+    assert!(!cannot_dismiss.status.success());
+    assert!(String::from_utf8_lossy(&cannot_dismiss.stderr).contains("AGENT_TASK_STATE"));
+
+    let dismissed = env.ok(&[
+        "--json",
+        "agent",
+        "dismiss",
+        id,
+        "--note",
+        "checked locally",
+    ]);
+    let dismissed: Value = serde_json::from_str(&dismissed).unwrap();
+    assert_eq!(dismissed["state"], "rejected");
+    assert_eq!(dismissed["review"]["verdict"], "dismiss");
+    assert_eq!(dismissed["review"]["note"], "checked locally");
+    let review = env
+        .project
+        .path()
+        .join(".gld/handoff")
+        .join(id)
+        .join("review.md");
+    assert!(std::fs::read_to_string(review)
+        .unwrap()
+        .contains("checked locally"));
+    let next = manage(&env, &next);
+    assert_eq!(next["state"], "waiting_local_approval", "{next}");
+    assert_ne!(next["task_id"], id);
+}
+
+#[test]
 fn ask_mode_goes_from_approval_to_review() {
     let env = Env::new();
     agent(

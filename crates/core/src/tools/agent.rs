@@ -289,6 +289,9 @@ fn present(mut detail: TaskDetail) -> Value {
                 "Review it yourself. {diff} git_diff compares with HEAD and also shows any earlier uncommitted changes.{committed} Run the relevant tests with exec_command, then agent_manage action=review task_id={id} verdict=accept|reject note=\"what you checked\". The agent's own claims are not evidence."
             )
         }
+        State::Unknown => format!(
+            "The outcome is unknown and the agent may still be running. Ask the user to inspect the project and processes locally, then run `gld agent dismiss {id}`. Do not restart the same work."
+        ),
         State::Rejected => "Rejected. To continue, start a new task whose prompt or brief includes the review note.".to_string(),
         _ => "Nothing to do for this task.".to_string(),
     };
@@ -359,7 +362,10 @@ fn string_arg<'a>(args: &'a Value, key: &str) -> Result<&'a str, WorkspaceError>
 fn convert(error: AgentError) -> WorkspaceError {
     let category = match error.code {
         "INVALID_ARGUMENT" | "AGENT_UNKNOWN" | "AGENT_APPROVAL_UNSUPPORTED" => "argument",
-        "AGENT_TASK_RUNNING" | "AGENT_TASK_STATE" | "AGENT_REQUEST_CONFLICT" => "conflict",
+        "AGENT_TASK_RUNNING"
+        | "AGENT_TASK_STATE"
+        | "AGENT_REQUEST_CONFLICT"
+        | "AGENT_TASK_UNKNOWN" => "conflict",
         "AGENT_TASK_NOT_FOUND" | "AGENT_TASK_AMBIGUOUS" | "AGENT_DIFF_UNAVAILABLE" => "not_found",
         _ => "runtime",
     };

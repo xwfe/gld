@@ -210,6 +210,14 @@ pub fn start(request: StartRequest<'_>) -> Result<AgentTask, AgentError> {
     let (model, effort) = profile
         .resolve(request.model, request.effort)
         .map_err(|message| AgentError::new("INVALID_ARGUMENT", message))?;
+    if let Some(task) = store::list(&agents_root, Some(&project_id))
+        .into_iter()
+        .filter(|(_, task)| task.state.is_active() || task.state == State::Unknown)
+        .map(|(dir, task)| settle(&agents_root, &dir, task))
+        .find(is_unresolved_unknown)
+    {
+        return Err(unknown_outcome(&task));
+    }
     if let Some(other) = running_in(&root) {
         return Err(busy(&other));
     }
@@ -432,6 +440,38 @@ pub fn deny(data_home: &Path, task_id: &str) -> Result<AgentTask, AgentError> {
     Ok(task)
 }
 
+/// 本机确认不再等待结局；不尝试停止进程。
+pub fn dismiss(
+    data_home: &Path,
+    task_id: &str,
+    note: Option<&str>,
+) -> Result<AgentTask, AgentError> {
+    let (dir, mut task) = get(data_home, task_id)?;
+    if task.state != State::Unknown {
+        return Err(not_in_state(&task, "结局未知"));
+    }
+    let note = note.unwrap_or_default();
+    let handoff = handoff_dir(Path::new(&task.workspace_root), &task.task_id);
+    store::write_private(
+        &handoff.join("review.md"),
+        &format!("# 审核：dismiss\n\n{note}\n"),
+    )
+    .map_err(|error| {
+        AgentError::new(
+            "AGENT_HANDOFF_UNAVAILABLE",
+            format!("审核意见写不进去：{error}"),
+        )
+    })?;
+    task.state = State::Rejected;
+    task.review = Some(Review {
+        verdict: "dismiss".into(),
+        note: note.into(),
+        at_ms: run::now_ms(),
+    });
+    save(&dir, &task)?;
+    Ok(task)
+}
+
 /// 叫停：在跑的停进程（异步收尾，状态稍后变成 stopped）；还在等放行的直接作废。
 pub fn stop(data_home: &Path, task_id: &str) -> Result<AgentTask, AgentError> {
     let (dir, mut task) = get(data_home, task_id)?;
@@ -478,6 +518,9 @@ pub fn review(
     note: &str,
 ) -> Result<AgentTask, AgentError> {
     let (dir, mut task) = get(data_home, task_id)?;
+    if is_unresolved_unknown(&task) {
+        return Err(unknown_outcome(&task));
+    }
     let state = match verdict {
         "accept" => State::Accepted,
         "reject" => State::Rejected,
@@ -606,6 +649,20 @@ fn not_in_state(task: &AgentTask, wanted: &str) -> AgentError {
             "任务 {} 现在是 {}，要{wanted}才行",
             task.task_id,
             task.state.as_str()
+        ),
+    )
+}
+
+fn is_unresolved_unknown(task: &AgentTask) -> bool {
+    task.state == State::Unknown && task.dispatched_at_ms.is_some() && task.review.is_none()
+}
+
+fn unknown_outcome(task: &AgentTask) -> AgentError {
+    AgentError::new(
+        "AGENT_TASK_UNKNOWN",
+        format!(
+            "委派任务 {id} 的结局未知，Agent 进程可能仍在跑。请在本机检查项目和进程，确认后运行 gld agent dismiss {id}；不要重起同一工作",
+            id = task.task_id
         ),
     )
 }

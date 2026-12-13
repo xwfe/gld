@@ -42,6 +42,16 @@ pub async fn run(ctx: &mut Ctx, command: AgentCmd) -> CliResult {
                 .await?;
             done(ctx, &task, "已拒")
         }
+        AgentCmd::Dismiss { task, note } => {
+            let task: AgentTask = ctx
+                .backend
+                .call_typed(Request::DismissAgentTask {
+                    task_id: task,
+                    note,
+                })
+                .await?;
+            done(ctx, &task, "已解除委派阻塞（未停止进程）")
+        }
         AgentCmd::Stop { task } => {
             let task: AgentTask = ctx
                 .backend

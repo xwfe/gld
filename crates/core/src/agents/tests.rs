@@ -901,6 +901,30 @@ fn a_running_record_without_a_live_owner_reads_as_unknown() {
         State::Unknown,
         "要写回去"
     );
+    assert!(f.start("fake", Approval::Ask).is_ok());
+    assert_eq!(
+        review(f.data_home(), &waiting.task_id, "reject", "旧任务")
+            .unwrap()
+            .state,
+        State::Rejected
+    );
+}
+
+#[test]
+fn a_running_record_with_a_dispatch_time_blocks_new_requests_after_owner_loss() {
+    let f = Fixture::new();
+    f.agent("fake", "cat >/dev/null\necho ok", STDOUT, "");
+    let waiting = f.start("fake", Approval::Ask).unwrap();
+    let (dir, mut task) = get(f.data_home(), &waiting.task_id).unwrap();
+    task.state = State::Running;
+    task.owner = Some("0000000000000000000000000000dead".into());
+    task.dispatched_at_ms = Some(run::now_ms());
+    store::write(&dir, &task).unwrap();
+
+    let result = f.start("fake", Approval::Ask);
+    assert_eq!(result.unwrap_err().code, "AGENT_TASK_UNKNOWN");
+    assert_eq!(store::read(&dir).unwrap().state, State::Unknown);
+    assert_eq!(list(f.data_home(), None).len(), 1);
 }
 
 #[test]
@@ -934,9 +958,9 @@ fn dispatching_is_visible_before_running_and_cannot_be_approved_again() {
 
 #[test]
 fn a_dispatching_record_without_a_live_owner_reads_as_unknown() {
-    let f = Fixture::new();
-    f.agent("fake", "cat >/dev/null\necho ok", STDOUT, "");
     for owner in [Some("0000000000000000000000000000dead".into()), None] {
+        let f = Fixture::new();
+        f.agent("fake", "cat >/dev/null\necho ok", STDOUT, "");
         let waiting = f.start("fake", Approval::Ask).expect("存下");
         let (dir, mut task) = get(f.data_home(), &waiting.task_id).expect("任务");
         task.state = State::Dispatching;

@@ -2397,6 +2397,7 @@ gld set api agents=codex,claude       # AI 只能委派给这几家（填你有�
 gld agent ls                         # 发起了哪些、哪些在等你放行、哪些在等审核
 gld agent approve 3f2a               # 放行（任务 id 给前 4 位以上就行）；deny 拒掉，stop 停掉
 gld agent approve 3f2a --agent claude --effort high   # 放行时换 Agent、模型（--model）、推理强度
+gld agent dismiss 3f2a --note "已检查项目和进程"      # 解除未知结局造成的委派阻塞（--note 可省）
 ```
 
 一次委派是这样走的：
@@ -2419,7 +2420,12 @@ gld agent approve 3f2a --agent claude --effort high   # 放行时换 Agent、模
 | `waiting_local_approval`（等你放行） | 在本机用 `gld agent approve` 放行，或用 `gld agent deny` 拒绝。 |
 | `dispatching`（派发中）、`running`（在跑） | 用 `agent_manage action=wait` 等结果，不用再放行。 |
 | `awaiting_review`（等审核） | 检查改动、跑测试，再给审核结论。 |
-| `unknown`（结局不知道） | 起它的 gld 已中断，Agent 可能仍在跑。先在本机检查进程和项目；这条记录不能再放行。 |
+| `unknown`（结局不知道） | 起它的 gld 已中断，Agent 可能仍在跑。不要重起同一工作；先在本机检查项目和进程，再用 `gld agent dismiss <id>`。 |
+
+有派发时间、还没处理的 `unknown` 任务会挡住这个项目的新委派，也不能用 `agent_manage action=review` 审掉。
+用原请求 ID 重试只会取回原任务，不会再起进程；没有派发时间的旧记录仍可审核，不挡新委派。
+`dismiss` 把结局未知的任务记为 `rejected`，把检查意见写到交接目录的 `review.md`，不会停止进程。
+MCP 没有 dismiss 动作；但本机命令行区分不了人和 AI，任何能运行 `gld` 的本机进程（包括 `exec_command` 和委派 Agent）也能执行 dismiss。
 
 重试同一次 `agent_manage action=start` 时，带上原来的 `client_request_id`。同一个项目里，同一个调用方用同一个 ID 和同样的参数重试，
 只会拿到原任务，并发提交也一样。提示只比较去掉首尾空白后的文字；模型、推理强度和超时按你提交的值比较，没填的字段不会受档案默认值变化影响。
@@ -2428,6 +2434,7 @@ gld agent approve 3f2a --agent claude --effort high   # 放行时换 Agent、模
 | 报错 | 怎么做 |
 | --- | --- |
 | `AGENT_REQUEST_CONFLICT` | 这个 ID 已用于不同内容，没有创建新任务。重试请用原参数；要发起不同的委派就换一个 ID。 |
+| `AGENT_TASK_UNKNOWN` | 委派结局未知，Agent 可能仍在跑。按报错里的任务 ID 先在本机检查项目和进程，再执行 `gld agent dismiss <id>`。 |
 
 ### 交回审核时，AI 拿到什么
 

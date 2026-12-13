@@ -83,7 +83,7 @@ impl State {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Review {
-    /// accept / reject
+    /// accept / reject / dismiss
     pub verdict: String,
     pub note: String,
     pub at_ms: u64,

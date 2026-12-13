@@ -73,6 +73,17 @@ fn planning_and_prune_keep_existing_state_spellings() {
 }
 
 #[test]
+fn dismiss_agent_task_uses_the_version_22_daemon_contract() {
+    assert_eq!(PROTOCOL_VERSION, 22);
+    for input in [
+        json!({"op":"dismiss_agent_task","task_id":"task"}),
+        json!({"op":"dismiss_agent_task","task_id":"task","note":"checked"}),
+    ] {
+        canonical_request(input.clone(), input);
+    }
+}
+
+#[test]
 fn optional_overrides_and_flags_keep_omission_rules() {
     canonical_request(
         json!({"op":"approve_agent_task","task_id":"task"}),
