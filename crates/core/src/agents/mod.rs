@@ -512,7 +512,7 @@ pub fn review(
     note: &str,
 ) -> Result<AgentTask, AgentError> {
     let (dir, mut task) = get(data_home, task_id)?;
-    if is_unresolved_unknown(&task) {
+    if task.is_unresolved_unknown() {
         return Err(unknown_outcome(&task));
     }
     let state = match verdict {
@@ -647,16 +647,12 @@ fn not_in_state(task: &AgentTask, wanted: &str) -> AgentError {
     )
 }
 
-fn is_unresolved_unknown(task: &AgentTask) -> bool {
-    task.state == State::Unknown && task.dispatched_at_ms.is_some() && task.review.is_none()
-}
-
 fn check_unknown_outcome(agents_root: &Path, project_id: &str) -> Result<(), AgentError> {
     if let Some(task) = store::list(agents_root, Some(project_id))
         .into_iter()
         .filter(|(_, task)| task.state.is_active() || task.state == State::Unknown)
         .map(|(dir, task)| settle(agents_root, &dir, task))
-        .find(is_unresolved_unknown)
+        .find(AgentTask::is_unresolved_unknown)
     {
         return Err(unknown_outcome(&task));
     }
@@ -786,3 +782,27 @@ fn compose_prompt(prompt: &str, task_id: &str, handoff: &str, has_brief: bool) -
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+pub(crate) fn write_unknown_task(
+    data_home: &Path,
+    workspace: &Path,
+    dispatched_at_ms: Option<u64>,
+) -> AgentTask {
+    let task: AgentTask = serde_json::from_value(serde_json::json!({
+        "task_id": uuid::Uuid::new_v4().to_string(),
+        "project_id": crate::tools::runs::project_id(workspace),
+        "workspace_root": workspace,
+        "workspace_name": "test",
+        "agent": "fake",
+        "caller": "local",
+        "prompt_preview": "test",
+        "state": "unknown",
+        "created_at_ms": 1,
+        "dispatched_at_ms": dispatched_at_ms
+    }))
+    .unwrap();
+    let dir = store::task_dir(&store::root(data_home), &task.project_id, &task.task_id);
+    store::write(&dir, &task).unwrap();
+    task
+}
