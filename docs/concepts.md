@@ -2422,7 +2422,7 @@ gld agent dismiss 3f2a --note "已检查项目和进程"      # 解除未知结�
 | `awaiting_review`（等审核） | 检查改动、跑测试，再给审核结论。 |
 | `unknown`（结局不知道） | 起它的 gld 已中断，Agent 可能仍在跑。不要重起同一工作；先在本机检查项目和进程，再用 `gld agent dismiss <id>`。 |
 
-有派发时间、还没处理的 `unknown` 任务会挡住这个项目的新委派，也不能用 `agent_manage action=review` 审掉。
+有派发时间、还没处理的 `unknown` 任务会挡住这个项目的新委派和放行，也不能用 `agent_manage action=review` 审掉。
 用原请求 ID 重试只会取回原任务，不会再起进程；没有派发时间的旧记录仍可审核，不挡新委派。
 `dismiss` 把结局未知的任务记为 `rejected`，把检查意见写到交接目录的 `review.md`，不会停止进程。
 MCP 没有 dismiss 动作；但本机命令行区分不了人和 AI，任何能运行 `gld` 的本机进程（包括 `exec_command` 和委派 Agent）也能执行 dismiss。

@@ -210,14 +210,7 @@ pub fn start(request: StartRequest<'_>) -> Result<AgentTask, AgentError> {
     let (model, effort) = profile
         .resolve(request.model, request.effort)
         .map_err(|message| AgentError::new("INVALID_ARGUMENT", message))?;
-    if let Some(task) = store::list(&agents_root, Some(&project_id))
-        .into_iter()
-        .filter(|(_, task)| task.state.is_active() || task.state == State::Unknown)
-        .map(|(dir, task)| settle(&agents_root, &dir, task))
-        .find(is_unresolved_unknown)
-    {
-        return Err(unknown_outcome(&task));
-    }
+    check_unknown_outcome(&agents_root, &project_id)?;
     if let Some(other) = running_in(&root) {
         return Err(busy(&other));
     }
@@ -400,6 +393,7 @@ fn launch(
 ) -> Result<AgentTask, AgentError> {
     check_approval(data_home, &profile, &task.agent_approval)?;
     let agents_root = store::root(data_home);
+    check_unknown_outcome(&agents_root, &task.project_id)?;
     let owner = crate::tools::runs::take_owner_lock(&agents_root, |_| {}).ok_or_else(|| {
         AgentError::new(
             "AGENT_STATE_UNAVAILABLE",
@@ -655,6 +649,18 @@ fn not_in_state(task: &AgentTask, wanted: &str) -> AgentError {
 
 fn is_unresolved_unknown(task: &AgentTask) -> bool {
     task.state == State::Unknown && task.dispatched_at_ms.is_some() && task.review.is_none()
+}
+
+fn check_unknown_outcome(agents_root: &Path, project_id: &str) -> Result<(), AgentError> {
+    if let Some(task) = store::list(agents_root, Some(project_id))
+        .into_iter()
+        .filter(|(_, task)| task.state.is_active() || task.state == State::Unknown)
+        .map(|(dir, task)| settle(agents_root, &dir, task))
+        .find(is_unresolved_unknown)
+    {
+        return Err(unknown_outcome(&task));
+    }
+    Ok(())
 }
 
 fn unknown_outcome(task: &AgentTask) -> AgentError {

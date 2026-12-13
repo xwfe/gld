@@ -928,6 +928,40 @@ fn a_running_record_with_a_dispatch_time_blocks_new_requests_after_owner_loss() 
 }
 
 #[test]
+fn unresolved_dispatch_blocks_approval_until_dismissed() {
+    let f = Fixture::new();
+    f.agent(
+        "fake",
+        "cat >/dev/null\necho ran > ran.txt\necho ok",
+        STDOUT,
+        "",
+    );
+    let waiting = f.start("fake", Approval::Ask).unwrap();
+    let other = f.start("fake", Approval::Ask).unwrap();
+    let (dir, mut task) = get(f.data_home(), &other.task_id).unwrap();
+    task.state = State::Dispatching;
+    task.owner = Some("0000000000000000000000000000dead".into());
+    task.dispatched_at_ms = Some(run::now_ms());
+    store::write(&dir, &task).unwrap();
+
+    let blocked = approve(f.data_home(), &waiting.task_id);
+    if let Ok(running) = &blocked {
+        f.finished(running);
+    }
+    let error = blocked.unwrap_err();
+    assert_eq!(error.code, "AGENT_TASK_UNKNOWN");
+    assert!(error.message.contains(&other.task_id));
+    assert_eq!(get(f.data_home(), &waiting.task_id).unwrap().1, waiting);
+    let marker = f.root().join("ran.txt");
+    assert!(!marker.exists());
+
+    dismiss(f.data_home(), &other.task_id, None).unwrap();
+    let running = approve(f.data_home(), &waiting.task_id).unwrap();
+    assert_eq!(f.finished(&running).state, State::AwaitingReview);
+    assert_eq!(fs::read_to_string(marker).unwrap(), "ran\n");
+}
+
+#[test]
 fn dispatching_is_visible_before_running_and_cannot_be_approved_again() {
     let f = Fixture::new();
     f.agent("fake", "cat >/dev/null\necho ok", STDOUT, "");
