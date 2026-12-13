@@ -590,7 +590,7 @@ fn agent_manage_schema() -> Value {
             "effort": { "type": "string", "minLength": 1, "maxLength": 32, "description": "start: optional reasoning effort to propose (only where effort_choice=true; one of that agent's efforts when listed). Leave it out to use the agent's default." },
             "prompt": { "type": "string", "minLength": 1, "maxLength": 65536, "description": "start: the task for the agent. The server adds a short note after it: where the handoff directory is, a request for a final recap, and not to commit." },
             "brief": { "type": "string", "description": "start: optional background, constraints and acceptance criteria; written to .gld/handoff/<task>/brief.md and the agent is told to read it first." },
-            "client_request_id": { "type": "string", "minLength": 1, "maxLength": 128, "description": "start: idempotency key; repeating it returns the same task instead of starting another." },
+            "client_request_id": { "type": "string", "minLength": 1, "maxLength": 128, "description": "start: retry the same request with this key to get the original task. Change the key for a different request, or GLD returns AGENT_REQUEST_CONFLICT." },
             "timeout_minutes": { "type": "integer", "minimum": 1, "maximum": 120, "default": 30, "description": "start: stop the agent after this long." },
             "task_id": { "type": "string", "minLength": 4, "description": "status / wait / diff / review / stop: the task id (a unique prefix of at least 4 characters also works)." },
             "wait_seconds": { "type": "integer", "minimum": 0, "maximum": 30, "default": 30, "description": "wait: return as soon as the task leaves running, or after this many seconds." },

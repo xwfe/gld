@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use gld_runtime::runs::{create_private_dir, create_private_file};
 
 pub const TASK_FILE: &str = "task.json";
+pub const REQUESTS_LOCK: &str = ".requests.lock";
 pub const PROMPT_FILE: &str = "prompt.md";
 pub const STDOUT_FILE: &str = "stdout.log";
 pub const STDERR_FILE: &str = "stderr.log";
@@ -103,6 +104,8 @@ pub struct AgentTask {
     pub grant: Option<TaskGrant>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_request_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_digest: Option<String>,
     /// 用户给的提示，脱敏后最多 2 KB，给人看。全文在 `prompt.md`。
     pub prompt_preview: String,
     /// 按哪一档放权跑：all（一键批准所有操作）| self（Agent 自行判断）。发起时按项目的 `agent-approval` 定下来，
@@ -301,6 +304,7 @@ mod tests {
             caller: "local".into(),
             grant: None,
             client_request_id: None,
+            request_digest: None,
             prompt_preview: "fix".into(),
             agent_approval: "all".into(),
             model: String::new(),

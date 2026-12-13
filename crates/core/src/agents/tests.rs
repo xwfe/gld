@@ -82,7 +82,17 @@ impl Fixture {
         client_request_id: Option<&str>,
         agent_approval: &str,
     ) -> Result<AgentTask, AgentError> {
-        start(StartRequest {
+        start(self.request(agent, approval, client_request_id, agent_approval))
+    }
+
+    fn request<'a>(
+        &'a self,
+        agent: &'a str,
+        approval: Approval,
+        client_request_id: Option<&'a str>,
+        agent_approval: &'a str,
+    ) -> StartRequest<'a> {
+        StartRequest {
             data_home: self.data_home(),
             workspace_root: self.project.path(),
             workspace_name: "demo",
@@ -97,7 +107,7 @@ impl Fixture {
             model: None,
             effort: None,
             timeout_minutes: None,
-        })
+        }
     }
 
     /// auto 档起一个，带上 AI 提议的模型和推理强度。
@@ -473,6 +483,105 @@ fn the_same_client_request_id_returns_the_same_task() {
         .expect("同一个");
     assert_eq!(first.task_id, again.task_id);
     assert_eq!(list(f.data_home(), None).len(), 1);
+}
+
+#[test]
+fn concurrent_keyed_starts_wait_for_the_project_lock_and_share_one_task() {
+    let f = Fixture::new();
+    f.agent("fake", "cat >/dev/null\necho ok", STDOUT, "");
+    let project = store::root(f.data_home()).join(crate::tools::runs::project_id(&f.root()));
+    fs::create_dir_all(&project).unwrap();
+    let lock = fs::File::create(project.join(store::REQUESTS_LOCK)).unwrap();
+    fs2::FileExt::lock_exclusive(&lock).unwrap();
+    let barrier = std::sync::Barrier::new(3);
+    let (send, receive) = std::sync::mpsc::channel();
+    let (while_locked, first, second) = std::thread::scope(|scope| {
+        for _ in 0..2 {
+            scope.spawn(|| {
+                barrier.wait();
+                send.send(f.start_with("fake", Approval::Ask, Some("shared")))
+                    .unwrap();
+            });
+        }
+        barrier.wait();
+        let while_locked = receive.recv_timeout(Duration::from_millis(200));
+        drop(lock);
+        let first = match while_locked.as_ref() {
+            Ok(result) => result.clone(),
+            Err(_) => receive.recv_timeout(Duration::from_secs(5)).unwrap(),
+        };
+        let second = receive.recv_timeout(Duration::from_secs(5)).unwrap();
+        (while_locked, first.unwrap(), second.unwrap())
+    });
+    assert_eq!(
+        while_locked,
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+    );
+    assert_eq!(first.task_id, second.task_id);
+    assert_eq!(store::list(&store::root(f.data_home()), None).len(), 1);
+    assert_eq!(
+        fs::read_dir(project)
+            .unwrap()
+            .filter(|e| e.as_ref().unwrap().file_type().unwrap().is_dir())
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn reusing_a_request_id_with_different_content_conflicts() {
+    let f = Fixture::new();
+    f.agent("fake", "cat >/dev/null\necho ok", STDOUT, "");
+    let request = || f.request("fake", Approval::Ask, Some("req"), "all");
+    let first = start(request()).unwrap();
+    for changed in [
+        StartRequest {
+            prompt: "不同的提示",
+            ..request()
+        },
+        StartRequest {
+            timeout_minutes: Some(DEFAULT_TIMEOUT_MINUTES),
+            ..request()
+        },
+    ] {
+        let error = start(changed).unwrap_err();
+        assert_eq!(error.code, "AGENT_REQUEST_CONFLICT");
+    }
+    let padded = format!("  {}\n", request().prompt);
+    assert_eq!(
+        start(StartRequest {
+            prompt: &padded,
+            ..request()
+        })
+        .unwrap(),
+        first
+    );
+    assert_eq!(list(f.data_home(), None), vec![first]);
+}
+
+#[test]
+fn a_legacy_record_without_a_request_digest_still_matches_its_key() {
+    let f = Fixture::new();
+    f.agent("fake", "cat >/dev/null\necho ok", STDOUT, "");
+    let request = || f.request("fake", Approval::Ask, Some("legacy"), "all");
+    let original = start(request()).unwrap();
+    let (dir, _) = get(f.data_home(), &original.task_id).unwrap();
+    let path = dir.join(store::TASK_FILE);
+    let mut record: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert!(record
+        .as_object_mut()
+        .unwrap()
+        .remove("request_digest")
+        .is_some());
+    fs::write(path, serde_json::to_vec(&record).unwrap()).unwrap();
+    let legacy = start(StartRequest {
+        prompt: "不同的提示",
+        ..request()
+    })
+    .unwrap();
+    assert_eq!(legacy.task_id, original.task_id);
+    assert_eq!(legacy.request_digest, None);
+    assert_eq!(list(f.data_home(), None), vec![legacy]);
 }
 
 #[test]

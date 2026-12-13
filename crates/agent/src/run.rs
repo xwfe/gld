@@ -760,6 +760,7 @@ mod tests {
             caller: "local".into(),
             grant: None,
             client_request_id: None,
+            request_digest: None,
             prompt_preview: String::new(),
             agent_approval: "all".into(),
             model: String::new(),

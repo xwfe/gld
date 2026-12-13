@@ -22,6 +22,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use fs2::FileExt;
+use sha2::{Digest, Sha256};
+
 use profile::AgentProfile;
 use store::{AgentTask, Review, State};
 
@@ -31,7 +34,6 @@ pub use run::{interrupt_all, live_count, running_in};
 pub const PROMPT_MAX_BYTES: usize = 64 * 1024;
 /// 交接报告最多回多少字节。
 pub const REPORT_MAX_BYTES: usize = 64 * 1024;
-pub const MAX_TIMEOUT_MINUTES: u64 = 120;
 /// ask 档等多久没人放行就作废。
 pub const APPROVAL_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -110,6 +112,37 @@ fn find_profile(data_home: &Path, agent: &str) -> Result<AgentProfile, AgentErro
     })
 }
 
+fn lock_requests(project_dir: &Path) -> std::io::Result<fs::File> {
+    gld_runtime::runs::create_private_dir(project_dir)?;
+    let mut options = fs::OpenOptions::new();
+    options.create(true).truncate(false).read(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let file = options.open(project_dir.join(store::REQUESTS_LOCK))?;
+    FileExt::lock_exclusive(&file)?;
+    Ok(file)
+}
+
+fn request_digest(request: &StartRequest<'_>, prompt: &str, agent_approval: &str) -> String {
+    let canonical = serde_json::json!({
+        "agent": request.agent,
+        "agent_approval": agent_approval,
+        "approval": match request.approval {
+            Approval::Ask => "ask",
+            Approval::Auto => "auto",
+        },
+        "brief": request.brief,
+        "effort": request.effort,
+        "model": request.model,
+        "prompt": prompt,
+        "timeout_minutes": request.timeout_minutes,
+    });
+    format!("{:x}", Sha256::digest(canonical.to_string()))
+}
+
 /// 发起一个委派。auto 档直接起；ask 档存下来等本机放行。
 pub fn start(request: StartRequest<'_>) -> Result<AgentTask, AgentError> {
     let prompt = request.prompt.trim();
@@ -122,20 +155,11 @@ pub fn start(request: StartRequest<'_>) -> Result<AgentTask, AgentError> {
             format!("prompt 超过 {PROMPT_MAX_BYTES} 字节；背景材料放进 brief"),
         ));
     }
-    let timeout_minutes = request
-        .timeout_minutes
-        .unwrap_or(DEFAULT_TIMEOUT_MINUTES)
-        .clamp(1, MAX_TIMEOUT_MINUTES);
-    let profile = find_profile(request.data_home, request.agent)?;
     let agent_approval = if request.agent_approval == "self" {
         "self"
     } else {
         "all"
     };
-    check_approval(request.data_home, &profile, agent_approval)?;
-    let (model, effort) = profile
-        .resolve(request.model, request.effort)
-        .map_err(|message| AgentError::new("INVALID_ARGUMENT", message))?;
     let root = request
         .workspace_root
         .canonicalize()
@@ -143,16 +167,49 @@ pub fn start(request: StartRequest<'_>) -> Result<AgentTask, AgentError> {
     let project_id = crate::tools::runs::project_id(&root);
     let agents_root = store::root(request.data_home);
 
-    if let Some(wanted) = request.client_request_id {
-        let same = list(request.data_home, Some(&project_id))
+    let (requests_lock, request_digest) = if let Some(wanted) = request.client_request_id {
+        let lock = lock_requests(&agents_root.join(&project_id)).map_err(|error| {
+            AgentError::new(
+                "AGENT_STATE_UNAVAILABLE",
+                format!("拿不到项目的委派请求锁：{error}"),
+            )
+        })?;
+        let digest = request_digest(&request, prompt, agent_approval);
+        let same = store::list(&agents_root, Some(&project_id))
             .into_iter()
-            .find(|task| {
+            .find(|(_, task)| {
                 task.caller == request.caller && task.client_request_id.as_deref() == Some(wanted)
             });
-        if let Some(task) = same {
-            return Ok(task);
+        if let Some((dir, task)) = same {
+            if task
+                .request_digest
+                .as_ref()
+                .is_some_and(|seen| seen != &digest)
+            {
+                return Err(AgentError::new(
+                    "AGENT_REQUEST_CONFLICT",
+                    format!(
+                        "请求 ID 已用于内容不同的任务 {}；要发起新委派，请换一个请求 ID",
+                        task.task_id
+                    ),
+                ));
+            }
+            return Ok(settle(&agents_root, &dir, task));
         }
-    }
+        (Some(lock), Some(digest))
+    } else {
+        (None, None)
+    };
+    let timeout_minutes = crate::tools::args::bounded(
+        &serde_json::json!({ "timeout_minutes": request.timeout_minutes }),
+        "agent_manage",
+        "timeout_minutes",
+    );
+    let profile = find_profile(request.data_home, request.agent)?;
+    check_approval(request.data_home, &profile, agent_approval)?;
+    let (model, effort) = profile
+        .resolve(request.model, request.effort)
+        .map_err(|message| AgentError::new("INVALID_ARGUMENT", message))?;
     if let Some(other) = running_in(&root) {
         return Err(busy(&other));
     }
@@ -172,6 +229,7 @@ pub fn start(request: StartRequest<'_>) -> Result<AgentTask, AgentError> {
         caller: request.caller.to_string(),
         grant: request.grant,
         client_request_id: request.client_request_id.map(str::to_string),
+        request_digest,
         prompt_preview: preview,
         agent_approval: agent_approval.to_string(),
         model,
@@ -210,6 +268,7 @@ pub fn start(request: StartRequest<'_>) -> Result<AgentTask, AgentError> {
                 format!("任务记录写不进去：{error}"),
             )
         })?;
+    drop(requests_lock);
     match request.approval {
         Approval::Ask => Ok(task),
         Approval::Auto => launch(request.data_home, dir, task, profile, full_prompt),
