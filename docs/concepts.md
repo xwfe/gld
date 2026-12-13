@@ -2607,6 +2607,8 @@ Plan 模式下不能启动。只读 grant、URL 凭据（即使带 write）和 A
 
 ### 收发与恢复
 
+- 入站信封按 [RFC-0017 §4.2](rfc/0017-main-bot-and-channel-orchestration.md#42-通道消息信封) 记录通道、Bot 账号、私聊、发送者、消息 ID、请求 ID、正文和回复引用；
+  微信的 `context_token` 只放在回复引用里，不进入正文。
 - iLink `message_id` 按字符串保留 uint64 精度；去重和委派幂等键由 Bot、扫码用户、消息 ID 派生。
   新入站记录与下一游标在同一状态文件中原子保存，之后才执行消息。
 - 最近 256 条普通终态回执参与本地去重；待处理记录和 `outcome_unknown` 不因这一数量限制被淘汰。
