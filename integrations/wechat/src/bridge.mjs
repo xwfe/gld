@@ -1,14 +1,12 @@
-import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
+import { inboundEnvelope, messageKey } from './envelope.mjs';
 import { TEXT_CHUNK_LIMIT } from './ilink.mjs';
 
-const FINISHED = new Set(['sent', 'failed', 'ignored']);
-const ACTIVE_JOBS = new Set(['dispatching', 'running', 'waiting_local_approval', 'starting', 'queued']);
-const RECEIPT_LIMIT = 256;
+export { messageKey } from './envelope.mjs';
 
-export function messageKey(botId, ownerId, messageId) {
-  return createHash('sha256').update(JSON.stringify([botId, ownerId, messageId])).digest('hex');
-}
+const FINISHED = new Set(['sent', 'failed', 'ignored']);
+export const ACTIVE_JOBS = new Set(['dispatching', 'running', 'waiting_local_approval', 'starting', 'queued']);
+const RECEIPT_LIMIT = 256;
 
 function codeOf(error) {
   return typeof error?.code === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(error.code)
@@ -68,26 +66,14 @@ export class WechatBridge {
       throw Object.assign(new Error('微信消息批次格式无效。'), { code: 'INVALID_UPDATES' });
     }
     const state = structuredClone(this.store.state);
-    const { botId, ownerId } = state.binding;
     const known = new Set(state.inbox.map((entry) => entry.key));
     for (const msg of updates.msgs ?? []) {
-      // One GLD token represents one caller, so other senders never share this bridge.
-      if (!msg || msg.message_type !== 1 || msg.from_user_id !== ownerId || msg.group_id
-        || (msg.message_state !== undefined && msg.message_state !== 2)) continue;
-      const id = typeof msg.message_id === 'string' ? msg.message_id
-        : Number.isSafeInteger(msg.message_id) ? String(msg.message_id) : '';
-      if (!/^\d+$/.test(id)) {
-        this.log('ignored_message_without_id');
-        continue;
-      }
-      const key = messageKey(botId, ownerId, id);
+      const envelope = inboundEnvelope(msg, state.binding, () => this.log('ignored_message_without_id'));
+      if (!envelope) continue;
+      const { requestId: key, messageId, replyRef, content: text } = envelope;
       if (known.has(key)) continue;
-      const contextToken = typeof msg.context_token === 'string' && msg.context_token
-        ? msg.context_token : state.contextToken;
-      const items = Array.isArray(msg.item_list) ? msg.item_list : [];
-      const text = items.filter((item) => item.type === 1 && typeof item.text_item?.text === 'string')
-        .map((item) => item.text_item.text).join('\n').trim();
-      const entry = { key, messageId: id, contextToken, text, status: 'pending', createdAt: this.now() };
+      const contextToken = replyRef ?? state.contextToken;
+      const entry = { key, messageId, contextToken, text, status: 'pending', createdAt: this.now() };
       if (!contextToken) {
         entry.status = 'failed';
         entry.error = 'CONTEXT_REQUIRED';

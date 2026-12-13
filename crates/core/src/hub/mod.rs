@@ -53,6 +53,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+use gld_policy::{CallerIdentity, McpSubject};
 use serde_json::{json, Value};
 
 use crate::agent_context::render_skill_catalog_for_profile;
@@ -790,6 +791,22 @@ impl Hub {
         let members = visible_for(members, auth, &self.tool_profile);
         if canonical == LIST_WORKSPACES {
             let mut listed = self.node_catalog(&members, auth);
+            let caller = match auth.id().identity() {
+                CallerIdentity::LocalOperator => Some(json!({"kind": "local_operator"})),
+                CallerIdentity::McpClient { grant_id, subject } => {
+                    let credential = match subject {
+                        McpSubject::Token => "token",
+                        McpSubject::OAuth { .. } => "oauth",
+                        McpSubject::Url => "url",
+                        McpSubject::Tunnel { .. } => "tunnel",
+                    };
+                    Some(json!({"kind": "mcp", "grant_id": grant_id, "credential": credential}))
+                }
+                CallerIdentity::ActionsClient { .. } => None,
+            };
+            if let Some(caller) = caller {
+                listed["caller"] = caller;
+            }
             if self.work_sessions_offered(&settings, auth) {
                 listed["work_sessions"] = json!({
                     "tool": work_sessions::TOOL,
@@ -1899,6 +1916,7 @@ fn workspace_context_definition() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::auth::{AccessStore, GrantCreation, IssuedAccess};
     use crate::planning::PlanningMode;
     use gld_policy::{
         CredentialKind, Grant, GrantPermissions, GrantStatus, McpSubject, ProjectScope,
@@ -3239,6 +3257,95 @@ mod tests {
         );
         // 对面机器上的节点名和 workspace 名不外报，模型路由只需要 id。
         assert!(!listed.to_string().contains("server"), "{listed}");
+    }
+
+    #[test]
+    fn list_workspaces_reports_the_authenticated_grant_across_its_lifecycle() {
+        let fixture = fixture();
+        let home = tempfile::tempdir().unwrap();
+        let store = AccessStore::open_in(home.path()).unwrap();
+        let create = || {
+            store
+                .create_grant(
+                    GrantCreation {
+                        name: "Private client name".into(),
+                        scope: ProjectScope::AllProjects,
+                        permissions: GrantPermissions::default(),
+                        kind: CredentialKind::Token,
+                        ttl: None,
+                        allowed_origins: Vec::new(),
+                    },
+                    100,
+                )
+                .unwrap()
+        };
+        let list = |issued: &IssuedAccess| {
+            let credential_id = &issued.record.credential.id;
+            let auth = store
+                .reader()
+                .authenticate_token(HUB_SCOPE, credential_id, issued.secret.as_str(), 100)
+                .unwrap();
+            assert!(auth.read_only());
+            let listed = call_as(&fixture.hub, &auth, LIST_WORKSPACES, json!({}));
+            let response = listed.to_string();
+            assert!(!response.contains(credential_id));
+            assert!(!response.contains(issued.secret.as_str()));
+            assert_eq!(
+                listed["caller"],
+                json!({"kind": "mcp", "grant_id": issued.record.grant.id, "credential": "token"})
+            );
+            listed["caller"]["grant_id"].clone()
+        };
+
+        let first = create();
+        let first_id = list(&first);
+        let rotated = store
+            .rotate_grant(&first.record.grant.id, None, 100)
+            .unwrap();
+        assert_eq!(list(&rotated), first_id);
+        store.revoke(&first.record.grant.id).unwrap();
+        assert_ne!(list(&create()), first_id);
+    }
+
+    #[test]
+    fn list_workspaces_projects_only_the_caller_kind_and_grant_id() {
+        let fixture = fixture();
+        let listed = operator_call(&fixture.hub, LIST_WORKSPACES, json!({}));
+        for (subject, credential) in [
+            (
+                McpSubject::OAuth {
+                    client_id: "private-client-id".into(),
+                },
+                "oauth",
+            ),
+            (McpSubject::Url, "url"),
+            (
+                McpSubject::Tunnel {
+                    binding_id: "private-binding-id".into(),
+                },
+                "tunnel",
+            ),
+        ] {
+            let kind = match &subject {
+                McpSubject::OAuth { .. } => CredentialKind::OAuth,
+                McpSubject::Url => CredentialKind::Url,
+                _ => CredentialKind::Token,
+            };
+            let auth = AuthContext::verified_mcp(
+                HUB_SCOPE,
+                bearer_grant("own-grant", &[]).grant().unwrap().clone(),
+                kind,
+                subject,
+            )
+            .unwrap();
+            let listed = call_as(&fixture.hub, &auth, LIST_WORKSPACES, json!({}));
+            assert_eq!(
+                listed["caller"],
+                json!({"kind": "mcp", "grant_id": auth.id().grant_id().unwrap(), "credential": credential})
+            );
+            assert!(!listed.to_string().contains("private-"));
+        }
+        assert_eq!(listed["caller"], json!({"kind": "local_operator"}));
     }
 
     /// 一条 bridge 属于某个主体，不属于某个工作区名字（RFC-0002 5.3）。

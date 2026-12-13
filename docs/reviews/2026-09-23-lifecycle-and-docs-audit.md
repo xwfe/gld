@@ -6862,3 +6862,27 @@ daemon 协议、CLI 帮助、规划 schema 版本和架构图未改。未换装�
 补修后门禁（全新隔离 `GLD_HOME`、串行）：`agents::` 36 passed、`daemon_contract` 7 passed、`agent_delegation` 10 passed，均 0 failed。`cargo test --workspace --all-targets --locked` 为 79 个目标 / 1692 passed / 0 failed / 0 ignored，其中 `install_script` 13 passed / 0 failed；Clippy（`-D warnings`）、fmt、`git diff --check b6ef2ea..HEAD` 和 Windows GNU 交叉检查均通过。WeChat `npm test` 68 passed / 0 failed / 0 skipped，`npm run test:gld` 1 passed / 0 failed / 0 skipped；重跑 `scripts/gen-cli-docs.sh` 后工作区干净。
 
 变基到 A1.4 修复合并后的 `cb875fb`：A3.1 的代码、测试和脚本补丁不变，§183 保留，本节仍为 §184。全新隔离 `GLD_HOME` 串行重跑：`cargo test --workspace --all-targets --locked` 为 79 个目标 / 1698 passed / 0 failed / 0 ignored，含 `install_script` 13 passed / 0 failed；Clippy（`-D warnings`）、fmt、`git diff --check cb875fb..HEAD` 和 Windows GNU 交叉检查均通过。WeChat `npm test` 68 passed / 0 failed / 0 skipped，`npm run test:gld` 1 passed / 0 failed / 0 skipped；重跑 `scripts/gen-cli-docs.sh` 后工作区干净。
+
+## 185. 2026-12-13：D20-B1 微信通道信封与 GLD 身份绑定
+
+原桥接不知道 token 代表哪个 grant；换用另一主体（包括撤销后同名重建）会继续使用旧项目选择、任务引用和待处理消息。
+现在 Hub 的 `list_workspaces` 返回已认证的调用方类型、稳定 GrantId 和凭据类型，不暴露秘密或凭据 ID；daemon 协议版本不变。
+桥接先绑定 GLD 返回的 GrantId 再收发，状态 v1 在下次保存时迁移到 v2。轮换同一 grant 继续工作，换主体必须用新目录或显式运行
+`rebind-gld`。切换保留微信绑定、游标和回执，清空项目选择和任务引用，并标记旧待处理消息失败，不把它们交给新主体。
+
+微信入站信封仍只接受扫码者的私聊，保留大整数消息 ID 精度；回复引用不进正文，去重和委派键逐字节不变。
+新测试先在旧实现失败：Hub 回包缺少 `caller`；信封入口缺失；v1 未迁移、启动未查询身份且未拒绝缺失或不匹配的身份；
+切换命令未知。隔离的真实 GLD 联调在旧桥接上分别因未保存 GrantId 和缺少切换命令失败；修复后，轮换保留身份、
+同名重建拒绝启动并保持文件不变，切换后项目和任务引用为空，模拟微信的 `/projects` 正常回复。
+
+变基前（基线 `cb875fb`），全新隔离 `GLD_HOME`：全仓测试 79 个目标 / 1687 passed / 0 failed / 0 ignored；单独运行 `install_script` 13 passed / 0 failed。
+严格 Clippy、fmt、`git diff --check` 和 Windows GNU 交叉检查通过；微信 `npm test` 74 passed，`npm run test:gld` 1 passed，均 0 failed。
+`scripts/gen-cli-docs.sh` 生成结果不变。首轮全仓测试因非交互 shell 的 PATH 没有 Node 在命令解析用例失败，加载预装的 Node 后整套重跑通过。
+
+未做：B3 主控开关与通道模式、B9 跨通道去重键、B2 会话记忆与授权裁剪、真实微信收发。
+未改架构图或架构归档分支，未操作真实 grant、换装本机二进制、重启在用守护进程或推送。
+A3.1（PR #32）合入后已变基到 `e39ddaa`；桥接保留 `dispatching` 活动状态并导出给 `rebind-gld` 共用。
+
+PR #33 Devin Review 补修：原 B1 设计在切换时把 `processing` 标成失败；GLD 可能已执行，只是桥接没收到结果。
+现在与重启恢复一致，保留为 `outcome_unknown`（`EXECUTION_OUTCOME_UNKNOWN`），不重放；`pending` 仍标成失败，
+`sending` 留给下次启动恢复，活动任务的 `--discard-jobs` 规则不变。回归用例先验证错误标成失败，修复后通过。

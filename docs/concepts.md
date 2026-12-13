@@ -94,7 +94,9 @@ gld prune             # 列完问一次，确认后删（-y 不问）
 
 ### AI 那边看到什么
 
-- `list_workspaces`：列出服务里的项目（名称、id、路径、工具集）。
+- `list_workspaces`：列出服务里的项目（名称、id、路径、工具集）。`caller` 标识本次已认证的调用方：
+  MCP grant 返回 `kind: "mcp"`、稳定的 `grant_id` 和 `credential` 类型（`token`、`oauth`、`url` 或 `tunnel`）；
+  本机操作员只返回 `kind: "local_operator"`。只读 grant 同样能查询；回包不含凭据 ID 或秘密。
 - 工作区工具都有**必填**参数 `workspace`，填项目的名称或 id；服务级的
   `list_mcp_tools` / `call_mcp_tool` / `read_mcp_result` 不带它：
 
@@ -789,6 +791,8 @@ write 可以带来以执行账号运行命令的能力，项目范围不是操�
 ### 统一授权：gld grant
 
 Grant 表示“允许谁访问哪些项目、做哪些操作”，凭据表示“客户端如何证明自己”。
+GrantId 是授权主体的稳定 ID，轮换凭据不会改变它；撤销后用同名重新创建的是新主体。
+`gld_token_v1` 中间段是凭据 ID，不是 GrantId；客户端要识别主体，应读取 `list_workspaces` 的 `caller.grant_id`。
 模型统一为一套 grant 与三种 `CredentialKind`。专用 API token 已有创建和轮换命令，其他方式按各自入口继续完成接入：
 
 | 接入方式 | 用途 | 当前阶段 |
@@ -2603,6 +2607,8 @@ Plan 模式下不能启动。只读 grant、URL 凭据（即使带 write）和 A
 
 ### 收发与恢复
 
+- 入站信封按 [RFC-0017 §4.2](rfc/0017-main-bot-and-channel-orchestration.md#42-通道消息信封) 记录通道、Bot 账号、私聊、发送者、消息 ID、请求 ID、正文和回复引用；
+  微信的 `context_token` 只放在回复引用里，不进入正文。
 - iLink `message_id` 按字符串保留 uint64 精度；去重和委派幂等键由 Bot、扫码用户、消息 ID 派生。
   新入站记录与下一游标在同一状态文件中原子保存，之后才执行消息。
 - 最近 256 条普通终态回执参与本地去重；待处理记录和 `outcome_unknown` 不因这一数量限制被淘汰。
@@ -2617,7 +2623,13 @@ Plan 模式下不能启动。只读 grant、URL 凭据（即使带 write）和 A
 绑定材料、游标和回执保存在独立状态目录：默认 `~/.config/gld-wechat`，
 由 `--home` 或 `GLD_WECHAT_HOME` 覆盖，不读取 GLD 的授权存储来寻找凭据。
 POSIX 目录权限为 `0700`、状态及锁文件为 `0600`；Windows 仍按实际文件系统权限管理。
-同一目录只能由一个收取进程写入，`status` 只读原子快照；重新登录同一身份保留记录，换账号使用另一目录。
+同一目录只能由一个收取进程写入，`status` 只读原子快照并显示非秘密的 `gldGrantId`；换微信账号使用另一目录。
+桥接在收发或恢复消息之前查询已认证的 `caller.grant_id`。首次启动（包括从 v1 状态升级）信任并绑定当前 token 对应的 GrantId，
+保存 v2 状态，旧桥接会拒绝读取。轮换同一 grant 的凭据不影响绑定；GLD 不返回 grant 身份或换了主体时，桥接拒绝启动。
+显式运行 `rebind-gld` 才能在原目录切换主体；同一 GrantId 不改文件。切换会清空所选项目和任务引用，
+把 `pending` 标成 `failed`（`GLD_IDENTITY_CHANGED`）；执行中被打断的 `processing` 标成 `outcome_unknown`，不会交给新授权重放。
+切换保留微信绑定、游标、回复上下文、已完成回执和未知结果。
+活动任务需要 `--discard-jobs` 才能放弃本地引用；这不会停止 GLD 上的任务。
 状态文件承担传输恢复，不是 GLD 任务完成证据。当前实现与真实账号验收状态只看 [D21](../task_plan.md#d21微信-clawbot--ilink-桥接)。
 
 ## 还有这些，在别的文档里

@@ -9,22 +9,53 @@ import { ILinkClient, ILinkError, OFFICIAL_ORIGIN, validateApiOrigin } from './i
 import { McpClient, McpError } from './mcp.mjs';
 import { ChatCommands } from './commands.mjs';
 import { StateStore, StoreError, readState, unlockStore } from './store.mjs';
-import { WechatBridge } from './bridge.mjs';
+import { ACTIVE_JOBS, WechatBridge } from './bridge.mjs';
 
 const HELP = `GLD 微信 iLink 桥接
 
 node integrations/wechat/src/cli.mjs login [--home <目录>]
 node integrations/wechat/src/cli.mjs run [--agent codex] [--allow-run]
+node integrations/wechat/src/cli.mjs rebind-gld [--discard-jobs]
 node integrations/wechat/src/cli.mjs status
 node integrations/wechat/src/cli.mjs unlock
 
-run 从 GLD_MCP_URL 和 GLD_MCP_TOKEN 读取专用 API token 接入信息。
+run 和 rebind-gld 从 GLD_MCP_URL 和 GLD_MCP_TOKEN 读取专用 API token 接入信息。
 默认仅查询；--allow-run 允许已绑定微信用户通过 GLD 的现有授权委派或停止 Agent。
+rebind-gld 切换 GLD 授权，清空原项目和任务引用；有活动任务时需显式加 --discard-jobs。
 数据目录：--home、GLD_WECHAT_HOME，或 ~/.config/gld-wechat。
 login 展示官方登录链接；手机微信打开后确认，需要时按提示输入验证码。
 unlock 仅清除所属进程已退出的锁。`;
 
 function fail(code, message) { return Object.assign(new Error(message), { code, publicMessage: true }); }
+
+async function currentGrantId(mcp, signal) {
+  const { caller } = await mcp.callTool('list_workspaces', {}, { signal });
+  if (caller?.kind !== 'mcp' || typeof caller.grant_id !== 'string' || !caller.grant_id.trim()) {
+    throw fail('GLD_IDENTITY_UNAVAILABLE', 'GLD 未返回已认证的授权 ID，请核对服务版本和专用 API token。');
+  }
+  return caller.grant_id;
+}
+
+async function rebindGld(store, grantId, discardJobs) {
+  if (store.state.gld?.grantId === grantId) {
+    console.log('当前 GLD 授权与状态目录一致，无需切换。');
+    return;
+  }
+  const active = store.state.jobs.filter(job => ACTIVE_JOBS.has(job.state));
+  if (active.length && !discardJobs) {
+    const ids = JSON.stringify(active.map(job => job.taskId));
+    throw fail('ACTIVE_JOBS_REMAIN', `仍有活动任务 ${ids}；确认放弃本地任务引用后再加 --discard-jobs。`);
+  }
+  const inbox = store.state.inbox.map(entry => {
+    if (entry.status === 'processing') {
+      return { ...entry, status: 'outcome_unknown', error: 'EXECUTION_OUTCOME_UNKNOWN' };
+    }
+    if (entry.status === 'pending') return { ...entry, status: 'failed', error: 'GLD_IDENTITY_CHANGED' };
+    return entry;
+  });
+  await store.save({ ...store.state, inbox, session: {}, jobs: [], gld: { grantId, boundAt: Date.now() } });
+  console.log('已绑定当前 GLD 授权；原项目、任务引用和未执行消息不会交给新授权。');
+}
 
 export async function login(store, { output = console.log, ask, signal,
   clientFactory = (options) => new ILinkClient(options), wait = delay, now = Date.now } = {}) {
@@ -109,10 +140,11 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: {
     home: { type: 'string' }, agent: { type: 'string', default: 'codex' },
     'allow-run': { type: 'boolean', default: false }, help: { type: 'boolean', short: 'h' },
+    'discard-jobs': { type: 'boolean', default: false },
   } });
   const command = positionals[0] ?? 'help';
   if (values.help || command === 'help') { console.log(HELP); return; }
-  if (positionals.length > 1 || !['login', 'run', 'status', 'unlock'].includes(command)) {
+  if (positionals.length > 1 || !['login', 'run', 'rebind-gld', 'status', 'unlock'].includes(command)) {
     throw fail('INVALID_COMMAND', '命令不正确，运行 --help 查看用法。');
   }
   const directory = resolve(values.home ?? env.GLD_WECHAT_HOME ?? join(homedir(), '.config', 'gld-wechat'));
@@ -121,6 +153,7 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     const receipts = {};
     for (const entry of state.inbox) receipts[entry.status] = (receipts[entry.status] ?? 0) + 1;
     console.log(JSON.stringify({ bound: Boolean(state.binding), reauthRequired: state.reauthRequired,
+      gldGrantId: state.gld?.grantId ?? null,
       project: state.session.workspace?.name ?? null, receipts,
       jobs: state.jobs.map(({ taskId, state: jobState }) => ({ taskId, state: jobState })),
     }, null, 2));
@@ -143,11 +176,22 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
         ask: readline ? (question) => readline.question(question, { signal: abort.signal }) : undefined });
       return;
     }
-    if (!store.state.binding || store.state.reauthRequired) {
+    if (command === 'run' && (!store.state.binding || store.state.reauthRequired)) {
       throw fail('LOGIN_REQUIRED', '请先运行 login 完成微信绑定或重新授权。');
     }
     const mcp = new McpClient({ url: env.GLD_MCP_URL, token: env.GLD_MCP_TOKEN });
     await mcp.initialize({ signal: abort.signal });
+    const grantId = await currentGrantId(mcp, abort.signal);
+    if (command === 'rebind-gld') {
+      await rebindGld(store, grantId, values['discard-jobs']);
+      return;
+    }
+    if (!store.state.gld) {
+      await store.save({ ...store.state, gld: { grantId, boundAt: Date.now() } });
+      console.error('[wechat] gld_identity_bound');
+    } else if (store.state.gld.grantId !== grantId) {
+      throw fail('GLD_IDENTITY_CHANGED', '当前 GLD 授权与状态目录不匹配；请使用新的状态目录或运行 rebind-gld。');
+    }
     const ilink = new ILinkClient({ baseUrl: store.state.binding.baseUrl, token: store.state.binding.botToken });
     const bridge = new WechatBridge({ store, ilink,
       commands: new ChatCommands(mcp, { agent: values.agent, allowRun: values['allow-run'] }),
