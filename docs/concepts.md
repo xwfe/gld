@@ -1414,7 +1414,7 @@ Agent 或模型。
 | `assessment: evidence_blocked` | 结构满足，但有必需证据在当前快照上不成立；原因见 `blockers` |
 | `assessment: evidence_satisfied` | 结构满足，所有必需证据在当前快照上 `pass`；不等于 Goal 已验收 |
 | `acceptance` | 人工验收进度：`state` 是 `not_requested`、`awaiting_human`、`accepted` 或 `rejected`；`review_request` 是提请记录；`current` 说明提请时的摘要和证据现在是否仍成立（`digest_matches`、`evidence_matches`、`codes` 里是 accept 会报的 `REVIEW_*` 码）。不查 grant，授权只在本机 accept 时复核 |
-| `formal_completion`、`formal_completion_note` | 只有目标已归档且带 `acceptance`（本机人工验收通过）时为 `true` |
+| `formal_completion`、`formal_completion_note` | 只有目标已归档且带 `acceptance`（本机人工验收通过），且验收时的要求摘要仍与当前一致时为 `true` |
 | `snapshot` | 本次评估时的 `branch`、`head`、`fingerprint`，所有证据都对它核对；`complete` 说明这次扫描读到了每个文件，`unreadable_count` 和 `unreadable`（最多前 20 条）列出没读到的 |
 | `tasks[].evidence`、`requirements[].evidence` | 证据结论：`pass`、`fail`、`not_run`、`blocked`、`unknown`，非 `pass` 带 `code`；要求的 `verified` 只在 `pass` 时为 `true` |
 | `evidence_assessment.verification_refs` | 显式关联任务的已有验证记录 ID |
@@ -1475,6 +1475,8 @@ check 要求只按处理后的命令文本（去掉首尾空白后完全相同�
 验收记录的命令先截到 500 个字符再脱敏（像口令、token 的值换成 `[REDACTED]`）。声明的
 `command` 最多 500 个字符，按同样规则脱敏后才写入 `state.json` 和回包，匹配验收记录时也用这份文本。
 同目标、同标题的 check 用脱敏后的命令判断是否重复，只差在被抹掉的部分会被当成同一条。
+旧记录的 check 命令在回包前也会脱敏。读 `state` 或 `completion` 不改文件或 `revision`；
+下一次实际写入规划状态时，会一并把旧命令替换成脱敏后的文本。
 必需 check 不是 `pass` 时进 `blockers`，`required: false` 只报告。
 
 这次扫描有读不到的文件（权限不够等）时，`snapshot.complete` 为 `false`，指纹不覆盖那些文件，
@@ -1505,6 +1507,11 @@ Harness `finish` 行为保持；提请和验收的门槛见下文。本能力是
 升级后，即使约束为空，按旧摘要提请的待验收 Goal 也要重新提请；直接验收会报
 `REVIEW_REQUIREMENTS_CHANGED`。以 Goal 摘要批准的 waiver 会变为 `stale`，需要重新批准。
 这是有意收紧：旧摘要没有核对 Goal 的约束。Plan 的摘要不变。
+
+check 命令用脱敏后的文本算要求摘要。不含疑似密钥的旧命令不改变摘要；旧命令有内容被抹掉时，
+按旧摘要提请的待验收目标要重新提请，直接验收会报 `REVIEW_REQUIREMENTS_CHANGED`。受影响的 waiver
+需要重新批准；受影响的已归档目标保留历史验收记录，但不再算 `formal_completion`。
+这是有意收紧，不再沿用按含密钥的原文核对的结果。
 
 ### 批准 waiver
 

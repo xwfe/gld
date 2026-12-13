@@ -100,7 +100,7 @@ pub struct ReviewSnapshot {
     pub fingerprint: String,
 }
 
-/// 本机人工验收的记录；只有它在，归档才算正式完成。
+/// 本机人工验收的记录；要求摘要仍一致时，归档才算正式完成。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Acceptance {
     pub accepted_at: String,

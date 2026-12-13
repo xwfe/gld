@@ -9,9 +9,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use gld_core::harness::Harness;
-use gld_core::planning::{PlanStatus, PlanStepStatus, PlanningService};
+use gld_core::planning::{PlanStatus, PlanStepStatus, PlanningMode, PlanningService};
 use gld_core::tools::{call_tool, ToolContext};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 
 /// 一定退出 0、会真起一个子进程（有 session_id）的命令。
 const PASSING: &str = "git --version";
@@ -461,6 +462,183 @@ fn check_declarations_store_and_return_redacted_commands_that_match_evidence() {
         serde_json::to_vec(&plain["command"]).unwrap(),
         b"\"git --version\""
     );
+}
+
+#[test]
+fn legacy_check_commands_are_redacted_in_reads_and_rewritten_on_an_unrelated_write() {
+    let fx = fixture();
+    let path = fx.workspace.join(".gld/planning/state.json");
+    for (argument, _) in CHECK_SECRETS {
+        declare_check(&fx, &format!("echo {argument}"));
+    }
+    let mut legacy: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    // 模拟升级前的文件，包括已撤销的关联。
+    for (link, (argument, _)) in legacy["links"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .zip(CHECK_SECRETS)
+    {
+        link["command"] = json!(format!("echo {argument}"));
+    }
+    legacy["links"][3]["status"] = json!("revoked");
+    let before = serde_json::to_vec_pretty(&legacy).unwrap();
+    fs::write(&path, &before).unwrap();
+
+    let state = planning(&fx, json!({"action": "state", "plan_id": fx.plan_id}));
+    let standalone = call_tool(&fx.ctx, "planning_state", &json!({}));
+    assert_eq!(standalone["ok"], true, "{standalone}");
+    let report = completion(&fx);
+    for (_, secret) in CHECK_SECRETS {
+        assert!(
+            !state.to_string().contains(secret),
+            "state response leaked {secret}"
+        );
+        assert!(
+            !standalone.to_string().contains(secret),
+            "standalone state leaked {secret}"
+        );
+        assert!(
+            !report.to_string().contains(secret),
+            "completion leaked {secret}"
+        );
+    }
+    assert_eq!(state["state"]["revision"], legacy["revision"]);
+    assert_eq!(report["planning_revision"], legacy["revision"]);
+    assert_eq!(fs::read(&path).unwrap(), before);
+
+    let updated = PlanningService::new(&fx.workspace)
+        .set_mode(PlanningMode::Plan)
+        .expect("set mode");
+    let updated_response = serde_json::to_string(&updated).unwrap();
+    let stored = fs::read_to_string(&path).unwrap();
+    for (_, secret) in CHECK_SECRETS {
+        assert!(
+            !updated_response.contains(secret),
+            "write response leaked {secret}"
+        );
+        assert!(!stored.contains(secret), "rewritten state leaked {secret}");
+    }
+    assert_eq!(updated.revision, legacy["revision"].as_u64().unwrap() + 1);
+}
+
+#[test]
+fn legacy_plaintext_check_digests_invalidate_pending_reviews_waivers_and_formal_completion() {
+    const RAW_COMMAND: &str = "git -c example.value=PASSWORD=hunter2xyz --version";
+    let mut fx = git_fixture();
+    let path = fx.workspace.join(".gld/planning/state.json");
+    let mut state: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    fx.plan_id = "plan".into();
+    state["plans"][0]["id"] = json!(fx.plan_id);
+    state["plans"][0]["steps"][0]["id"] = json!("step");
+    state["goals"][0]["plan_ids"] = json!([fx.plan_id]);
+    state["focus_plan_id"] = json!(fx.plan_id);
+    fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
+    let check = planning(
+        &fx,
+        json!({"action": "declare_requirement", "kind": "check",
+        "plan_id": fx.plan_id, "title": "check", "command": PASSING, "required": false}),
+    );
+    planning(
+        &fx,
+        json!({"action": "declare_requirement", "kind": "waiver",
+        "plan_id": fx.plan_id, "requirement_id": check["link"]["id"], "reason": "test"}),
+    );
+    let task = start_task(&fx.ctx);
+    let session = session_id(&exec(&fx.ctx, PASSING));
+    assert_eq!(
+        finish(&fx.ctx, &task, &[&session])["task"]["status"],
+        "completed"
+    );
+    link_task(&fx, &task);
+    state = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    state["links"][0]["id"] = json!("check");
+    state["links"][1]["id"] = json!("waiver");
+    state["links"][1]["requirement_id"] = json!("check");
+    state["links"][2]["id"] = json!("task");
+    fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
+
+    let old_digest = |command: &str| {
+        let value = json!({
+            "target": {"id": "plan", "type": "plan"},
+            "plans": [{"id": "plan", "objective": "Build",
+                "steps": [{"id": "step", "title": "Step", "status": "completed"}]}],
+            "links": [
+                {"id": "check", "kind": "check", "target": {"plan_id": "plan"},
+                    "required": false, "task_id": null, "command": command,
+                    "path": null, "requirement_id": null, "reason": null},
+                {"id": "task", "kind": "task", "target": {"plan_id": "plan"},
+                    "required": true, "task_id": task, "command": null,
+                    "path": null, "requirement_id": null, "reason": null},
+                {"id": "waiver", "kind": "waiver", "target": {"plan_id": "plan"},
+                    "required": null, "task_id": null, "command": null,
+                    "path": null, "requirement_id": "check", "reason": "test"}
+            ]
+        });
+        format!("{:x}", Sha256::digest(serde_json::to_vec(&value).unwrap()))
+    };
+    let plaintext_digest = old_digest(RAW_COMMAND);
+    let operator = json!({"authority": "operator"});
+    let harness =
+        Harness::new(fx.workspace.clone(), fx._temp.path().join("harness")).expect("harness");
+    let service = PlanningService::new(&fx.workspace);
+    service
+        .approve_waiver("waiver", operator.clone())
+        .expect("approve");
+    let request = planning(
+        &fx,
+        json!({"action": "request_plan_review", "plan_id": fx.plan_id, "summary": "done"}),
+    );
+    assert_eq!(
+        request["review_request"]["requirements_digest"],
+        old_digest(PASSING)
+    );
+    let pending = fs::read(&path).unwrap();
+    service
+        .accept_plan_review(&fx.plan_id, operator.clone(), &harness, &|_| true)
+        .expect("accept unchanged non-secret digest");
+    assert_eq!(completion(&fx)["formal_completion"], true);
+    let mut archived: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+
+    let make_legacy = |state: &mut Value| {
+        state["links"][0]["command"] = json!(RAW_COMMAND);
+        state["links"][1]["approval"]["requirements_digest"] = json!(plaintext_digest);
+    };
+    let mut legacy: Value = serde_json::from_slice(&pending).unwrap();
+    make_legacy(&mut legacy);
+    legacy["plans"][0]["review_request"]["requirements_digest"] = json!(plaintext_digest);
+    let before = serde_json::to_vec(&legacy).unwrap();
+    fs::write(&path, &before).unwrap();
+    let error = service
+        .accept_plan_review(&fx.plan_id, operator, &harness, &|_| true)
+        .expect_err("the old plaintext digest must not be accepted");
+    assert!(
+        error
+            .to_string()
+            .starts_with("REVIEW_REQUIREMENTS_CHANGED:"),
+        "{error}"
+    );
+    let report = completion(&fx);
+    assert_eq!(
+        report["acceptance"]["current"]["codes"],
+        json!(["REVIEW_REQUIREMENTS_CHANGED"])
+    );
+    assert_eq!(report["requirements"][1]["approval_status"], "stale");
+    assert_eq!(fs::read(&path).unwrap(), before);
+
+    make_legacy(&mut archived);
+    let acceptance = &mut archived["plans"][0]["acceptance"];
+    acceptance["requirements_digest"] = json!(plaintext_digest);
+    acceptance["review_request"]["requirements_digest"] = json!(plaintext_digest);
+    let before = serde_json::to_vec(&archived).unwrap();
+    fs::write(&path, &before).unwrap();
+    let report = completion(&fx);
+    assert_eq!(report["formal_completion"], false);
+    assert_eq!(
+        report["acceptance"]["accepted"]["requirements_digest"],
+        plaintext_digest
+    );
+    assert_eq!(fs::read(&path).unwrap(), before);
 }
 
 /// 快照没扫全时，本来会通过的证据不能算数：读不到的文件可能正好被改过。

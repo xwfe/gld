@@ -79,7 +79,7 @@ pub fn requirements_digest(state: &PlanningState, target: CompletionTarget<'_>) 
                 "target": link.target,
                 "required": link.required,
                 "task_id": link.task_id,
-                "command": link.command,
+                "command": link.redacted_command(),
                 "path": link.path,
                 "requirement_id": link.requirement_id,
                 "reason": link.reason,

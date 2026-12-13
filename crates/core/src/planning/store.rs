@@ -73,7 +73,7 @@ impl PlanningStore {
         let mut state = self.load_unlocked()?;
         state.revision = state.revision.saturating_add(1);
         let result = mutate(&mut state)?;
-        self.save_unlocked(&state)?;
+        self.save_unlocked(&mut state)?;
         Ok(result)
     }
 
@@ -94,7 +94,7 @@ impl PlanningStore {
         if changed {
             state.revision = state.revision.saturating_add(1);
             self.ensure_planning_dir()?;
-            self.save_unlocked(&state)?;
+            self.save_unlocked(&mut state)?;
         }
         Ok(result)
     }
@@ -137,7 +137,7 @@ impl PlanningStore {
         }
         let raw = fs::read_to_string(&self.path)?;
         let state: PlanningState = serde_json::from_str(&raw)?;
-        match state.schema_version {
+        let mut state = match state.schema_version {
             1 => migrate_v1(state),
             // v3 只多了可选的验收字段；v2 读进来直接当 v3 用，下次写入才落成 v3。
             2 => {
@@ -153,7 +153,9 @@ impl PlanningStore {
             other => Err(AppError::Message(format!(
                 "PLANNING_SCHEMA_UNSUPPORTED: unsupported schema_version {other}"
             ))),
-        }
+        }?;
+        redact_check_commands(&mut state);
+        Ok(state)
     }
 
     fn ensure_planning_dir(&self) -> AppResult<()> {
@@ -171,7 +173,8 @@ impl PlanningStore {
         Ok(())
     }
 
-    fn save_unlocked(&self, state: &PlanningState) -> AppResult<()> {
+    fn save_unlocked(&self, state: &mut PlanningState) -> AppResult<()> {
+        redact_check_commands(state);
         let raw = serde_json::to_string_pretty(state)?;
         // 先写临时文件再改名。直接 fs::write 会先把原文件截断成 0 字节，
         // 此时进程被杀（或另一个进程正在读）就只剩半个 JSON——
@@ -182,6 +185,14 @@ impl PlanningStore {
         fs::write(&tmp, format!("{raw}\n"))?;
         fs::rename(&tmp, &self.path)?;
         Ok(())
+    }
+}
+
+fn redact_check_commands(state: &mut PlanningState) {
+    for link in &mut state.links {
+        if link.kind == PlanningLinkKind::Check {
+            link.command = link.redacted_command();
+        }
     }
 }
 
