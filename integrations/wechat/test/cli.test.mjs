@@ -162,3 +162,47 @@ test('run refuses GLD responses without an authenticated grant ID', async t => {
   assert.deepEqual(f.calls, ['initialize', 'notifications/initialized', 'tools/list', 'list_workspaces']);
   assert.equal(await f.bytes(), before);
 });
+
+test('rebind requires explicit discard for active jobs and keeps transport receipts', async t => {
+  const sent = { key: 'sent', status: 'sent' };
+  const unknown = { key: 'unknown', status: 'outcome_unknown', error: 'EXECUTION_OUTCOME_UNKNOWN' };
+  const pending = { key: 'pending', status: 'pending', text: '/projects' };
+  const processing = { key: 'processing', status: 'processing', text: '/run previous grant' };
+  const f = await startupFixture(t, { kind: 'mcp', grant_id: 'next-grant' }, {
+    gld: { grantId: 'old-grant', boundAt: 123 },
+    session: { workspace: { id: 'old-project' } },
+    jobs: [{ taskId: 'active-task', state: 'waiting_local_approval' }, { taskId: 'old-task', state: 'succeeded' }],
+    cursor: 'saved-cursor', contextToken: 'saved-context',
+    inbox: [sent, pending, unknown, processing],
+  });
+  const before = await f.bytes();
+  await assert.rejects(f.cli('rebind-gld'), { code: 'ACTIVE_JOBS_REMAIN', message: /active-task/ });
+  assert.equal(await f.bytes(), before);
+  await f.cli('rebind-gld', '--discard-jobs');
+  const state = await readState(f.home);
+  assert.equal(state.gld.grantId, 'next-grant');
+  assert.ok(state.gld.boundAt > 123);
+  assert.deepEqual(state.session, {});
+  assert.deepEqual(state.jobs, []);
+  assert.deepEqual(state.binding, bridgeBinding);
+  assert.equal(state.cursor, 'saved-cursor');
+  assert.equal(state.contextToken, 'saved-context');
+  const failed = { status: 'failed', error: 'GLD_IDENTITY_CHANGED' };
+  assert.deepEqual(state.inbox, [sent, { ...pending, ...failed }, unknown, { ...processing, ...failed }]);
+  await assert.rejects(f.cli('run'), { code: 'HTTP_403' });
+  assert.equal(f.calls.filter(call => call === 'list_workspaces').length, 3,
+    'The pending /projects did not make a GLD call under the new grant');
+});
+
+test('rebind to the same grant is a byte-for-byte no-op even with active jobs', async t => {
+  const f = await startupFixture(t, { kind: 'mcp', grant_id: 'same-grant' }, {
+    gld: { grantId: 'same-grant', boundAt: 123 },
+    jobs: [{ taskId: 'running-task', state: 'running' }],
+  });
+  const before = await f.bytes();
+  const stdout = t.mock.method(console, 'log', () => {});
+  await f.cli('rebind-gld', '--discard-jobs');
+  assert.match(stdout.mock.calls[0].arguments[0], /无需切换/);
+  assert.equal(await f.bytes(), before);
+  assert.deepEqual(f.calls, ['initialize', 'notifications/initialized', 'tools/list', 'list_workspaces']);
+});

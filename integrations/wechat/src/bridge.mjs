@@ -5,7 +5,7 @@ import { TEXT_CHUNK_LIMIT } from './ilink.mjs';
 export { messageKey } from './envelope.mjs';
 
 const FINISHED = new Set(['sent', 'failed', 'ignored']);
-const ACTIVE_JOBS = new Set(['dispatching', 'running', 'waiting_local_approval', 'starting', 'queued']);
+export const ACTIVE_JOBS = new Set(['dispatching', 'running', 'waiting_local_approval', 'starting', 'queued']);
 const RECEIPT_LIMIT = 256;
 
 function codeOf(error) {
