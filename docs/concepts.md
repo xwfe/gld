@@ -1338,13 +1338,15 @@ Skill 那几行里另外两种标记（`◦` 用户点名才用、`✗` 没收�
 
 给"让 AI 改代码之前先说清楚要干什么"用的闸门。状态存在项目里的
 `.gld/planning/state.json`。
+命令行和工具进程用同一个 `.gld/planning/state.lock` 排队写入，避免互相覆盖。
+读取不拿文件锁；规划目录不存在时，只读查询不会创建它。工作区指纹不计入 `.gld/`。
 
 **这个目录默认不进版本库**：gld 第一次建 `.gld/` 时会在里面放一个只忽略它自己的
 `.gitignore`（内容就一行 `*`），免得 AI 每动一次 Planning，你的 `git status`
 里就多一条改动。它不碰项目根的 `.gitignore`。
 
 想让团队共享 Goal / Plan，把 `.gld/.gitignore` 删掉即可——它只在目录被创建的
-那一刻写一次，之后不会再补回来。
+那一刻写一次，之后不会再补回来。只提交状态文件，不要提交 `state.lock`。
 
 ```bash
 gld planning mode plan      # 切换

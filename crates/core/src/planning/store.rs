@@ -3,6 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
+use fs2::FileExt;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
@@ -67,6 +68,8 @@ impl PlanningStore {
         mutate: impl FnOnce(&mut PlanningState) -> AppResult<R>,
     ) -> AppResult<R> {
         let _guard = lock_for(&self.path);
+        self.ensure_planning_dir()?;
+        let _file_lock = self.lock_state_file()?;
         let mut state = self.load_unlocked()?;
         state.revision = state.revision.saturating_add(1);
         let result = mutate(&mut state)?;
@@ -81,13 +84,30 @@ impl PlanningStore {
         mutate: impl FnOnce(&mut PlanningState) -> AppResult<(R, bool)>,
     ) -> AppResult<R> {
         let _guard = lock_for(&self.path);
+        let _file_lock = if self.path.parent().is_some_and(Path::exists) {
+            Some(self.lock_state_file()?)
+        } else {
+            None
+        };
         let mut state = self.load_unlocked()?;
         let (result, changed) = mutate(&mut state)?;
         if changed {
             state.revision = state.revision.saturating_add(1);
+            self.ensure_planning_dir()?;
             self.save_unlocked(&state)?;
         }
         Ok(result)
+    }
+
+    fn lock_state_file(&self) -> AppResult<fs::File> {
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(self.path.with_file_name("state.lock"))?;
+        FileExt::lock_exclusive(&file)?;
+        Ok(file)
     }
 
     /// 在 `.gld/` 里放一个只忽略它自己的 `.gitignore`。
@@ -136,7 +156,7 @@ impl PlanningStore {
         }
     }
 
-    fn save_unlocked(&self, state: &PlanningState) -> AppResult<()> {
+    fn ensure_planning_dir(&self) -> AppResult<()> {
         if let Some(parent) = self.path.parent() {
             // 只在第一次建出 `.gld/` 时放忽略文件。目录已经在了就不碰——
             // 用户可能是有意删掉它来让 Goal / Plan 进版本库的，每次都补回去
@@ -148,6 +168,10 @@ impl PlanningStore {
                 Self::ignore_self_in_git(gld_dir);
             }
         }
+        Ok(())
+    }
+
+    fn save_unlocked(&self, state: &PlanningState) -> AppResult<()> {
         let raw = serde_json::to_string_pretty(state)?;
         // 先写临时文件再改名。直接 fs::write 会先把原文件截断成 0 字节，
         // 此时进程被杀（或另一个进程正在读）就只剩半个 JSON——
@@ -222,6 +246,45 @@ fn migrated_link_id(plan_id: &str, task_id: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::mpsc::{channel, RecvTimeoutError};
+    use std::time::Duration;
+
+    #[test]
+    fn updates_wait_for_the_file_lock() {
+        for conditional in [false, true] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let store = PlanningStore::new(dir.path());
+            store.update_if_changed(|_| Ok(((), false))).unwrap();
+            assert!(!dir.path().join(".gld").exists());
+            let planning_dir = store.path.parent().unwrap();
+            fs::create_dir_all(planning_dir).unwrap();
+            let lock = fs::File::create(planning_dir.join("state.lock")).unwrap();
+            FileExt::lock_exclusive(&lock).unwrap();
+
+            let (started_tx, started_rx) = channel();
+            let (done_tx, done_rx) = channel();
+            let writer = store.clone();
+            let thread = std::thread::spawn(move || {
+                started_tx.send(()).unwrap();
+                let result = if conditional {
+                    writer.update_if_changed(|_| Ok(((), true)))
+                } else {
+                    writer.update(|_| Ok(()))
+                };
+                done_tx.send(result).unwrap();
+            });
+            started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            let waiting = done_rx.recv_timeout(Duration::from_millis(200));
+            drop(lock);
+            assert!(matches!(waiting, Err(RecvTimeoutError::Timeout)));
+            done_rx
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap()
+                .unwrap();
+            thread.join().unwrap();
+            assert_eq!(store.load().unwrap().revision, 1);
+        }
+    }
 
     /// 并发读改写不能丢更新，也不能读到写了一半的文件。
     #[test]
