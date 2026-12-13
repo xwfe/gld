@@ -446,16 +446,18 @@ pub fn dismiss(
     }
     let note = note.unwrap_or_default();
     let handoff = handoff_dir(Path::new(&task.workspace_root), &task.task_id);
-    store::write_private(
-        &handoff.join("review.md"),
-        &format!("# 审核：dismiss\n\n{note}\n"),
-    )
-    .map_err(|error| {
-        AgentError::new(
-            "AGENT_HANDOFF_UNAVAILABLE",
-            format!("审核意见写不进去：{error}"),
+    if handoff.is_dir() {
+        store::write_private(
+            &handoff.join("review.md"),
+            &format!("# 审核：dismiss\n\n{note}\n"),
         )
-    })?;
+        .map_err(|error| {
+            AgentError::new(
+                "AGENT_HANDOFF_UNAVAILABLE",
+                format!("审核意见写不进去：{error}"),
+            )
+        })?;
+    }
     task.state = State::Rejected;
     task.review = Some(Review {
         verdict: "dismiss".into(),

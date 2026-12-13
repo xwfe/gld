@@ -967,6 +967,46 @@ fn unresolved_dispatch_blocks_approval_until_dismissed() {
 }
 
 #[test]
+fn dismiss_without_a_handoff_unblocks_new_delegations() {
+    let f = Fixture::new();
+    f.agent("fake", "cat >/dev/null\necho ok", STDOUT, "");
+    let task = write_unknown_task(f.data_home(), &f.root(), Some(2));
+    let handoff = handoff_dir(&f.root(), &task.task_id);
+    fs::create_dir_all(&handoff).unwrap();
+    fs::remove_dir_all(&handoff).unwrap();
+    assert_eq!(
+        f.start("fake", Approval::Ask).unwrap_err().code,
+        "AGENT_TASK_UNKNOWN"
+    );
+
+    let dismissed = dismiss(f.data_home(), &task.task_id, Some("已检查")).unwrap();
+    let (_, stored) = get(f.data_home(), &task.task_id).unwrap();
+    assert_eq!(stored, dismissed);
+    assert_eq!(stored.state, State::Rejected);
+    assert_eq!(stored.review.unwrap().verdict, "dismiss");
+    assert!(!handoff.exists());
+    assert_eq!(
+        f.start("fake", Approval::Ask).unwrap().state,
+        State::WaitingLocalApproval
+    );
+}
+
+#[test]
+fn dismiss_preserves_unknown_if_review_note_cannot_be_written() {
+    let f = Fixture::new();
+    let task = write_unknown_task(f.data_home(), &f.root(), Some(2));
+    let handoff = handoff_dir(&f.root(), &task.task_id);
+    fs::create_dir_all(handoff.join("review.md")).unwrap();
+    assert_eq!(
+        dismiss(f.data_home(), &task.task_id, None)
+            .unwrap_err()
+            .code,
+        "AGENT_HANDOFF_UNAVAILABLE"
+    );
+    assert_eq!(get(f.data_home(), &task.task_id).unwrap().1, task);
+}
+
+#[test]
 fn dispatching_is_visible_before_running_and_cannot_be_approved_again() {
     let f = Fixture::new();
     f.agent("fake", "cat >/dev/null\necho ok", STDOUT, "");
