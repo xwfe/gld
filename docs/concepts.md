@@ -1357,7 +1357,7 @@ gld planning ls             # 看当前模式、Goal、Plan、执行台账
 | --- | --- | --- |
 | `direct` | 什么都能做（默认） | 日常。你自己盯着 |
 | `plan` | **只读**。写文件、跑命令一律被拒（`PLAN_MODE_READ_ONLY`），但能读代码、能创建 Goal / Plan | 让 AI 先调研 + 出方案，你看过再放行 |
-| `goal` | 必须有一个**你已聚焦且状态为 active 的 Goal** 才能写，否则拒（`GOAL_CONTEXT_REQUIRED`） | 多轮长任务，防止 AI 跑偏去改无关的东西 |
+| `goal` | 必须有一个**你已聚焦且状态为 active 的 Goal** 才能改项目内容，否则拒 | 多轮长任务，防止 AI 跑偏去改无关的东西 |
 
 `goal` 模式的典型流程：
 
@@ -1371,7 +1371,7 @@ gld planning goal accept <id>                 # 人工验收通过并归档
 gld planning goal reject <id> --feedback "兼容性没做"
 ```
 
-**没聚焦 Goal 就切到 goal 模式，AI 会一个字都写不了**并反复报
+**没聚焦 Goal 就切到 goal 模式，AI 不能改项目内容**并反复报
 `GOAL_CONTEXT_REQUIRED`——这是设计如此，但第一次遇到很容易以为是坏了。
 
 MCP 的 `planning_manage` 必须提供精确匹配支持列表的 `action`。缺失、类型错误或未知动作
@@ -1536,7 +1536,8 @@ completion 里 waiver 的 `approval_status`：没批准是 `pending`；批准时
 `review_request`：`requested_at`、`source`（由调用方身份推导，经 grant 调用时带 `grant_id`，
 不能自带 `source`）、`requirements_digest`、`gate`（`evidence_satisfied` 或
 `legacy_not_declared`）、`assessment` 和 `snapshot`（`branch`、`head`、`fingerprint`）。回包顶层也给
-同一份 `review_request`。再次提请会覆盖它。
+同一份 `review_request`。再次提请会覆盖它。Goal 模式下，即使聚焦的 Goal 正待验收，
+也可以通过独立工具或 `planning_manage` 重新提请；改项目内容仍须有聚焦的 active Goal。
 
 ### 人工验收和驳回
 

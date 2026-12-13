@@ -438,6 +438,9 @@ fn delegation_gate(ctx: &ToolContext, name: &str) -> Option<Value> {
 }
 
 fn goal_mode_gate(state: &PlanningState, name: &str) -> Option<Value> {
+    if matches!(name, "request_goal_review" | "request_plan_review") {
+        return None;
+    }
     let Some(goal_id) = state.focus_goal_id.as_deref() else {
         return Some(planning_permission_error(
             "GOAL_CONTEXT_REQUIRED",
@@ -1377,6 +1380,85 @@ mod planning_tests {
         let state = service.state().expect("state");
         let blocked = planning_gate(&state, "apply_patch", &json!({})).expect("blocked");
         assert_eq!(blocked["error"]["code"], "GOAL_NOT_ACTIVE");
+    }
+
+    #[test]
+    fn goal_mode_allows_standalone_review_rerequests_while_waiting() {
+        let (_workspace, _harness, ctx) = context();
+        let service = PlanningService::new(ctx.workspace.root());
+        service.set_mode(PlanningMode::Goal).unwrap();
+        let goal = service
+            .create_goal("Goal", "Objective", Vec::new(), Vec::new())
+            .unwrap();
+        let plan = service
+            .create_plan(
+                Some(goal.id.clone()),
+                "Plan",
+                "Objective",
+                vec!["Step".into()],
+            )
+            .unwrap();
+        let old_goal_request = call_tool(
+            &ctx,
+            "planning_manage",
+            &json!({"action": "request_goal_review", "goal_id": goal.id, "summary": "Ready"}),
+        );
+        let old_plan_request = call_tool(
+            &ctx,
+            "planning_manage",
+            &json!({"action": "request_plan_review", "plan_id": plan.id, "summary": "Ready"}),
+        );
+        assert_eq!(old_goal_request["goal"]["status"], "awaiting_acceptance");
+        assert_eq!(old_plan_request["plan"]["status"], "awaiting_acceptance");
+        service
+            .update_plan(
+                &plan.id,
+                None,
+                vec![(
+                    plan.steps[0].id.clone(),
+                    crate::planning::PlanStepStatus::Completed,
+                    None,
+                )],
+                None,
+            )
+            .unwrap();
+        let blocked = call_tool(&ctx, "apply_patch", &json!({}));
+        assert_eq!(blocked["error"]["code"], "GOAL_NOT_ACTIVE");
+
+        let goal_result = call_tool(
+            &ctx,
+            "request_goal_review",
+            &json!({"goal_id": goal.id, "summary": "Updated"}),
+        );
+        let plan_result = call_tool(
+            &ctx,
+            "request_plan_review",
+            &json!({"plan_id": plan.id, "summary": "Updated"}),
+        );
+        assert_eq!(
+            [&goal_result["ok"], &plan_result["ok"]],
+            [&json!(true), &json!(true)],
+            "Goal: {goal_result}; Plan: {plan_result}"
+        );
+        let state = service.state().unwrap();
+        for (old, updated, stored) in [
+            (
+                old_goal_request,
+                goal_result,
+                &state.goals[0].review_request,
+            ),
+            (
+                old_plan_request,
+                plan_result,
+                &state.plans[0].review_request,
+            ),
+        ] {
+            assert_ne!(
+                old["review_request"]["requirements_digest"],
+                updated["review_request"]["requirements_digest"]
+            );
+            assert_eq!(updated["review_request"], json!(stored));
+        }
     }
 
     #[test]
