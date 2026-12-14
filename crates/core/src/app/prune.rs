@@ -274,7 +274,8 @@ fn entries(dir: &Path, dirs: bool) -> Vec<(String, PathBuf)> {
 
 fn has_unfinished_agent_task(project_dir: &Path) -> bool {
     entries(project_dir, true).iter().any(|(_, task_dir)| {
-        crate::agents::store::read(task_dir).is_some_and(|task| !task.state.is_finished())
+        crate::agents::store::read(task_dir)
+            .is_some_and(|task| !task.state.is_finished() || task.is_unresolved_unknown())
     })
 }
 
@@ -365,6 +366,40 @@ mod tests {
     fn touch(path: &Path) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, b"x").unwrap();
+    }
+
+    #[test]
+    fn unresolved_unknown_agent_keeps_prune_records_until_dismissed() {
+        let home = tempfile::tempdir().unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let legacy_workspace = tempfile::tempdir().unwrap();
+        let task = crate::agents::write_unknown_task(home.path(), workspace.path(), Some(2));
+        let legacy = crate::agents::write_unknown_task(home.path(), legacy_workspace.path(), None);
+        fs::create_dir_all(crate::agents::handoff_dir(workspace.path(), &task.task_id)).unwrap();
+        let agents = crate::agents::store::root(home.path());
+        let project = agents.join(&task.project_id);
+        let legacy_project = agents.join(&legacy.project_id);
+
+        let plan = scan(home.path(), &[]);
+        assert_eq!(plan.busy.len(), 1, "{plan:?}");
+        assert_eq!(Path::new(&plan.busy[0].path), project);
+        assert_eq!(plan.leftovers.len(), 1, "{plan:?}");
+        assert_eq!(Path::new(&plan.leftovers[0].path), legacy_project);
+        let (removed, failures) = remove_leftovers(home.path(), plan.leftovers);
+        assert!(failures.is_empty());
+        assert_eq!(removed.len(), 1);
+        assert!(project.exists());
+        assert!(!legacy_project.exists());
+
+        crate::agents::dismiss(home.path(), &task.task_id, None).unwrap();
+        let plan = scan(home.path(), &[]);
+        assert!(plan.busy.is_empty(), "{plan:?}");
+        assert_eq!(plan.leftovers.len(), 1, "{plan:?}");
+        assert_eq!(Path::new(&plan.leftovers[0].path), project);
+        let (removed, failures) = remove_leftovers(home.path(), plan.leftovers);
+        assert!(failures.is_empty());
+        assert_eq!(removed.len(), 1);
+        assert!(!project.exists());
     }
 
     #[test]

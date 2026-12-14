@@ -153,7 +153,8 @@ impl Operation {
                 .iter()
                 .filter(|e| e.file_name() != crate::agents::store::REQUESTS_LOCK)
                 .filter(|e| {
-                    crate::agents::store::read(&e.path()).is_none_or(|t| !t.state.is_finished())
+                    crate::agents::store::read(&e.path())
+                        .is_none_or(|t| !t.state.is_finished() || t.is_unresolved_unknown())
                 })
                 .count(),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,

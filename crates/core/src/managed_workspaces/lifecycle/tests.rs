@@ -14,6 +14,41 @@ fn request_lock_file_does_not_block_finish() {
 }
 
 #[test]
+fn unresolved_unknown_agent_blocks_finish_until_dismissed() {
+    let home = tempfile::tempdir().unwrap();
+    let store = Store::new(home.path().into());
+    let (record, _) = store.start("owner", "one", "").unwrap();
+    let task = crate::agents::write_unknown_task(home.path(), &record.root, Some(2));
+    fs::create_dir_all(crate::agents::handoff_dir(&record.root, &task.task_id)).unwrap();
+    let mut op = store.operation("owner", &record.id).unwrap();
+    let resources = op.resources(None).unwrap();
+    assert_eq!(resources["cleanup_blocked"], true);
+    assert_eq!(resources["unfinished_or_unreadable_agents"], 1);
+    assert_eq!(
+        op.finish(&[], None).unwrap_err().code(),
+        "WORK_SESSION_RESOURCES_BUSY"
+    );
+    assert!(record.root.exists());
+
+    crate::agents::dismiss(home.path(), &task.task_id, None).unwrap();
+    assert_eq!(op.resources(None).unwrap()["cleanup_blocked"], false);
+    assert_eq!(op.finish(&[], None).unwrap()["closed"], true);
+    assert!(!record.root.exists());
+}
+
+#[test]
+fn legacy_unknown_agent_does_not_block_finish() {
+    let home = tempfile::tempdir().unwrap();
+    let store = Store::new(home.path().into());
+    let (record, _) = store.start("owner", "one", "").unwrap();
+    crate::agents::write_unknown_task(home.path(), &record.root, None);
+    let mut op = store.operation("owner", &record.id).unwrap();
+    assert_eq!(op.resources(None).unwrap()["cleanup_blocked"], false);
+    assert_eq!(op.finish(&[], None).unwrap()["closed"], true);
+    assert!(!record.root.exists());
+}
+
+#[test]
 fn finish_keeps_verified_outputs_and_retries_without_reopening_directory() {
     let home = tempfile::tempdir().unwrap();
     let store = Store::new(home.path().into());

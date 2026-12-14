@@ -176,6 +176,12 @@ pub struct AgentTask {
     pub review: Option<Review>,
 }
 
+impl AgentTask {
+    pub fn is_unresolved_unknown(&self) -> bool {
+        self.state == State::Unknown && self.dispatched_at_ms.is_some() && self.review.is_none()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskGrant {
     pub id: String,

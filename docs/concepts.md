@@ -166,6 +166,7 @@ gld start                         # 没有项目也能只起服务，不把当�
 不能把它当成已清理。`closed` 后通过 `artifact` 继续取结果，普通文件与命令调用不再进入旧目录。
 
 `status` 返回 `resources`：活跃命令、未结清/终态不明命令及未结束委派阻止清理。
+有派发时间但结局未知的委派也会阻止清理；先在本机检查项目和进程，再用 `gld agent dismiss` 解除阻塞。
 命令发出前会持久化资源意图，缺失或已过期的日志不会自动清掉这个阻塞。仅在跨进程锁确实可用时删除目录。
 旧 W0 记录缺少这份执行历史，也不直接视为可删除，先保留产物并由操作员核对现场。
 覆盖范围是 gld 管理的命令；外置 MCP provider、任意程序自行脱离管理的进程与其缓存仍属于后续 W2，
@@ -759,6 +760,7 @@ coding 会话采用前述 2 分钟 / 挂后台命令 10 分钟的规则。
 删除项目和确认执行的 Prune 会先按原登记目录清理实际所属执行代的资源，再删除配置与凭据；
 这包括该目录的本地 CLI 命令，不再等下一次网络请求。清理失败时保留登记和凭据，
 Prune 会记录失败项并继续处理其余项目；dry-run 不清理资源。
+有派发时间但结局未知的委派记录会列为忙碌，`gld agent dismiss` 后才可清理。
 
 **改了配置的项目不会被停命令。** 服务会按新配置重建它的上下文，但正在跑的命令和
 它的 `session_id` 都还在——改一行 AI 说明就把跑着的 `npm run dev` 杀掉，那是以前的
@@ -2411,10 +2413,12 @@ gld agent dismiss 3f2a --note "已检查项目和进程"      # 解除未知结�
    当场改。换了 Agent 就用新那家的默认模型和强度，除非一起改；改了什么记进任务的 `approval_changes`，AI 等结果时看得到。
    你换谁都行，不受 `agents` 名单限制（那份名单管的是 AI 能选谁）。
 2. gld 先把任务记为 `dispatching`（派发中），存下 `dispatched_at_ms`（派发时间，毫秒），再在项目目录里用命令行起这个 Agent 的无交互模式。
-   如果连派发记录都写不下，回 `AGENT_STATE_UNAVAILABLE`，Agent 不会启动，可以重试放行。放权按项目的 `agent-approval`（见下面
+   如果连派发记录都写不下，回 `AGENT_STATE_UNAVAILABLE`，Agent 不会启动，可以重试放行。auto 档用同一个 `client_request_id`
+   重试只会取回仍在等放行的原任务，不会自动启动；用本机的 `gld agent approve` 接着跑。放权按项目的 `agent-approval`（见下面
    [能用哪些 Agent、怎么放权](#能用哪些-agent怎么放权)）：默认 `all` 用它"全放开"的参数，**能动你账号能动的一切**，
    不只是项目目录；`self` 用它自己的自动审批模式。gld 在提示后面加一段：交接目录在哪、结尾写四段 recap、别 git commit。
 3. 派发中和在跑时，gld 对这个项目的 `apply_patch`、`exec_command` 回 `AGENT_TASK_RUNNING`，同一个项目同时只许一个委派。
+   派发中可以用 `gld agent stop` 叫停；如果委派进程还没启动，就不再启动，任务记为 `stopped`。
    总时长默认 30 分钟（最长 2 小时），5 分钟没有任何输出按卡住停掉。
 4. 跑完进入"等审核"：AI 自己看这次的 diff、跑测试，再 `action=review verdict=accept|reject`。
    **Agent 说"测试都过了"不算数**，验收照旧只认 gld 跑的命令（[任务怎么收尾](#任务怎么收尾带证据才算-completed)）。
@@ -2428,7 +2432,9 @@ gld agent dismiss 3f2a --note "已检查项目和进程"      # 解除未知结�
 
 有派发时间、还没处理的 `unknown` 任务会挡住这个项目的新委派和放行，也不能用 `agent_manage action=review` 审掉。
 用原请求 ID 重试只会取回原任务，不会再起进程；没有派发时间的旧记录仍可审核，不挡新委派。
-`dismiss` 把结局未知的任务记为 `rejected`，把检查意见写到交接目录的 `review.md`，不会停止进程。
+`dismiss` 把结局未知的任务记为 `rejected`，把检查意见写到交接目录的 `review.md`；交接目录不在时只改本机记录。
+如果无法访问交接目录或写入意见，`dismiss` 会报 `AGENT_HANDOFF_UNAVAILABLE`，任务仍是 `unknown`；修好后可以重试。
+它不会停止进程。
 MCP 没有 dismiss 动作；但本机命令行区分不了人和 AI，任何能运行 `gld` 的本机进程（包括 `exec_command` 和委派 Agent）也能执行 dismiss。
 
 重试同一次 `agent_manage action=start` 时，带上原来的 `client_request_id`。同一个项目里，同一个调用方用同一个 ID 和同样的参数重试，
