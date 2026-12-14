@@ -35,9 +35,14 @@ pub fn append(
     require_active(view)?;
     let mut conversation = load(&path, grant_id, key)?;
     let entries = &mut conversation.entries;
-    let previous = entries.iter().find(|saved| match &entry {
-        NewEntry::Turn { id, .. } | NewEntry::Summary { id, .. } => saved.id() == id,
-    });
+    let (NewEntry::Turn { id, .. } | NewEntry::Summary { id, .. }) = &entry;
+    if entries
+        .iter()
+        .any(|saved| matches!(saved, Entry::Summary { covers, .. } if covers.contains(id)))
+    {
+        return Ok(Appended { duplicate: true });
+    }
+    let previous = entries.iter().find(|saved| saved.id() == id);
     let candidate = entry.into_recorded(previous.map_or(now_ms, Entry::recorded_at_ms));
     if candidate.projects().iter().any(|id| !view.visible(id)) {
         return Err(ConversationError::ProjectNotVisible);

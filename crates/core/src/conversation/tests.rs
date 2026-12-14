@@ -127,6 +127,36 @@ fn confirmed_entries_survive_restart() {
 }
 
 #[test]
+fn summarized_turn_replay_is_duplicate() {
+    let home = tempdir().unwrap();
+    let key = key("account", "chat");
+    let write = |entry, now| append(home.path(), &auth(GRANT), &EMPTY, &key, entry, now);
+    let first = turn("first", "turn text", &[]);
+    assert!(!write(first.clone(), 1).unwrap().duplicate);
+    let summary = NewEntry::Summary {
+        id: "summary".into(),
+        covers: vec!["first".into()],
+        text: "summary text".into(),
+        projects: vec![],
+        refs: vec![],
+    };
+    assert!(!write(summary, 2).unwrap().duplicate);
+    let path = file(home.path(), GRANT, &key);
+    let before = fs::read(&path).unwrap();
+
+    assert!(write(first, 3).unwrap().duplicate);
+
+    assert_eq!(fs::read(path).unwrap(), before);
+    assert_eq!(
+        saved(home.path(), GRANT, &key)["entries"],
+        json!([{
+            "kind": "summary", "id": "summary", "covers": ["first"], "recorded_at_ms": 2,
+            "text": "summary text", "projects": [], "refs": [],
+        }])
+    );
+}
+
+#[test]
 fn stored_text_is_redacted_and_transport_fields_rejected() {
     let home = tempdir().unwrap();
     let key = key("account", "chat");
