@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{AppError, AppResult};
 use crate::nodes::local_config::{check_private_file, create_private_file};
+use crate::private_file::{replace_file, ReplaceError};
 
 mod authorize;
 mod lifecycle;
@@ -322,7 +323,12 @@ impl AccessStore {
             .current
             .write()
             .map_err(|_| invalid("Authorization snapshot lock is poisoned"))?;
-        replace_file(&self.path, &bytes)?;
+        replace_file(&self.path, &bytes).map_err(|error| match error {
+            ReplaceError::Create(_) => invalid("Cannot create private authorization data"),
+            ReplaceError::Write(_) => {
+                invalid("Cannot save authorization data; no new state was published")
+            }
+        })?;
         *current = candidate;
         Ok(result)
     }
@@ -402,19 +408,4 @@ fn read_file(path: &Path) -> AppResult<Option<(Vec<AccessRecord>, Vec<TunnelBind
         return Err(invalid("Unsupported authorization schema version"));
     }
     Ok(Some((saved.records, saved.tunnel_bindings)))
-}
-
-fn replace_file(path: &Path, bytes: &[u8]) -> AppResult<()> {
-    let temp = path.with_file_name(format!(".gld-access-{}.tmp", uuid::Uuid::new_v4().simple()));
-    // 只清理本次成功创建的临时文件，不删除创建失败时原已存在的路径。
-    let mut file = create_private_file(&temp)
-        .map_err(|_| invalid("Cannot create private authorization data"))?;
-    let written = file.write_all(bytes).and_then(|()| file.sync_all());
-    drop(file);
-    // rename 是提交点。之后不能因另一次可失败 I/O 而继续使用旧快照。
-    let result = written.and_then(|()| fs::rename(&temp, path));
-    if result.is_err() {
-        let _ = fs::remove_file(&temp);
-    }
-    result.map_err(|_| invalid("Cannot save authorization data; no new state was published"))
 }

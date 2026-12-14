@@ -1,3 +1,5 @@
+use std::io::Write;
+
 use std::sync::{Arc, Barrier};
 
 use gld_policy::{CredentialKind, GrantPermissions, ProjectScope, ServiceCapabilities};
