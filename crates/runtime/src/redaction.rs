@@ -37,6 +37,12 @@ pub fn redact_text(value: &mut String) -> bool {
             // 会被当成 x-access-token=... 连主机和路径一起抹掉。
             Regex::new(r"(?i)\b([a-z][a-z0-9+.-]*://[^\s:/@]*):[^\s/?#]+@")
                 .expect("url password regex"),
+            // 整段带引号的赋值（如 "TOKEN=x y"）保留参数的引号。
+            // 值本身另带引号时交给下面的赋值规则，保留嵌套命令的后半段。
+            Regex::new(&format!(
+                r#"(?i)(?:"({NAME})[ \t]*=[ \t]*[^\s"'\\](?:[^"\\\n]|\\.)*("?)|'({NAME})[ \t]*=[ \t]*[^\s"'][^'\n]*('?))"#
+            ))
+            .expect("quoted secret assignment regex"),
             // 键：成对引号包着（JSON、shell 里转义的 \"）或不带引号。只认成对的，
             // 否则 echo "TOKEN=x" 前面那个属于 echo 的引号也会被吃掉。不带引号的值
             // 不许以 `:` 开头，否则 auth::login、token::Kind 这种 Rust 路径也会被抹掉。
@@ -66,11 +72,20 @@ pub fn redact_text(value: &mut String) -> bool {
         .into_owned();
     redacted = patterns[2]
         .replace_all(&redacted, |captures: &regex::Captures<'_>| {
+            if let Some(name) = captures.get(1) {
+                format!("\"{}=[REDACTED]{}", name.as_str(), &captures[2])
+            } else {
+                format!("'{}=[REDACTED]{}", &captures[3], &captures[4])
+            }
+        })
+        .into_owned();
+    redacted = patterns[3]
+        .replace_all(&redacted, |captures: &regex::Captures<'_>| {
             let name = captures.get(1).or_else(|| captures.get(2));
             format!("{}=[REDACTED]", name.map_or("", |name| name.as_str()))
         })
         .into_owned();
-    redacted = patterns[3]
+    redacted = patterns[4]
         .replace_all(&redacted, |captures: &regex::Captures<'_>| {
             if captures.get(2).is_some() {
                 captures[0].to_string()
@@ -79,7 +94,7 @@ pub fn redact_text(value: &mut String) -> bool {
             }
         })
         .into_owned();
-    redacted = patterns[4]
+    redacted = patterns[5]
         .replace_all(&redacted, "[REDACTED]")
         .into_owned();
     *value = redacted;
@@ -201,8 +216,11 @@ mod tests {
             ("export TOKEN='a b c'", "export TOKEN=[REDACTED]"),
             // 命令原文先截到 500 字再脱敏，引号可能没闭合：抹到行尾。
             ("TOKEN=\"abc def\nnext", "TOKEN=[REDACTED]\nnext"),
-            // 前面那个引号属于 echo 的参数，不是键的，不能吃掉。
-            (r#"echo "TOKEN=abc def""#, r#"echo "TOKEN=[REDACTED] def""#),
+            (r#"echo "TOKEN=abc def""#, r#"echo "TOKEN=[REDACTED]""#),
+            (
+                r#"sh -c "PASSWORD='a b c' cmd""#,
+                r#"sh -c "PASSWORD=[REDACTED] cmd""#,
+            ),
         ] {
             assert_eq!(redacted(input), expected, "{input}");
         }

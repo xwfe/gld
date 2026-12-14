@@ -389,6 +389,21 @@ const CHECK_SECRETS: [(&str, &str); 4] = [
 ];
 
 #[test]
+fn quoted_check_assignment_redacts_whitespace_in_the_value() {
+    let fx = fixture();
+    let command = r#"git -c "PASSWORD=fixture private tail" --version"#;
+    let id = declare_check(&fx, command);
+    let state = planning(&fx, json!({"action": "state", "plan_id": fx.plan_id}));
+    let link = state["state"]["links"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|link| link["id"] == id)
+        .unwrap();
+    assert_eq!(link["command"], r#"git -c "PASSWORD=[REDACTED]" --version"#);
+}
+
+#[test]
 fn check_declarations_store_and_return_redacted_commands_that_match_evidence() {
     let fx = fixture();
     let state_path = fx.workspace.join(".gld/planning/state.json");
