@@ -137,11 +137,25 @@ fn location<'a>(
     Ok((grant_id, path))
 }
 
-pub(super) fn grant_dir(data_home: &Path, grant_id: &str) -> Result<PathBuf, ConversationError> {
+fn grant_dir(data_home: &Path, grant_id: &str) -> Result<PathBuf, ConversationError> {
     if !gld_agent::store::valid_id(grant_id) {
         return Err(ConversationError::InvalidKey);
     }
     Ok(data_home.join("conversations").join(grant_id))
+}
+
+pub(crate) fn purge_for_grant(data_home: Option<&Path>, grant_id: &str) {
+    let Some(data_home) = data_home else {
+        eprintln!("[conversation] 会话记忆未清理：数据目录不可用");
+        return;
+    };
+    let result = grant_dir(data_home, grant_id).and_then(|dir| match fs::remove_dir_all(dir) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        result => result.map_err(ConversationError::from),
+    });
+    if let Err(error) = result {
+        eprintln!("[conversation] 会话记忆未清理：{error}");
+    }
 }
 
 fn load(

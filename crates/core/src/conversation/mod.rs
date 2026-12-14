@@ -13,6 +13,7 @@ mod tests;
 pub use context::{context, Context, DEFAULT_BUDGET_CHARS};
 pub use entry::{Entry, NewEntry, Ref, RefKind, Role};
 pub use store::append;
+pub(crate) use store::purge_for_grant;
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
