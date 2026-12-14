@@ -818,3 +818,177 @@ fn actions_oauth_token(actions_port: u16, password: &str) -> (String, String) {
         .to_string();
     (client_id, access)
 }
+
+/// `/openapi.json` 的 `servers` 和 OAuth 端点每次请求按当前配置重算（不重启监听器）；
+/// `api_key` 模式不出现 OAuth scheme，`servers` 同样跟随变化，`/health` 的 `tools_loaded` 不受影响。
+#[test]
+fn actions_openapi_follows_current_config_without_restart() {
+    let env = Env::new();
+    let gateway_port = free_port();
+    let oauth_port = free_port();
+    let api_key_port = free_port();
+
+    let ws_oauth = env.project.path().join("ws-oauth");
+    let ws_key = env.project.path().join("ws-key");
+    std::fs::create_dir_all(&ws_oauth).expect("ws-oauth");
+    std::fs::create_dir_all(&ws_key).expect("ws-key");
+
+    let oauth_id = env.json(&[
+        "--json",
+        "add",
+        ws_oauth.to_str().unwrap(),
+        "--name",
+        "oa-doc",
+    ])[0]["id"]
+        .as_str()
+        .expect("oauth_id")
+        .to_string();
+    let key_id = env.json(&[
+        "--json",
+        "add",
+        ws_key.to_str().unwrap(),
+        "--name",
+        "ak-doc",
+    ])[0]["id"]
+        .as_str()
+        .expect("key_id")
+        .to_string();
+
+    env.ok(&[
+        "set",
+        "oa-doc",
+        &format!("actions.port={oauth_port}"),
+        "actions.auth=oauth",
+        "actions.global-gateway=true",
+    ]);
+    env.ok(&[
+        "set",
+        "ak-doc",
+        &format!("actions.port={api_key_port}"),
+        "actions.auth=api_key",
+        "actions.global-gateway=true",
+    ]);
+    env.ok(&[
+        "gateway",
+        "set",
+        "--enabled",
+        "true",
+        "--tunnel",
+        "off",
+        "--public-url",
+        "https://gw-one.example.com",
+        "--port",
+        &gateway_port.to_string(),
+    ]);
+    env.ok(&["gateway", "start"]);
+    env.ok(&["start", "-w", "oa-doc", "-s", "actions"]);
+    env.ok(&["start", "-w", "ak-doc", "-s", "actions"]);
+
+    let initial_tools = get(oauth_port, "/health").json()["tools_loaded"]
+        .as_u64()
+        .expect("tools_loaded");
+    assert!(initial_tools > 0);
+
+    // gw-one 基线。
+    assert_oauth_openapi(
+        gateway_port,
+        &format!("/w/{oauth_id}/actions/openapi.json"),
+        &format!("https://gw-one.example.com/w/{oauth_id}/actions"),
+    );
+    assert_api_key_openapi(
+        gateway_port,
+        &format!("/w/{key_id}/actions/openapi.json"),
+        &format!("https://gw-one.example.com/w/{key_id}/actions"),
+    );
+
+    // 换网关地址，只重启网关、不重启两个 Actions 监听器。
+    env.ok(&[
+        "gateway",
+        "set",
+        "--public-url",
+        "https://gw-two.example.com",
+    ]);
+    env.ok(&["gateway", "start"]);
+    assert_oauth_openapi(
+        gateway_port,
+        &format!("/w/{oauth_id}/actions/openapi.json"),
+        &format!("https://gw-two.example.com/w/{oauth_id}/actions"),
+    );
+    assert_api_key_openapi(
+        gateway_port,
+        &format!("/w/{key_id}/actions/openapi.json"),
+        &format!("https://gw-two.example.com/w/{key_id}/actions"),
+    );
+
+    // 停用全局入口，不重启监听器：OpenAPI 回落回环地址。
+    env.ok(&["gateway", "set", "--enabled", "false"]);
+    assert_oauth_openapi(
+        oauth_port,
+        "/openapi.json",
+        &format!("http://127.0.0.1:{oauth_port}"),
+    );
+    assert_api_key_openapi(
+        api_key_port,
+        "/openapi.json",
+        &format!("http://127.0.0.1:{api_key_port}"),
+    );
+
+    // 临时隧道写回新的 actions.public_url 后现读即现值。
+    env.ok(&[
+        "set",
+        "oa-doc",
+        "actions.global-gateway=false",
+        "actions.tunnel=cf",
+        "actions.public-url=https://quick-openapi.trycloudflare.com",
+    ]);
+    assert_oauth_openapi(
+        oauth_port,
+        "/openapi.json",
+        "https://quick-openapi.trycloudflare.com",
+    );
+
+    assert_eq!(
+        get(oauth_port, "/health").json()["tools_loaded"].as_u64(),
+        Some(initial_tools)
+    );
+
+    env.ok(&["stop", "-w", "oa-doc", "-s", "actions"]);
+    env.ok(&["stop", "-w", "ak-doc", "-s", "actions"]);
+}
+
+fn assert_oauth_openapi(port: u16, path: &str, expected_base: &str) {
+    let reply = wait_for_get(port, path);
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    let doc = reply.json();
+    assert_eq!(doc["servers"][0]["url"], expected_base, "{}", reply.body);
+    let flow = &doc["components"]["securitySchemes"]["oauthAuth"]["flows"]["authorizationCode"];
+    assert_eq!(
+        flow["authorizationUrl"],
+        format!("{expected_base}/oauth/authorize"),
+        "{}",
+        reply.body
+    );
+    assert_eq!(
+        flow["tokenUrl"],
+        format!("{expected_base}/oauth/token"),
+        "{}",
+        reply.body
+    );
+}
+
+fn assert_api_key_openapi(port: u16, path: &str, expected_base: &str) {
+    let reply = wait_for_get(port, path);
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    let doc = reply.json();
+    assert_eq!(doc["servers"][0]["url"], expected_base, "{}", reply.body);
+    assert_eq!(
+        doc["components"]["securitySchemes"]["bearerAuth"]["scheme"], "bearer",
+        "{}",
+        reply.body
+    );
+    assert!(
+        doc["components"]["securitySchemes"]["oauthAuth"].is_null(),
+        "api_key 模式不应出现 OAuth scheme：{}",
+        doc["components"]["securitySchemes"]
+    );
+}

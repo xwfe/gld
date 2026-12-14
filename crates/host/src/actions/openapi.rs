@@ -38,6 +38,24 @@ fn security_scheme(auth_type: &str, public_base_url: &str) -> Option<Value> {
     }
 }
 
+pub fn apply_public_base(doc: &mut Value, public_base_url: &str, auth_type: &str) {
+    let base = public_base_url.trim_end_matches('/');
+    let Some(root) = doc.as_object_mut() else {
+        return;
+    };
+    root.insert("servers".to_string(), json!([{ "url": base }]));
+    if let Some(components) = root.get_mut("components").and_then(Value::as_object_mut) {
+        match security_scheme(auth_type, base) {
+            Some(schemes) => {
+                components.insert("securitySchemes".to_string(), schemes);
+            }
+            None => {
+                components.remove("securitySchemes");
+            }
+        }
+    }
+}
+
 pub fn build_openapi(tools: &[Value], public_base_url: &str, auth_type: &str) -> Value {
     let mut paths = Map::new();
     let scheme_name = security_scheme_name(auth_type);
@@ -140,16 +158,7 @@ pub fn build_openapi(tools: &[Value], public_base_url: &str, auth_type: &str) ->
         }
     });
 
-    if let Some(schemes) = security_scheme(auth_type, public_base_url) {
-        document
-            .as_object_mut()
-            .expect("document object")
-            .get_mut("components")
-            .and_then(Value::as_object_mut)
-            .expect("components object")
-            .insert("securitySchemes".to_string(), schemes);
-    }
-
+    apply_public_base(&mut document, public_base_url, auth_type);
     document
 }
 
@@ -290,5 +299,49 @@ mod tests {
             operation["requestBody"]["content"]["application/json"]["schema"],
             gld_core::tools::registry::input_schema("grep_text")
         );
+    }
+
+    #[test]
+    fn apply_public_base_rewrites_servers_and_oauth_urls_without_touching_api_key_or_none() {
+        let tools = [json!({
+            "name": "read_file",
+            "description": "Read a file",
+            "inputSchema": { "type": "object" }
+        })];
+
+        let mut oauth_doc = build_openapi(&tools, "https://old.example.com", "oauth");
+        apply_public_base(
+            &mut oauth_doc,
+            "https://new.example.com/w/a/actions/",
+            "oauth",
+        );
+        assert_eq!(
+            oauth_doc["servers"][0]["url"],
+            "https://new.example.com/w/a/actions"
+        );
+        let flow =
+            &oauth_doc["components"]["securitySchemes"]["oauthAuth"]["flows"]["authorizationCode"];
+        assert_eq!(
+            flow["authorizationUrl"],
+            "https://new.example.com/w/a/actions/oauth/authorize"
+        );
+        assert_eq!(
+            flow["tokenUrl"],
+            "https://new.example.com/w/a/actions/oauth/token"
+        );
+
+        let mut key_doc = build_openapi(&tools, "https://old.example.com", "api_key");
+        apply_public_base(&mut key_doc, "https://new.example.com", "api_key");
+        assert_eq!(key_doc["servers"][0]["url"], "https://new.example.com");
+        assert_eq!(
+            key_doc["components"]["securitySchemes"]["bearerAuth"]["scheme"],
+            "bearer"
+        );
+        assert!(key_doc["components"]["securitySchemes"]["oauthAuth"].is_null());
+
+        let mut none_doc = build_openapi(&tools, "https://old.example.com", "none");
+        apply_public_base(&mut none_doc, "http://127.0.0.1:8787", "none");
+        assert_eq!(none_doc["servers"][0]["url"], "http://127.0.0.1:8787");
+        assert!(none_doc["components"]["securitySchemes"].is_null());
     }
 }

@@ -296,7 +296,15 @@ async fn health(State(state): State<AppState>) -> Json<Value> {
 }
 
 async fn openapi_json(State(state): State<AppState>) -> Json<Value> {
-    Json(state.openapi.read().await.clone())
+    let mut doc = state.openapi.read().await.clone();
+    let configured = configured_actions_base(&state.workspace_id, &state.spawn_public_url);
+    let base = if configured.is_empty() {
+        format!("http://127.0.0.1:{}", state.bind_port)
+    } else {
+        configured
+    };
+    openapi::apply_public_base(&mut doc, &base, &state.auth.auth_type);
+    Json(doc)
 }
 
 async fn privacy() -> Html<&'static str> {
