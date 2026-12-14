@@ -194,8 +194,6 @@ async fn serve(
         auth_type,
         api_key,
         oauth.clone(),
-        actions_port,
-        spawn_public_url.clone(),
         profile_id.to_string(),
         true,
     ));

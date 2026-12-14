@@ -261,7 +261,7 @@ impl OAuthRuntime {
         self.clients.insert(client_id, client)
     }
 
-    pub fn identify_access_token(&self, token: &str, _server_url: &str) -> Option<AccessIdentity> {
+    pub fn identify_access_token(&self, token: &str) -> Option<AccessIdentity> {
         if !self.actions_enabled() {
             return None;
         }
@@ -375,7 +375,6 @@ pub fn register_client(oauth: &OAuthRuntime, request: ClientRegistrationRequest)
 pub fn verify_oauth_bearer_header(
     headers: &HeaderMap,
     oauth: &OAuthRuntime,
-    server_url: &str,
 ) -> Result<AccessIdentity, Box<Response>> {
     if headers.get_all(AUTHORIZATION).iter().count() != 1 {
         return Err(Box::new(
@@ -403,9 +402,7 @@ pub fn verify_oauth_bearer_header(
     let Some(token) = bearer_token(header_str) else {
         return Err(refused());
     };
-    oauth
-        .identify_access_token(token, server_url)
-        .ok_or_else(refused)
+    oauth.identify_access_token(token).ok_or_else(refused)
 }
 
 #[derive(Debug, Deserialize)]

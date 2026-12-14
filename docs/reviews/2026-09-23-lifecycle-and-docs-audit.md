@@ -6961,3 +6961,5 @@ Windows GNU 交叉检查通过。微信 `npm test` 76 passed / 0 failed，`npm r
 - `scripts/gen-cli-docs.sh` 生成后 `docs/cli.md` 无差异。
 
 未改协议、CLI 或 schema 版本；未动本机二进制、在用守护进程、真实授权、发布状态、`feat/wechat-ilink-bridge` 或架构图记录，未运行付费 Agent，未推送或开 PR。
+
+PR #36 审查补修（P2）：`identify_access_token` 原本忽略 `_server_url`，Actions bearer 校验路径每次请求在全局锁下读盘调用 `configured_actions_base` 属多余开销。现去掉 bearer 路径里的 `configured_actions_base` 调用以及 `identify_access_token` / `verify_oauth_bearer_header` 未使用的 `server_url` 参数（`AuthConfig` 同步移除 `bind_port` / `spawn_public_url`），OAuth 发现地址与 `/openapi.json` 仍每次请求按当前配置重算，行为不变。

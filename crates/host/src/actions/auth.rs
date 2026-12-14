@@ -11,9 +11,7 @@ use gld_core::data::{AppData, DataStore};
 use gld_core::logs::append_profile_log;
 use gld_core::settings::AppSettings;
 
-use crate::auth::{
-    external_base_url, verify_oauth_bearer_header, ActionsSubject, AuthContext, OAuthRuntime,
-};
+use crate::auth::{verify_oauth_bearer_header, ActionsSubject, AuthContext, OAuthRuntime};
 
 use super::bearer::constant_time_eq;
 
@@ -24,8 +22,6 @@ pub struct AuthConfig {
     pub write: bool,
     pub api_key: Option<String>,
     pub oauth: Option<Arc<OAuthRuntime>>,
-    pub bind_port: u16,
-    pub spawn_public_url: String,
 }
 
 impl AuthConfig {
@@ -33,8 +29,6 @@ impl AuthConfig {
         auth_type: String,
         api_key: Option<String>,
         oauth: Option<Arc<OAuthRuntime>>,
-        bind_port: u16,
-        spawn_public_url: String,
         workspace_id: String,
         write: bool,
     ) -> Self {
@@ -44,8 +38,6 @@ impl AuthConfig {
             write,
             api_key,
             oauth,
-            bind_port,
-            spawn_public_url,
         }
     }
 
@@ -120,12 +112,7 @@ pub async fn require_actions_auth(
             )
                 .into_response();
         };
-        let configured = configured_actions_base(&auth.workspace_id, &auth.spawn_public_url);
-        let identity = match verify_oauth_bearer_header(
-            request.headers(),
-            oauth,
-            &external_base_url(request.headers(), auth.bind_port, &configured),
-        ) {
+        let identity = match verify_oauth_bearer_header(request.headers(), oauth) {
             Ok(identity) => identity,
             Err(response) => return *response,
         };
@@ -199,8 +186,6 @@ mod tests {
             "api_key".into(),
             Some("fixture".into()),
             None,
-            0,
-            String::new(),
             "project".into(),
             false,
         );
@@ -218,15 +203,7 @@ mod tests {
 
     #[test]
     fn anonymous_actions_are_explicit_and_missing_configuration_is_rejected() {
-        let mut auth = AuthConfig::new(
-            "none".into(),
-            None,
-            None,
-            0,
-            String::new(),
-            "project".into(),
-            true,
-        );
+        let mut auth = AuthConfig::new("none".into(), None, None, "project".into(), true);
         let context = actions_context(&auth, ActionsSubject::Anonymous).unwrap();
         assert!(!context.is_authenticated());
         assert!(!context.is_local_operator());
