@@ -7000,3 +7000,8 @@ B3 接入口时必须注入。合并节点成员的改动仅额外覆盖 `Member
 补修后门禁（全新隔离 `GLD_HOME`）：会话定向 11 passed、授权存储定向 35 passed、`app_cleanup` 5 passed，均 0 failed。
 全仓 79 个目标 / 1722 passed / 0 failed / 0 ignored（含 `install_script` 13 passed）。
 严格 Clippy、fmt、`git diff --check` 和 Windows GNU 交叉检查通过；本轮未改微信或 CLI 文档，未重跑对应门禁。
+
+变基到 PR #35、#36 合并后的 `7bffd21`，保留 §188、§189 及两项计划更新；B2 代码补丁不变。
+全新隔离 `GLD_HOME`：全仓 79 个目标 / 1737 passed / 0 failed / 0 ignored，含 `install_script` 13 passed，单独运行结果相同。
+严格 Clippy、fmt、`git diff --check` 和 Windows GNU 交叉检查通过。
+微信 `npm test` 76 passed，`npm run test:gld` 1 passed，均 0 failed / 0 skipped；`scripts/gen-cli-docs.sh` 生成无差异。
