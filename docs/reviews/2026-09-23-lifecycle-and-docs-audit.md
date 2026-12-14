@@ -6908,3 +6908,14 @@ PR #33 Devin Review 补修：原 B1 设计在切换时把 `processing` 标成失
 
 PR #34 审查发现：交接目录的父目录无访问权限时，`dismiss` 把权限错误当成目录已删除，不写审核意见就解除阻塞。
 回归用例锁住父目录，证实修复前误返回成功；现在只在目录确实不在时跳过写入，其他错误保留未知结局，恢复访问权限后可重试。
+
+## 188. 2026-12-13：D20-A1 check 命令落盘脱敏
+
+1. 声明 check 时复用验收记录的命令文本处理：按原有 500 字符限制校验后脱敏，再写入 `state.json` 和回包。重复声明和证据匹配使用脱敏文本；不含密钥的命令存储字节不变。
+2. 旧 check 命令在对外返回前脱敏；只读查询不改变文件字节或 revision，下次实际写入规划状态时一并替换明文，包括已撤销的 check。要求摘要改用脱敏文本：旧摘要若因此改变，待验收请求必须重新提请（直接验收报 `REVIEW_REQUIREMENTS_CHANGED`），waiver 必须重新批准，已归档的验收保留历史记录但不再算 `formal_completion`。这是有意收紧，不含密钥的旧命令摘要不变。
+
+三条新增回归先失败后通过，`planning_evidence` 共 14 passed / 0 failed。覆盖四类密钥（`--token`、Bearer、`PASSWORD=`、URL 口令）的文件与回包脱敏、用同一原始命令生成的验收记录匹配、重复声明、旧文件只读与写入迁移，以及旧摘要的兼容性和失效情形。
+
+全新隔离 `GLD_HOME`：`cargo test --workspace --all-targets --locked` 共 79 个目标 / 1711 passed / 0 failed / 0 ignored，含 `install_script` 13 passed / 0 failed。严格 clippy（`-D warnings`）、fmt、`git diff --check` 和 Windows GNU 交叉检查通过；`scripts/gen-cli-docs.sh` 生成的 `docs/cli.md` 无差异。微信集成 `npm test` 76 passed / 0 failed，`npm run test:gld` 1 passed / 0 failed。
+
+daemon 协议、CLI 帮助、规划 schema 版本和架构图未改。未换装本机、重启在用守护进程、操作真实 grant 或推送。
