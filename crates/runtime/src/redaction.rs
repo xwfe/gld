@@ -50,7 +50,7 @@ pub fn redact_text(value: &mut String) -> bool {
             // 否则 echo "TOKEN=x" 前面那个属于 echo 的引号也会被吃掉。不带引号的值
             // 不许以 `:` 开头，否则 auth::login、token::Kind 这种 Rust 路径也会被抹掉。
             Regex::new(&format!(
-                r#"(?i)(?:\\?["']({NAME})\\?["']|({NAME}))\s*[:=]\s*(?:{QUOTED}|[^\s,;:][^\s,;]*)"#
+                r#"(?i)("({NAME})[ \t]*=[ \t]*)'[^'\n]*'?|(?:\\?["']({NAME})\\?["']|({NAME}))\s*[:=]\s*(?:{QUOTED}|[^\s,;:][^\s,;]*)"#
             ))
             .expect("secret assignment regex"),
             // --token abc 这种空格隔开的长参数。值以 - < > | & 开头就当后面没跟值：
@@ -90,8 +90,12 @@ pub fn redact_text(value: &mut String) -> bool {
         .into_owned();
     redacted = patterns[3]
         .replace_all(&redacted, |captures: &regex::Captures<'_>| {
-            let name = captures.get(1).or_else(|| captures.get(2));
-            format!("{}=[REDACTED]", name.map_or("", |name| name.as_str()))
+            if captures.get(1).is_some() {
+                format!("\"{}='[REDACTED]'", &captures[2])
+            } else {
+                let name = captures.get(3).or_else(|| captures.get(4));
+                format!("{}=[REDACTED]", name.map_or("", |name| name.as_str()))
+            }
         })
         .into_owned();
     redacted = patterns[4]
@@ -228,7 +232,7 @@ mod tests {
             (r#"echo "TOKEN=abc def""#, r#"echo "TOKEN=[REDACTED]""#),
             (
                 r#"sh -c "PASSWORD='a b c' cmd""#,
-                r#"sh -c "PASSWORD=[REDACTED] cmd""#,
+                r#"sh -c "PASSWORD='[REDACTED]' cmd""#,
             ),
         ] {
             assert_eq!(redacted(input), expected, "{input}");
@@ -330,6 +334,7 @@ mod tests {
             "GITHUB_TOKEN=ghp_abc123 ADMIN_PASSWORD:hunter2",
             r#"{"password":"x","token":"y"}"#,
             "tool --token abc https://u:p@h/x https://x-access-token:t@h/y",
+            r#"sh -c "PASSWORD='a b c' cmd""#,
         ] {
             let mut text = input.to_string();
             assert!(redact_text(&mut text), "{input}");
