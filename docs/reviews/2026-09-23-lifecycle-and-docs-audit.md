@@ -6937,3 +6937,29 @@ PR #35 后续复审补修：
 含 `install_script` 13 passed / 0 failed。严格 Clippy（`-D warnings`）、fmt、`git diff --check` 和
 Windows GNU 交叉检查通过。微信 `npm test` 76 passed / 0 failed，`npm run test:gld` 1 passed / 0 failed；
 `scripts/gen-cli-docs.sh` 生成的 `docs/cli.md` 无差异。
+
+## 189. 2026-12-14：Actions 监听器 OAuth 发现地址与 OpenAPI 按请求重算
+
+以 PR #35 合入后的 `origin/main`（`cc24696`）为基线，补齐 §153 遗留的 D18 待办 #6：Actions 监听器不再在启动时写死公网基址，OAuth 发现地址与 `/openapi.json` 每次请求按当前配置重算。
+
+两项前置核对结果：
+
+1. **运行态隧道类型**：`parse_tunnel_type` 只接受 `frp`、`cf`/`cloudflare`、`off`/`none`（`actions_refuse_the_openai_tunnel` 明确拒绝 `openai`），Actions 没有类似 MCP `openai` 的纯运行态分支；Cloudflare 临时隧道地址由 `persist_tunnel_url` 写回 `profile.actions.public_url`，因此逐请求读当前数据文件即可拿到新地址。
+2. **换地址后旧 access token 有效性**：Actions OAuth 的 JWT 受众固定为工作区级 `gld:actions:<workspace_id>`，`identify_access_token` 校验稳定受众并忽略 `_server_url`。实测在 `gw-one -> gw-two` 切换且不重启 Actions 监听器后，切换前签发的 access token 调用受保护工具仍返回 `200 OK`；本轮保持既有行为不变。
+
+实现与红转绿证据：
+
+- **OAuth 发现地址**：在 `crates/host/src/actions/auth.rs` 新增共享的 `configured_actions_base`（调用 `WorkspaceProfile::actions_effective_public_url_with(&AppSettings::from_data(data))`），`listeners.rs` 改传 `actions_effective_public_url()` 避免本机回环被当成已配公网地址。空串原样交给 `external_base_url` 走转发头或回环；profile 缺失或数据文件读失败时回退启动值并向 `actions-stderr.log` 写不含秘密的警告（不返回 500）。新增隔离 `GLD_HOME` 端到端用例先在旧实现失败（换到 `gw-two` 后 metadata 的 `issuer` 仍为 `gw-one`），修复后通过；`crates/host/src/actions` 下已无 `configured_public_url` 残留。
+- **OpenAPI 文档**：在 `crates/host/src/actions/openapi.rs` 抽出 `apply_public_base` 与 `build_openapi` 共用 `security_scheme`，`/openapi.json` 每次请求按 `configured_actions_base` 重写 `servers` 和 OAuth `authorizationUrl` / `tokenUrl`（未配公网地址时回落 `http://127.0.0.1:<port>`）；`api_key` / `none` 模式及 `/health` 的 `tools_loaded` 不受影响。新增 `oauth` + `api_key` 端到端用例先在旧实现失败（`servers[0].url` 仍为 `gw-one`），修复后通过。同步更新 `docs/concepts.md`。
+
+完整门禁（全新隔离 `GLD_HOME`）：
+
+- 定向测试：`gld-host` `actions::` 10 passed / 0 failed，`gld` `actions_and_gateway` 8 passed / 0 failed。
+- `cargo test --workspace --all-targets --locked`：79 个目标，1723 passed / 0 failed / 0 ignored（含 `install_script` 13 passed / 0 failed / 0 ignored）。
+- `cargo clippy --workspace --all-targets --locked -- -D warnings`、`cargo fmt --all -- --check`、`git diff --check cc24696..HEAD`、`RUSTFLAGS="-D warnings" cargo check --workspace --all-targets --locked --target x86_64-pc-windows-gnu` 均通过。
+- `integrations/wechat`：`npm test` 76 passed / 0 failed / 0 skipped；`npm run test:gld` 1 passed / 0 failed / 0 skipped。
+- `scripts/gen-cli-docs.sh` 生成后 `docs/cli.md` 无差异。
+
+未改协议、CLI 或 schema 版本；未动本机二进制、在用守护进程、真实授权、发布状态、`feat/wechat-ilink-bridge` 或架构图记录，未运行付费 Agent，未推送或开 PR。
+
+PR #36 审查补修（P2）：`identify_access_token` 原本忽略 `_server_url`，Actions bearer 校验路径每次请求在全局锁下读盘调用 `configured_actions_base` 属多余开销。现去掉 bearer 路径里的 `configured_actions_base` 调用以及 `identify_access_token` / `verify_oauth_bearer_header` 未使用的 `server_url` 参数（`AuthConfig` 同步移除 `bind_port` / `spawn_public_url`），OAuth 发现地址与 `/openapi.json` 仍每次请求按当前配置重算，行为不变。

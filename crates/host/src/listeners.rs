@@ -149,7 +149,7 @@ pub(crate) fn bind_workspace(
             } else {
                 None
             };
-            let public_base_url = profile.actions_public_base_url();
+            let public_base_url = profile.actions_effective_public_url();
             let policy = PolicySettings::from_actions_config(&profile.actions);
             actions::spawn_listener(
                 &profile.id,

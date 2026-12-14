@@ -606,3 +606,389 @@ fn actions_and_the_local_cli_do_not_see_each_others_runs() {
 
     env.ok(&["stop"]);
 }
+
+/// Actions OAuth 发现地址（well-known、授权页）每次请求按当前配置重算，不重启监听器；
+/// 换地址前签发的 access token 仍继续有效（受众按 workspace_id 绑定，与 URL 无关）。
+#[test]
+fn actions_oauth_discovery_follows_current_config_without_restart() {
+    let env = Env::new();
+    env.write("note.txt", "actions-oauth-refresh\n");
+    let gateway_port = free_port();
+    let actions_port = free_port();
+    let id = env.json(&["--json", "add", ".", "--name", "act-oauth"])[0]["id"]
+        .as_str()
+        .expect("project id")
+        .to_string();
+    env.ok(&[
+        "set",
+        "act-oauth",
+        &format!("actions.port={actions_port}"),
+        "actions.auth=oauth",
+        "actions.global-gateway=true",
+    ]);
+    env.ok(&[
+        "gateway",
+        "set",
+        "--enabled",
+        "true",
+        "--tunnel",
+        "off",
+        "--public-url",
+        "https://gw-one.example.com",
+        "--port",
+        &gateway_port.to_string(),
+    ]);
+    env.ok(&["gateway", "start"]);
+    env.ok(&["start", "-s", "actions"]);
+
+    let gw_one_base = format!("https://gw-one.example.com/w/{id}/actions");
+    assert_actions_oauth_metadata(
+        gateway_port,
+        &format!("/.well-known/oauth-authorization-server/w/{id}/actions"),
+        &gw_one_base,
+    );
+
+    // 在 gw-one 下走完整 PKCE 拿到 access token，核对换地址后仍可用。
+    let password = env.json(&[
+        "--json",
+        "secret",
+        "ls",
+        "actions_oauth_password",
+        "--reveal",
+        "-w",
+        "act-oauth",
+    ])["value"]
+        .as_str()
+        .expect("actions_oauth_password")
+        .to_string();
+    let (client_id, old_token) = actions_oauth_token(actions_port, &password);
+    let body = r#"{"path":"note.txt"}"#;
+    let before = post_json(actions_port, "/actions/read_file", body, Some(&old_token));
+    assert_eq!(before.status, 200, "{}", before.body);
+
+    // 换全局入口地址，只重启网关、不重启 Actions 监听器。
+    env.ok(&[
+        "gateway",
+        "set",
+        "--public-url",
+        "https://gw-two.example.com",
+    ]);
+    env.ok(&["gateway", "start"]);
+
+    let gw_two_base = format!("https://gw-two.example.com/w/{id}/actions");
+    assert_actions_oauth_metadata(
+        gateway_port,
+        &format!("/.well-known/oauth-authorization-server/w/{id}/actions"),
+        &gw_two_base,
+    );
+    let (_, challenge) = common::oauth::pkce();
+    let authorize_page = get(
+        actions_port,
+        &format!(
+            "/oauth/authorize?response_type=code&client_id={}&redirect_uri={}&code_challenge={challenge}&code_challenge_method=S256&state=s",
+            common::http::urlencode(&client_id),
+            common::http::urlencode(common::oauth::REDIRECT),
+        ),
+    );
+    assert_eq!(authorize_page.status, 200, "{}", authorize_page.body);
+    assert!(
+        authorize_page.body.contains(&gw_two_base),
+        "授权页应显示新地址 {gw_two_base}：{}",
+        authorize_page.body
+    );
+
+    // 换地址后未带凭据仍返回 401，旧地址签发的 access token 仍有效。
+    assert_eq!(
+        post_json(actions_port, "/actions/read_file", body, None).status,
+        401
+    );
+    let after = post_json(actions_port, "/actions/read_file", body, Some(&old_token));
+    assert_eq!(
+        after.status, 200,
+        "旧地址签发的 token 换地址后应继续有效：{}",
+        after.body
+    );
+
+    // 关掉全局入口，不重启监听器：发现链接按请求 Host / 转发头生成，不再指旧网关。
+    env.ok(&["gateway", "set", "--enabled", "false"]);
+    assert_actions_oauth_metadata(
+        actions_port,
+        "/.well-known/oauth-authorization-server",
+        &format!("http://127.0.0.1:{actions_port}"),
+    );
+    let forwarded = common::http::request(
+        actions_port,
+        "GET",
+        "/.well-known/oauth-authorization-server",
+        &[
+            ("X-Forwarded-Proto", "https"),
+            ("X-Forwarded-Host", "proxy.example.com"),
+        ],
+        "",
+    );
+    assert_eq!(forwarded.status, 200, "{}", forwarded.body);
+    assert_eq!(forwarded.json()["issuer"], "https://proxy.example.com");
+
+    // 临时隧道写回新的 actions.public_url 后，不重启监听器直接读到现值。
+    env.ok(&[
+        "set",
+        "act-oauth",
+        "actions.global-gateway=false",
+        "actions.tunnel=cf",
+        "actions.public-url=https://quick-new.trycloudflare.com",
+    ]);
+    assert_actions_oauth_metadata(
+        actions_port,
+        "/.well-known/oauth-authorization-server",
+        "https://quick-new.trycloudflare.com",
+    );
+
+    env.ok(&["stop", "-s", "actions"]);
+}
+
+fn assert_actions_oauth_metadata(port: u16, path: &str, expected_base: &str) {
+    let reply = wait_for_get(port, path);
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    let meta = reply.json();
+    assert_eq!(meta["issuer"], expected_base, "{}", reply.body);
+    assert_eq!(
+        meta["authorization_endpoint"],
+        format!("{expected_base}/oauth/authorize"),
+        "{}",
+        reply.body
+    );
+    assert_eq!(
+        meta["token_endpoint"],
+        format!("{expected_base}/oauth/token"),
+        "{}",
+        reply.body
+    );
+    assert_eq!(
+        meta["registration_endpoint"],
+        format!("{expected_base}/register"),
+        "{}",
+        reply.body
+    );
+}
+
+fn actions_oauth_token(actions_port: u16, password: &str) -> (String, String) {
+    let registered = post_json(
+        actions_port,
+        "/register",
+        &serde_json::json!({
+            "redirect_uris": [common::oauth::REDIRECT],
+            "client_name": "actions-test",
+            "token_endpoint_auth_method": "none",
+            "grant_types": ["authorization_code", "refresh_token"],
+            "response_types": ["code"],
+        })
+        .to_string(),
+        None,
+    );
+    assert_eq!(registered.status, 201, "{}", registered.body);
+    let client_id = registered.json()["client_id"]
+        .as_str()
+        .expect("client_id")
+        .to_string();
+    let (verifier, challenge) = common::oauth::pkce();
+    let granted = common::oauth::authorize(
+        actions_port,
+        "/oauth/authorize",
+        &client_id,
+        &challenge,
+        password,
+    );
+    assert_eq!(granted.status, 303, "{}", granted.body);
+    let code = common::http::query_param(granted.header("location").unwrap_or_default(), "code");
+    let exchanged = common::http::post_form(
+        actions_port,
+        "/oauth/token",
+        &[
+            ("grant_type", "authorization_code"),
+            ("code", &code),
+            ("redirect_uri", common::oauth::REDIRECT),
+            ("client_id", &client_id),
+            ("code_verifier", &verifier),
+        ],
+    );
+    assert_eq!(exchanged.status, 200, "{}", exchanged.body);
+    let access = exchanged.json()["access_token"]
+        .as_str()
+        .expect("access_token")
+        .to_string();
+    (client_id, access)
+}
+
+/// `/openapi.json` 的 `servers` 和 OAuth 端点每次请求按当前配置重算（不重启监听器）；
+/// `api_key` 模式不出现 OAuth scheme，`servers` 同样跟随变化，`/health` 的 `tools_loaded` 不受影响。
+#[test]
+fn actions_openapi_follows_current_config_without_restart() {
+    let env = Env::new();
+    let gateway_port = free_port();
+    let oauth_port = free_port();
+    let api_key_port = free_port();
+
+    let ws_oauth = env.project.path().join("ws-oauth");
+    let ws_key = env.project.path().join("ws-key");
+    std::fs::create_dir_all(&ws_oauth).expect("ws-oauth");
+    std::fs::create_dir_all(&ws_key).expect("ws-key");
+
+    let oauth_id = env.json(&[
+        "--json",
+        "add",
+        ws_oauth.to_str().unwrap(),
+        "--name",
+        "oa-doc",
+    ])[0]["id"]
+        .as_str()
+        .expect("oauth_id")
+        .to_string();
+    let key_id = env.json(&[
+        "--json",
+        "add",
+        ws_key.to_str().unwrap(),
+        "--name",
+        "ak-doc",
+    ])[0]["id"]
+        .as_str()
+        .expect("key_id")
+        .to_string();
+
+    env.ok(&[
+        "set",
+        "oa-doc",
+        &format!("actions.port={oauth_port}"),
+        "actions.auth=oauth",
+        "actions.global-gateway=true",
+    ]);
+    env.ok(&[
+        "set",
+        "ak-doc",
+        &format!("actions.port={api_key_port}"),
+        "actions.auth=api_key",
+        "actions.global-gateway=true",
+    ]);
+    env.ok(&[
+        "gateway",
+        "set",
+        "--enabled",
+        "true",
+        "--tunnel",
+        "off",
+        "--public-url",
+        "https://gw-one.example.com",
+        "--port",
+        &gateway_port.to_string(),
+    ]);
+    env.ok(&["gateway", "start"]);
+    env.ok(&["start", "-w", "oa-doc", "-s", "actions"]);
+    env.ok(&["start", "-w", "ak-doc", "-s", "actions"]);
+
+    let initial_tools = get(oauth_port, "/health").json()["tools_loaded"]
+        .as_u64()
+        .expect("tools_loaded");
+    assert!(initial_tools > 0);
+
+    // gw-one 基线。
+    assert_oauth_openapi(
+        gateway_port,
+        &format!("/w/{oauth_id}/actions/openapi.json"),
+        &format!("https://gw-one.example.com/w/{oauth_id}/actions"),
+    );
+    assert_api_key_openapi(
+        gateway_port,
+        &format!("/w/{key_id}/actions/openapi.json"),
+        &format!("https://gw-one.example.com/w/{key_id}/actions"),
+    );
+
+    // 换网关地址，只重启网关、不重启两个 Actions 监听器。
+    env.ok(&[
+        "gateway",
+        "set",
+        "--public-url",
+        "https://gw-two.example.com",
+    ]);
+    env.ok(&["gateway", "start"]);
+    assert_oauth_openapi(
+        gateway_port,
+        &format!("/w/{oauth_id}/actions/openapi.json"),
+        &format!("https://gw-two.example.com/w/{oauth_id}/actions"),
+    );
+    assert_api_key_openapi(
+        gateway_port,
+        &format!("/w/{key_id}/actions/openapi.json"),
+        &format!("https://gw-two.example.com/w/{key_id}/actions"),
+    );
+
+    // 停用全局入口，不重启监听器：OpenAPI 回落回环地址。
+    env.ok(&["gateway", "set", "--enabled", "false"]);
+    assert_oauth_openapi(
+        oauth_port,
+        "/openapi.json",
+        &format!("http://127.0.0.1:{oauth_port}"),
+    );
+    assert_api_key_openapi(
+        api_key_port,
+        "/openapi.json",
+        &format!("http://127.0.0.1:{api_key_port}"),
+    );
+
+    // 临时隧道写回新的 actions.public_url 后现读即现值。
+    env.ok(&[
+        "set",
+        "oa-doc",
+        "actions.global-gateway=false",
+        "actions.tunnel=cf",
+        "actions.public-url=https://quick-openapi.trycloudflare.com",
+    ]);
+    assert_oauth_openapi(
+        oauth_port,
+        "/openapi.json",
+        "https://quick-openapi.trycloudflare.com",
+    );
+
+    assert_eq!(
+        get(oauth_port, "/health").json()["tools_loaded"].as_u64(),
+        Some(initial_tools)
+    );
+
+    env.ok(&["stop", "-w", "oa-doc", "-s", "actions"]);
+    env.ok(&["stop", "-w", "ak-doc", "-s", "actions"]);
+}
+
+fn assert_oauth_openapi(port: u16, path: &str, expected_base: &str) {
+    let reply = wait_for_get(port, path);
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    let doc = reply.json();
+    assert_eq!(doc["servers"][0]["url"], expected_base, "{}", reply.body);
+    let flow = &doc["components"]["securitySchemes"]["oauthAuth"]["flows"]["authorizationCode"];
+    assert_eq!(
+        flow["authorizationUrl"],
+        format!("{expected_base}/oauth/authorize"),
+        "{}",
+        reply.body
+    );
+    assert_eq!(
+        flow["tokenUrl"],
+        format!("{expected_base}/oauth/token"),
+        "{}",
+        reply.body
+    );
+}
+
+fn assert_api_key_openapi(port: u16, path: &str, expected_base: &str) {
+    let reply = wait_for_get(port, path);
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    let doc = reply.json();
+    assert_eq!(doc["servers"][0]["url"], expected_base, "{}", reply.body);
+    assert_eq!(
+        doc["components"]["securitySchemes"]["bearerAuth"]["scheme"], "bearer",
+        "{}",
+        reply.body
+    );
+    assert!(
+        doc["components"]["securitySchemes"]["oauthAuth"].is_null(),
+        "api_key 模式不应出现 OAuth scheme：{}",
+        doc["components"]["securitySchemes"]
+    );
+}
