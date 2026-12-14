@@ -404,6 +404,30 @@ fn quoted_check_assignment_redacts_whitespace_in_the_value() {
 }
 
 #[test]
+fn combined_check_redaction_matches_verification_and_deduplicates() {
+    let fx = fixture();
+    let command = r#"git -c "example.value=Bearer --pwd fixturepass" --version"#;
+    let task = start_task(&fx.ctx);
+    let session = session_id(&exec(&fx.ctx, command));
+    assert_eq!(
+        finish(&fx.ctx, &task, &[&session])["task"]["status"],
+        "completed"
+    );
+    link_task(&fx, &task);
+    let id = declare_check(&fx, command);
+    let duplicate = declare_check(&fx, command);
+    let report = completion(&fx);
+    assert_eq!(
+        (
+            duplicate.as_str(),
+            requirement_evidence(&report, &id)["status"].as_str()
+        ),
+        (id.as_str(), Some("pass")),
+        "{report}"
+    );
+}
+
+#[test]
 fn check_declarations_store_and_return_redacted_commands_that_match_evidence() {
     let fx = fixture();
     let state_path = fx.workspace.join(".gld/planning/state.json");

@@ -1476,6 +1476,7 @@ check 要求只按处理后的命令文本（去掉首尾空白后完全相同�
 `command` 最多 500 个字符，按同样规则脱敏后才写入 `state.json` 和回包，匹配验收记录时也用这份文本。
 像 `"PASSWORD=foo bar"` 这种整段带引号的赋值，空格后的口令也会一并抹掉。
 同目标、同标题的 check 用脱敏后的命令判断是否重复，只差在被抹掉的部分会被当成同一条。
+重复脱敏时，`Bearer --pwd=[REDACTED]` 里已脱敏的参数不会再被当成 Bearer token。
 旧记录的 check 命令在回包前也会脱敏。读 `state` 或 `completion` 不改文件或 `revision`；
 下一次实际写入规划状态时，会一并把旧命令替换成脱敏后的文本。
 必需 check 不是 `pass` 时进 `blockers`，`required: false` 只报告。

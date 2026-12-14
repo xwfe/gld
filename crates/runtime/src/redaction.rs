@@ -31,7 +31,10 @@ pub fn redact_text(value: &mut String) -> bool {
     static PATTERNS: OnceLock<Vec<Regex>> = OnceLock::new();
     let patterns = PATTERNS.get_or_init(|| {
         vec![
-            Regex::new(r"(?i)\b(bearer\s+)[A-Za-z0-9._~+/=-]{6,}").expect("bearer regex"),
+            Regex::new(&format!(
+                r"(?i)\b(bearer\s+)(?:(--{NAME}=\[REDACTED\])|[A-Za-z0-9._~+/=-]{{6,}})"
+            ))
+            .expect("bearer regex"),
             // URL 里的 user:口令@。口令抹到主机前最后一个 @，没转义的 @ 也不漏后半截。
             // 要排在赋值规则前面，否则 https://x-access-token:xxx@github.com/o/r
             // 会被当成 x-access-token=... 连主机和路径一起抹掉。
@@ -65,7 +68,13 @@ pub fn redact_text(value: &mut String) -> bool {
     let original = value.clone();
     let mut redacted = value.clone();
     redacted = patterns[0]
-        .replace_all(&redacted, "${1}[REDACTED]")
+        .replace_all(&redacted, |captures: &regex::Captures<'_>| {
+            if captures.get(2).is_some() {
+                captures[0].to_string()
+            } else {
+                format!("{}[REDACTED]", &captures[1])
+            }
+        })
         .into_owned();
     redacted = patterns[1]
         .replace_all(&redacted, "${1}:[REDACTED]@")
