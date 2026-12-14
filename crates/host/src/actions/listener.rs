@@ -29,7 +29,7 @@ use crate::auth::{
 };
 use crate::generation::Router as GenerationRouter;
 
-use super::auth::{require_actions_auth, AuthConfig};
+use super::auth::{configured_actions_base, require_actions_auth, AuthConfig};
 use super::openapi;
 
 #[derive(Clone)]
@@ -42,7 +42,7 @@ struct AppState {
     auth: Arc<AuthConfig>,
     workspace_path: String,
     bind_port: u16,
-    configured_public_url: String,
+    spawn_public_url: String,
     oauth: Option<Arc<OAuthRuntime>>,
     oauth_client_secret: Option<String>,
     write_lock: Arc<Mutex<()>>,
@@ -87,7 +87,7 @@ pub fn spawn_listener(
         }
     }
 
-    let configured_public_url = public_base_url.trim().to_string();
+    let spawn_public_url = public_base_url.trim().to_string();
     let oauth = if auth_type == "oauth" {
         let registry_scope = format!("{workspace_id}-actions");
         Some(Arc::new(OAuthRuntime::new_actions(
@@ -114,7 +114,7 @@ pub fn spawn_listener(
             allow_lan_access,
             &profile_id,
             workspace_path,
-            configured_public_url,
+            spawn_public_url,
             auth_type,
             api_key,
             oauth,
@@ -150,7 +150,7 @@ async fn serve(
     allow_lan_access: bool,
     profile_id: &str,
     workspace_path: PathBuf,
-    configured_public_url: String,
+    spawn_public_url: String,
     auth_type: String,
     api_key: Option<String>,
     oauth: Option<Arc<OAuthRuntime>>,
@@ -183,10 +183,10 @@ async fn serve(
                 .unwrap_or(false)
         })
         .collect();
-    let public_base_url = if configured_public_url.is_empty() {
+    let public_base_url = if spawn_public_url.is_empty() {
         format!("http://127.0.0.1:{actions_port}")
     } else {
-        configured_public_url.clone()
+        spawn_public_url.clone()
     };
     let openapi_doc = openapi::build_openapi(&tools, &public_base_url, &auth_type);
 
@@ -195,7 +195,7 @@ async fn serve(
         api_key,
         oauth.clone(),
         actions_port,
-        configured_public_url.clone(),
+        spawn_public_url.clone(),
         profile_id.to_string(),
         true,
     ));
@@ -208,7 +208,7 @@ async fn serve(
         openapi: Arc::new(RwLock::new(openapi_doc)),
         auth: auth.clone(),
         bind_port: actions_port,
-        configured_public_url,
+        spawn_public_url,
         oauth,
         oauth_client_secret,
         write_lock: Arc::new(Mutex::new(())),
@@ -319,7 +319,8 @@ async fn privacy() -> Html<&'static str> {
 }
 
 fn resolve_oauth_base(state: &AppState, headers: &HeaderMap) -> String {
-    external_base_url(headers, state.bind_port, &state.configured_public_url)
+    let configured = configured_actions_base(&state.workspace_id, &state.spawn_public_url);
+    external_base_url(headers, state.bind_port, &configured)
 }
 
 async fn oauth_authorization_server_metadata(

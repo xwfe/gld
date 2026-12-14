@@ -1159,7 +1159,8 @@ MCP 服务之外，gld 还能给**某个项目**起一个 OpenAPI 网关，给�
 
 Actions 的身份明确包含所配置的 workspace_id 和认证主体。同一 OAuth client_id 或 API key 主体跨工作区时不会混用命令会话，
 同一工作区调整只读/写权限则不改变身份。它只能访问自己的工作区，不继承 MCP 的服务能力，也不能委派 Agent。
-Actions 的独立 OAuth 不依赖 MCP grant 的签发流程。
+Actions 的独立 OAuth 不依赖 MCP grant 的签发流程；其 OAuth 发现地址（well-known、授权页和 token 端点）
+同样在每次请求时按当前配置重算，换入口地址或停用全局入口后不用重启 Actions 监听器，之前签发的 access token 也继续有效。
 
 **绝大多数人只用 MCP。** Actions 是给"只能导入 OpenAPI 文档"的自定义 GPT 准备的
 退路，不需要就一直让它停着——它不启动不占任何资源，`gld ls <项目>` 里也不显示它。

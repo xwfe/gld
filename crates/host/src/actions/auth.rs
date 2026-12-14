@@ -7,6 +7,9 @@ use axum::{
     response::{IntoResponse, Response},
     Extension,
 };
+use gld_core::data::{AppData, DataStore};
+use gld_core::logs::append_profile_log;
+use gld_core::settings::AppSettings;
 
 use crate::auth::{
     external_base_url, verify_oauth_bearer_header, ActionsSubject, AuthContext, OAuthRuntime,
@@ -22,7 +25,7 @@ pub struct AuthConfig {
     pub api_key: Option<String>,
     pub oauth: Option<Arc<OAuthRuntime>>,
     pub bind_port: u16,
-    pub configured_public_url: String,
+    pub spawn_public_url: String,
 }
 
 impl AuthConfig {
@@ -31,7 +34,7 @@ impl AuthConfig {
         api_key: Option<String>,
         oauth: Option<Arc<OAuthRuntime>>,
         bind_port: u16,
-        configured_public_url: String,
+        spawn_public_url: String,
         workspace_id: String,
         write: bool,
     ) -> Self {
@@ -42,7 +45,7 @@ impl AuthConfig {
             api_key,
             oauth,
             bind_port,
-            configured_public_url,
+            spawn_public_url,
         }
     }
 
@@ -117,14 +120,11 @@ pub async fn require_actions_auth(
             )
                 .into_response();
         };
+        let configured = configured_actions_base(&auth.workspace_id, &auth.spawn_public_url);
         let identity = match verify_oauth_bearer_header(
             request.headers(),
             oauth,
-            &external_base_url(
-                request.headers(),
-                auth.bind_port,
-                &auth.configured_public_url,
-            ),
+            &external_base_url(request.headers(), auth.bind_port, &configured),
         ) {
             Ok(identity) => identity,
             Err(response) => return *response,
@@ -147,6 +147,31 @@ pub async fn require_actions_auth(
         format!("Unsupported Actions auth type: {}", auth.auth_type),
     )
         .into_response()
+}
+
+/// 当前配置推导的 Actions 公网基址；profile 不在或数据文件读失败时回退到启动时的值。
+///
+/// 空串原样返回，交给 [`external_base_url`] 走转发头或回环，不回退旧地址；
+/// 否则关掉全局入口后发现链接还会指向已下线的旧网关。
+pub(super) fn configured_actions_base(scope: &str, spawn_public_url: &str) -> String {
+    match DataStore::read_file(|data| Ok(configured_actions_base_from_data(scope, data))) {
+        Ok(Some(base)) => base,
+        Ok(None) => spawn_public_url.to_string(),
+        Err(_) => {
+            append_profile_log(
+                scope,
+                "actions-stderr.log",
+                "[actions-oauth] 数据文件读取失败，OAuth 发现地址沿用启动时的值",
+            );
+            spawn_public_url.to_string()
+        }
+    }
+}
+
+fn configured_actions_base_from_data(scope: &str, data: &AppData) -> Option<String> {
+    let settings = AppSettings::from_data(data);
+    let profile = data.profiles.iter().find(|profile| profile.id == scope)?;
+    Some(profile.actions_effective_public_url_with(&settings))
 }
 
 fn actions_context(
@@ -208,5 +233,98 @@ mod tests {
         assert!(!context.read_only());
         auth.workspace_id.clear();
         assert!(actions_context(&auth, ActionsSubject::Anonymous).is_err());
+    }
+
+    #[test]
+    fn actions_oauth_base_follows_current_profile_config() {
+        use gld_core::workspace::WorkspaceProfile;
+
+        fn profile(id: &str) -> WorkspaceProfile {
+            let mut profile = WorkspaceProfile::new("/tmp/ws".into(), None);
+            profile.id = id.into();
+            profile
+        }
+
+        // 全局入口：gw-one -> gw-two -> 停用返回空串（走转发头或回环，不回退旧网关）。
+        let mut data = AppData::default();
+        data.global_gateway.enabled = true;
+        data.global_gateway.public_url = "https://gw-one.example.com".into();
+        let mut routed = profile("a1");
+        routed.actions.use_global_gateway = true;
+        data.profiles.push(routed);
+        assert_eq!(
+            configured_actions_base_from_data("a1", &data).as_deref(),
+            Some("https://gw-one.example.com/w/a1/actions")
+        );
+        data.global_gateway.public_url = "https://gw-two.example.com".into();
+        assert_eq!(
+            configured_actions_base_from_data("a1", &data).as_deref(),
+            Some("https://gw-two.example.com/w/a1/actions")
+        );
+        data.global_gateway.enabled = false;
+        assert_eq!(
+            configured_actions_base_from_data("a1", &data).as_deref(),
+            Some("")
+        );
+
+        // FRP 子域名。
+        let mut data = AppData::default();
+        let mut frp = profile("a2");
+        frp.actions.tunnel_type = "frp".into();
+        frp.actions.frp_server = "frp.example.com".into();
+        frp.actions.frp_subdomain = "act".into();
+        data.profiles.push(frp);
+        assert_eq!(
+            configured_actions_base_from_data("a2", &data).as_deref(),
+            Some("https://act.frp.example.com")
+        );
+
+        // 手填公网地址。
+        let mut data = AppData::default();
+        let mut manual = profile("a3");
+        manual.actions.public_url = "https://manual.example.com/".into();
+        data.profiles.push(manual);
+        assert_eq!(
+            configured_actions_base_from_data("a3", &data).as_deref(),
+            Some("https://manual.example.com")
+        );
+
+        // Cloudflare 临时隧道：运行时写回 actions.public_url，现读即现值。
+        let mut data = AppData::default();
+        let mut quick = profile("a4");
+        quick.actions.tunnel_type = "cloudflare".into();
+        quick.actions.public_url = "https://quick.trycloudflare.com".into();
+        data.profiles.push(quick);
+        assert_eq!(
+            configured_actions_base_from_data("a4", &data).as_deref(),
+            Some("https://quick.trycloudflare.com")
+        );
+
+        // profile 不存在：返回 None，由调用方回退启动时地址。
+        assert_eq!(configured_actions_base_from_data("missing", &data), None);
+    }
+
+    #[test]
+    fn actions_oauth_base_falls_back_to_spawn_url_when_data_file_is_unreadable() {
+        use std::path::Path;
+
+        crate::auth::test_home::run_isolated(
+            module_path!(),
+            "actions_oauth_base_falls_back_to_spawn_url_when_data_file_is_unreadable",
+            || {
+                let home = std::env::var_os(gld_core::home::HOME_ENV).expect("isolated home");
+                let data_dir = Path::new(&home).join("data");
+                std::fs::create_dir_all(&data_dir).unwrap();
+                std::fs::write(data_dir.join("profiles.json"), "{ not json").unwrap();
+
+                let base = configured_actions_base("ws-bad", "https://spawn.example.com");
+                assert_eq!(base, "https://spawn.example.com");
+
+                let log_path =
+                    gld_core::logs::log_dir_for_profile("ws-bad").join("actions-stderr.log");
+                let log = std::fs::read_to_string(&log_path).expect("actions-stderr.log");
+                assert!(log.contains("数据文件读取失败"), "{log}");
+            },
+        );
     }
 }
