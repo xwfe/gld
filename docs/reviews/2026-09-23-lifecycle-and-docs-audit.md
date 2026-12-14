@@ -6916,6 +6916,12 @@ PR #34 审查发现：交接目录的父目录无访问权限时，`dismiss` 把
 
 三条新增回归先失败后通过，`planning_evidence` 共 14 passed / 0 failed。覆盖四类密钥（`--token`、Bearer、`PASSWORD=`、URL 口令）的文件与回包脱敏、用同一原始命令生成的验收记录匹配、重复声明、旧文件只读与写入迁移，以及旧摘要的兼容性和失效情形。
 
-全新隔离 `GLD_HOME`：`cargo test --workspace --all-targets --locked` 共 79 个目标 / 1711 passed / 0 failed / 0 ignored，含 `install_script` 13 passed / 0 failed。严格 clippy（`-D warnings`）、fmt、`git diff --check` 和 Windows GNU 交叉检查通过；`scripts/gen-cli-docs.sh` 生成的 `docs/cli.md` 无差异。微信集成 `npm test` 76 passed / 0 failed，`npm run test:gld` 1 passed / 0 failed。
+PR #35 的 Devin Review 发现两处问题：整段带引号的口令赋值只抹掉了第一个词，现保留引号并抹掉完整的值；已脱敏的长参数在 Bearer 后会被再次抹掉，现跳过这类参数，保证声明去重和验收证据匹配。
+
+复审又发现，内层引号被原有规则吃掉后，整段带引号的赋值可能在第二次脱敏时吞掉后续命令。现保留以 `[REDACTED]` 开头的匹配结果；运行时回归核对三种写法的首次结果和重复脱敏，规划回归实际执行嵌套引号命令，核对验收为 `pass` 且重复声明返回原 ID。移除跳过规则时两条回归均失败，恢复后均通过。
+
+复审修复后在全新隔离 `GLD_HOME` 验证：runtime 脱敏 9 passed / 0 failed，`planning_evidence` 17 passed / 0 failed；`cargo test --workspace --all-targets --locked` 共 79 个目标 / 1715 passed / 0 failed / 0 ignored，含 `install_script` 13 passed / 0 failed。严格 clippy（`-D warnings`）、fmt、`git diff --check` 和 Windows GNU 交叉检查通过。
+
+本轮没有 CLI 改动，未重跑 CLI 生成与微信测试。上次验证时，`scripts/gen-cli-docs.sh` 生成的 `docs/cli.md` 无差异；微信集成 `npm test` 76 passed / 0 failed，`npm run test:gld` 1 passed / 0 failed。
 
 daemon 协议、CLI 帮助、规划 schema 版本和架构图未改。未换装本机、重启在用守护进程、操作真实 grant 或推送。
