@@ -6997,6 +6997,6 @@ Clippy（`-D warnings`）、fmt、`git diff --check`、Windows GNU 交叉检查�
 生产 Hub 尚未调用 `with_conversation_access` 注入授权读取端：会话目录为空，grant 判为不活跃，读写均拒绝；
 B3 接入口时必须注入。合并节点成员的改动仅额外覆盖 `Members::Fixed`，该分支只用于测试夹具。
 
-补修后门禁（全新隔离 `GLD_HOME`）：会话定向 11 passed、授权存储定向 34 passed、`app_cleanup` 5 passed，均 0 failed。
+补修后门禁（全新隔离 `GLD_HOME`）：会话定向 11 passed、授权存储定向 35 passed、`app_cleanup` 5 passed，均 0 failed。
 全仓 79 个目标 / 1722 passed / 0 failed / 0 ignored（含 `install_script` 13 passed）。
 严格 Clippy、fmt、`git diff --check` 和 Windows GNU 交叉检查通过；本轮未改微信或 CLI 文档，未重跑对应门禁。
