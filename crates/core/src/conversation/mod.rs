@@ -4,11 +4,13 @@ use std::io;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+mod context;
 mod entry;
 mod store;
 #[cfg(test)]
 mod tests;
 
+pub use context::{context, Context, DEFAULT_BUDGET_CHARS};
 pub use entry::{Entry, NewEntry, Ref, RefKind, Role};
 pub use store::append;
 

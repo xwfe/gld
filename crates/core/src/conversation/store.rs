@@ -103,7 +103,6 @@ fn compact(entries: &mut Vec<Entry>, now_ms: u64) -> bool {
     entries.len() != before
 }
 
-#[cfg(test)]
 pub(super) fn read(
     data_home: &Path,
     auth: &AuthContext,
@@ -111,7 +110,9 @@ pub(super) fn read(
     key: &ConversationKey,
 ) -> Result<Vec<Entry>, ConversationError> {
     let (grant_id, path) = location(data_home, auth, view, key)?;
-    Ok(load(&path, grant_id, key)?.entries)
+    let entries = load(&path, grant_id, key)?.entries;
+    require_active(view)?;
+    Ok(entries)
 }
 
 fn require_active(view: &impl ScopeView) -> Result<(), ConversationError> {
