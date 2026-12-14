@@ -7005,3 +7005,6 @@ B3 接入口时必须注入。合并节点成员的改动仅额外覆盖 `Member
 全新隔离 `GLD_HOME`：全仓 79 个目标 / 1737 passed / 0 failed / 0 ignored，含 `install_script` 13 passed，单独运行结果相同。
 严格 Clippy、fmt、`git diff --check` 和 Windows GNU 交叉检查通过。
 微信 `npm test` 76 passed，`npm run test:gld` 1 passed，均 0 failed / 0 skipped；`scripts/gen-cli-docs.sh` 生成无差异。
+
+PR #37 复审补修：读会话与组装上下文都接收当前时间，按与写入压缩相同的 30 天 TTL 隐藏过期条目；
+满 30 天仍可读，再过 1 毫秒即隐藏。读不加锁、不写盘，过期条目留待后续写入清理。边界回归先红后绿，移除读过滤后再次失败。

@@ -92,7 +92,7 @@ fn conversations_do_not_cross_read() {
         .unwrap();
     }
     for (grant, key, text) in &cases {
-        let records = store::read(home.path(), &auth(grant), &EMPTY, key).unwrap();
+        let records = store::read(home.path(), &auth(grant), &EMPTY, key, 1).unwrap();
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].text(), *text);
     }
@@ -107,7 +107,7 @@ fn confirmed_entries_survive_restart() {
     assert!(!write(entry.clone(), 1).unwrap().duplicate);
     let path = file(home.path(), GRANT, &key);
     fs::write(path.with_extension("json.tmp"), "incomplete").unwrap();
-    let records = store::read(home.path(), &auth(GRANT), &EMPTY, &key).unwrap();
+    let records = store::read(home.path(), &auth(GRANT), &EMPTY, &key, 1).unwrap();
     assert_eq!(records[0].text(), "first");
     assert!(write(entry, 2).unwrap().duplicate);
     assert_eq!(
@@ -119,7 +119,7 @@ fn confirmed_entries_survive_restart() {
         "CONVERSATION_ENTRY_CONFLICT"
     );
     assert_eq!(
-        store::read(home.path(), &auth(GRANT), &EMPTY, &key)
+        store::read(home.path(), &auth(GRANT), &EMPTY, &key, 3)
             .unwrap()
             .len(),
         1
@@ -220,18 +220,68 @@ fn retention_ttl_and_cap() {
     push("too old", 0);
     push("exactly 30 days", 1);
     push("current", 30 * DAY_MS + 1);
-    let read = || store::read(home.path(), &auth(GRANT), &EMPTY, &key).unwrap();
+    let read = |now| store::read(home.path(), &auth(GRANT), &EMPTY, &key, now).unwrap();
     assert_eq!(
-        read().iter().map(Entry::id).collect::<Vec<_>>(),
+        saved(home.path(), GRANT, &key)["entries"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        read(30 * DAY_MS + 1)
+            .iter()
+            .map(Entry::id)
+            .collect::<Vec<_>>(),
         ["exactly 30 days", "current"]
     );
     for i in 0..200 {
         push(&i.to_string(), 30 * DAY_MS + 2 + i);
     }
-    let entries = read();
+    let entries = read(30 * DAY_MS + 201);
     assert_eq!(entries.len(), 200);
     assert_eq!(entries[0].id(), "0");
     assert_eq!(entries[199].id(), "199");
+}
+
+#[test]
+fn read_and_context_hide_expired_entries_without_writing() {
+    let home = tempdir().unwrap();
+    let key = key("account", "chat");
+    let auth = auth(GRANT);
+    let t0 = 7;
+    append(
+        home.path(),
+        &auth,
+        &EMPTY,
+        &key,
+        turn("1", "hello", &[]),
+        t0,
+    )
+    .unwrap();
+    let path = file(home.path(), GRANT, &key);
+    let before = fs::read(&path).unwrap();
+
+    let read_both = |now_ms| {
+        let stored = store::read(home.path(), &auth, &EMPTY, &key, now_ms).unwrap();
+        let assembled = context(
+            home.path(),
+            &auth,
+            &EMPTY,
+            &key,
+            None,
+            DEFAULT_BUDGET_CHARS,
+            now_ms,
+        )
+        .unwrap();
+        (stored, assembled.entries)
+    };
+    let at_boundary = t0 + 30 * DAY_MS;
+    let (stored, assembled) = read_both(at_boundary);
+    assert_eq!(stored.iter().map(Entry::id).collect::<Vec<_>>(), ["1"]);
+    assert_eq!(assembled, stored);
+    assert_eq!(read_both(at_boundary + 1), (vec![], vec![]));
+    assert_eq!(fs::read(&path).unwrap(), before);
 }
 
 #[test]
@@ -286,7 +336,7 @@ fn key_cannot_escape_directory() {
         let mut tampered = saved(home.path(), GRANT, &key);
         tampered[field] = replacement;
         fs::write(&path, serde_json::to_vec(&tampered).unwrap()).unwrap();
-        let error = store::read(home.path(), &auth(GRANT), &EMPTY, &key).unwrap_err();
+        let error = store::read(home.path(), &auth(GRANT), &EMPTY, &key, 1).unwrap_err();
         assert_eq!(error.code(), "CONVERSATION_KEY_MISMATCH");
     }
 }
@@ -300,7 +350,7 @@ fn unsupported_callers_are_rejected() {
         let err = append(home.path(), &auth, &EMPTY, &key, turn("1", "", &[]), 1).unwrap_err();
         assert_eq!(err.code(), "CONVERSATION_CALLER_UNSUPPORTED");
         assert_eq!(
-            store::read(home.path(), &auth, &EMPTY, &key)
+            store::read(home.path(), &auth, &EMPTY, &key, 1)
                 .unwrap_err()
                 .code(),
             "CONVERSATION_CALLER_UNSUPPORTED"

@@ -231,6 +231,7 @@ impl Conversations {
             &self.key,
             None,
             DEFAULT_BUDGET_CHARS,
+            1,
         )
     }
 

@@ -98,9 +98,13 @@ fn replace_covered(entries: &mut Vec<Entry>, summary: &Entry) -> Result<(), Conv
     Ok(())
 }
 
+fn within_ttl(entry: &Entry, now_ms: u64) -> bool {
+    now_ms.saturating_sub(entry.recorded_at_ms()) <= TTL_MS
+}
+
 fn compact(entries: &mut Vec<Entry>, now_ms: u64) -> bool {
     let before = entries.len();
-    entries.retain(|entry| now_ms.saturating_sub(entry.recorded_at_ms()) <= TTL_MS);
+    entries.retain(|entry| within_ttl(entry, now_ms));
     if entries.len() > MAX_ENTRIES {
         entries.sort_by_key(Entry::recorded_at_ms);
         entries.drain(..entries.len() - MAX_ENTRIES);
@@ -113,10 +117,12 @@ pub(super) fn read(
     auth: &AuthContext,
     view: &impl ScopeView,
     key: &ConversationKey,
+    now_ms: u64,
 ) -> Result<Vec<Entry>, ConversationError> {
     let (grant_id, path) = location(data_home, auth, view, key)?;
-    let entries = load(&path, grant_id, key)?.entries;
+    let mut entries = load(&path, grant_id, key)?.entries;
     require_active(view)?;
+    entries.retain(|entry| within_ttl(entry, now_ms));
     Ok(entries)
 }
 

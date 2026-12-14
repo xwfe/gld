@@ -126,6 +126,7 @@ fn scope_shrink_hides_and_restore_shows() {
             &key,
             None,
             DEFAULT_BUDGET_CHARS,
+            6,
         )
         .unwrap()
     };
@@ -211,6 +212,7 @@ fn missing_project_is_hidden_not_deleted() {
             &key,
             None,
             DEFAULT_BUDGET_CHARS,
+            3,
         )
         .unwrap()
     };
@@ -279,6 +281,7 @@ fn focus_excludes_unrelated_projects() {
         &key,
         Some(&focus),
         DEFAULT_BUDGET_CHARS,
+        1,
     )
     .unwrap();
     assert_eq!(ids(&result), ["first", "chitchat"]);
@@ -308,6 +311,6 @@ fn budget_keeps_newest() {
         )
         .unwrap();
     }
-    let result = context(home.path(), &auth, &view, &key, None, 4).unwrap();
+    let result = context(home.path(), &auth, &view, &key, None, 4, 3).unwrap();
     assert_eq!(ids(&result), ["20", "30"]);
 }

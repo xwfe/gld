@@ -22,8 +22,9 @@ pub fn context(
     key: &ConversationKey,
     focus: Option<&[String]>,
     budget_chars: usize,
+    now_ms: u64,
 ) -> Result<Context, ConversationError> {
-    let mut entries = store::read(data_home, auth, view, key)?;
+    let mut entries = store::read(data_home, auth, view, key, now_ms)?;
     let saved_count = entries.len();
     entries.retain(|entry| entry.projects().iter().all(|id| view.visible(id)));
     let withheld = saved_count - entries.len();
