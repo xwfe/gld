@@ -453,6 +453,36 @@ fn nested_quoted_check_matches_verification_and_deduplicates() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn shell_scripts_with_different_commands_do_not_share_check_evidence() {
+    let mut fx = fixture();
+    fx.ctx.policy.allowed_commands.insert("sh".into());
+    let passing = r#"sh -c "TOKEN=x && true""#;
+    let not_run = r#"sh -c "TOKEN=x && false""#;
+    let task = start_task(&fx.ctx);
+    let session = session_id(&exec(&fx.ctx, passing));
+    assert_eq!(
+        finish(&fx.ctx, &task, &[&session])["task"]["status"],
+        "completed"
+    );
+    link_task(&fx, &task);
+
+    let passing_id = declare_check(&fx, passing);
+    let not_run_id = declare_check(&fx, not_run);
+    let report = completion(&fx);
+    assert_eq!(
+        requirement_evidence(&report, &passing_id)["status"],
+        "pass",
+        "{report}"
+    );
+    assert_ne!(passing_id, not_run_id, "{report}");
+    assert_eq!(
+        requirement_evidence(&report, &not_run_id),
+        &json!({"status":"not_run", "code":"CHECK_NOT_RUN"})
+    );
+}
+
 #[test]
 #[cfg(unix)]
 fn quote_segments_in_check_evidence_redact_the_entire_password() {

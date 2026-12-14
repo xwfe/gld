@@ -81,8 +81,17 @@ pub fn redact_text(value: &mut String) -> bool {
     redacted = patterns[1]
         .replace_all(&redacted, "${1}:[REDACTED]@")
         .into_owned();
+    static SHELL_SCRIPT: OnceLock<Regex> = OnceLock::new();
+    let shell_script = SHELL_SCRIPT.get_or_init(|| {
+        Regex::new(r#"(?i)(?:^|[\s/"'])(?:ba|z|da|k|a)?sh(?:\.exe)?(?:[ \t]+-[a-z]+)*[ \t]+-[a-z]*c[a-z]*[ \t]+$"#)
+            .expect("shell script regex")
+    });
     redacted = patterns[2]
         .replace_all(&redacted, |captures: &regex::Captures<'_>| {
+            let matched = captures.get(0).expect("whole assignment match");
+            if shell_script.is_match(&redacted[..matched.start()]) {
+                return matched.as_str().to_string();
+            }
             let (quote, name, value, closing_quote) = if captures.get(1).is_some() {
                 ('"', &captures[1], &captures[2], &captures[3])
             } else {
@@ -374,6 +383,33 @@ mod tests {
             assert_eq!(once, expected, "first pass: {input}");
             assert_stable_redaction(input, &once);
         }
+    }
+
+    #[test]
+    fn shell_script_assignments_preserve_the_rest_of_the_script() {
+        for shell in [
+            "sh -c",
+            "bash -lc",
+            "zsh -ec",
+            "dash -e -c",
+            "ksh -c",
+            "ash -c",
+            "/bin/sh -c",
+        ] {
+            for quote in ['"', '\''] {
+                let input = format!("{shell} {quote}TOKEN=x && true{quote}");
+                let once = redacted(&input);
+                assert_eq!(
+                    once,
+                    format!("{shell} {quote}TOKEN=[REDACTED] && true{quote}")
+                );
+                assert_stable_redaction(&input, &once);
+            }
+        }
+        let input = r#"git -c "PASSWORD=a b" --version"#;
+        let once = redacted(input);
+        assert_eq!(once, r#"git -c "PASSWORD=[REDACTED]" --version"#);
+        assert_stable_redaction(input, &once);
     }
 
     #[test]
