@@ -219,7 +219,7 @@ fn failed_writes_and_rename_keep_the_old_snapshot_and_allow_retry() {
             .unwrap()
             .file_name()
             .to_string_lossy()
-            .starts_with(".gld-access-")
+            .starts_with(".gld-private-")
     }));
     fs::remove_dir(&store.path).unwrap();
     fs::rename(&held_file, &store.path).unwrap();
