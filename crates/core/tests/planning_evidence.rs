@@ -9,9 +9,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use gld_core::harness::Harness;
-use gld_core::planning::{PlanStatus, PlanStepStatus, PlanningService};
+use gld_core::planning::{PlanStatus, PlanStepStatus, PlanningMode, PlanningService};
 use gld_core::tools::{call_tool, ToolContext};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 
 /// 一定退出 0、会真起一个子进程（有 session_id）的命令。
 const PASSING: &str = "git --version";
@@ -378,6 +379,398 @@ fn a_check_matches_a_command_whose_record_was_redacted() {
     let evidence = requirement_evidence(&report, &check);
     assert_eq!(evidence["status"], "pass", "{report}");
     assert!(!evidence.to_string().contains("abc123"), "{evidence}");
+}
+
+const CHECK_SECRETS: [(&str, &str); 4] = [
+    ("--token abc123secretvalue", "abc123secretvalue"),
+    ("Authorization: Bearer abcdef123456", "abcdef123456"),
+    ("PASSWORD=hunter2xyz", "hunter2xyz"),
+    ("https://u:pw123@host/x", "pw123"),
+];
+
+#[test]
+fn quoted_check_assignment_redacts_whitespace_in_the_value() {
+    let fx = fixture();
+    let command = r#"git -c "PASSWORD=fixture private tail" --version"#;
+    let id = declare_check(&fx, command);
+    let state = planning(&fx, json!({"action": "state", "plan_id": fx.plan_id}));
+    let link = state["state"]["links"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|link| link["id"] == id)
+        .unwrap();
+    assert_eq!(link["command"], r#"git -c "PASSWORD=[REDACTED]" --version"#);
+}
+
+#[test]
+fn combined_check_redaction_matches_verification_and_deduplicates() {
+    let fx = fixture();
+    let command = r#"git -c "example.value=Bearer --pwd fixturepass" --version"#;
+    let task = start_task(&fx.ctx);
+    let session = session_id(&exec(&fx.ctx, command));
+    assert_eq!(
+        finish(&fx.ctx, &task, &[&session])["task"]["status"],
+        "completed"
+    );
+    link_task(&fx, &task);
+    let id = declare_check(&fx, command);
+    let duplicate = declare_check(&fx, command);
+    let report = completion(&fx);
+    assert_eq!(
+        (
+            duplicate.as_str(),
+            requirement_evidence(&report, &id)["status"].as_str()
+        ),
+        (id.as_str(), Some("pass")),
+        "{report}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn nested_quoted_check_matches_verification_and_deduplicates() {
+    let mut fx = fixture();
+    fx.ctx.policy.allowed_commands.insert("sh".into());
+    let command = r#"sh -c "TOKEN="fixturevalue" && true""#;
+    let task = start_task(&fx.ctx);
+    let session = session_id(&exec(&fx.ctx, command));
+    assert_eq!(
+        finish(&fx.ctx, &task, &[&session])["task"]["status"],
+        "completed"
+    );
+    link_task(&fx, &task);
+    let id = declare_check(&fx, command);
+    let duplicate = declare_check(&fx, command);
+    let report = completion(&fx);
+    assert_eq!(
+        (
+            duplicate.as_str(),
+            requirement_evidence(&report, &id)["status"].as_str()
+        ),
+        (id.as_str(), Some("pass")),
+        "{report}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn shell_scripts_with_different_commands_do_not_share_check_evidence() {
+    let mut fx = fixture();
+    fx.ctx.policy.allowed_commands.insert("sh".into());
+    let passing = r#"sh -c "TOKEN=x && true""#;
+    let not_run = r#"sh -c "TOKEN=x && false""#;
+    let task = start_task(&fx.ctx);
+    let session = session_id(&exec(&fx.ctx, passing));
+    assert_eq!(
+        finish(&fx.ctx, &task, &[&session])["task"]["status"],
+        "completed"
+    );
+    link_task(&fx, &task);
+
+    let passing_id = declare_check(&fx, passing);
+    let not_run_id = declare_check(&fx, not_run);
+    let report = completion(&fx);
+    assert_eq!(
+        requirement_evidence(&report, &passing_id)["status"],
+        "pass",
+        "{report}"
+    );
+    assert_ne!(passing_id, not_run_id, "{report}");
+    assert_eq!(
+        requirement_evidence(&report, &not_run_id),
+        &json!({"status":"not_run", "code":"CHECK_NOT_RUN"})
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn quote_segments_in_check_evidence_redact_the_entire_password() {
+    let mut fx = fixture();
+    fx.ctx.policy.allowed_commands.insert("sh".into());
+    let commands = [
+        r#"sh -c true ignored PASSWORD='a'"'"'b'"#,
+        r#"sh -c true ignored 'PASSWORD=a'\''b'"#,
+    ];
+    let task = start_task(&fx.ctx);
+    let sessions = commands.map(|command| session_id(&exec(&fx.ctx, command)));
+    let done = finish(&fx.ctx, &task, &[&sessions[0], &sessions[1]]);
+    assert_eq!(done["task"]["status"], "completed", "{done}");
+    let events = fx
+        .ctx
+        .harness
+        .list_events(&task, 0, usize::MAX)
+        .unwrap()
+        .into_items();
+    let records = events
+        .iter()
+        .filter(|event| event.kind == "verification_recorded")
+        .map(|event| {
+            event.result_summary["verification"]["command"]
+                .as_str()
+                .unwrap()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        records,
+        [
+            "sh -c true ignored PASSWORD=[REDACTED]",
+            "sh -c true ignored 'PASSWORD=[REDACTED]'",
+        ]
+    );
+}
+
+#[test]
+fn check_declarations_store_and_return_redacted_commands_that_match_evidence() {
+    let fx = fixture();
+    let state_path = fx.workspace.join(".gld/planning/state.json");
+    let plain_id = declare_check(&fx, PASSING);
+    let task = start_task(&fx.ctx);
+    let mut sessions = Vec::new();
+    let mut checks = Vec::new();
+    let long_command = format!(
+        "git -c \"example.value=PASSWORD=x {}\" --version",
+        "a".repeat(456)
+    );
+    assert_eq!(long_command.len(), 500);
+    let commands = CHECK_SECRETS.map(|(argument, secret)| {
+        (
+            format!("git -c \"example.value={argument}\" --version"),
+            secret,
+        )
+    });
+    for (command, secret) in commands.into_iter().chain([(long_command, "PASSWORD=x")]) {
+        sessions.push(session_id(&exec(&fx.ctx, &command)));
+        let args = json!({"action": "declare_requirement", "kind": "check",
+            "plan_id": fx.plan_id, "title": "check", "command": command});
+        let declared = planning(&fx, args.clone());
+        assert!(
+            !declared.to_string().contains(secret),
+            "declaration leaked {secret}"
+        );
+        assert!(declared["link"]["command"]
+            .as_str()
+            .unwrap()
+            .contains("[REDACTED]"));
+        let before = fs::read(&state_path).expect("state");
+        assert_eq!(planning(&fx, args)["link"], declared["link"]);
+        assert_eq!(fs::read(&state_path).expect("state"), before);
+        checks.push((declared["link"]["id"].as_str().unwrap().to_string(), secret));
+    }
+    let sessions = sessions.iter().map(String::as_str).collect::<Vec<_>>();
+    assert_eq!(
+        finish(&fx.ctx, &task, &sessions)["task"]["status"],
+        "completed"
+    );
+    link_task(&fx, &task);
+
+    let stored = fs::read_to_string(&state_path).expect("state");
+    let state = planning(&fx, json!({"action": "state", "plan_id": fx.plan_id}));
+    let report = completion(&fx);
+    for (id, secret) in checks {
+        assert!(!stored.contains(secret), "state.json leaked {secret}");
+        assert!(
+            !state.to_string().contains(secret),
+            "state response leaked {secret}"
+        );
+        assert!(
+            !report.to_string().contains(secret),
+            "completion leaked {secret}"
+        );
+        assert_eq!(
+            requirement_evidence(&report, &id)["status"],
+            "pass",
+            "{report}"
+        );
+    }
+    let stored_state: Value = serde_json::from_str(&stored).expect("state JSON");
+    let plain = stored_state["links"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|link| link["id"] == plain_id)
+        .unwrap();
+    assert_eq!(
+        serde_json::to_vec(&plain["command"]).unwrap(),
+        b"\"git --version\""
+    );
+}
+
+#[test]
+fn legacy_check_commands_are_redacted_in_reads_and_rewritten_on_an_unrelated_write() {
+    let fx = fixture();
+    let path = fx.workspace.join(".gld/planning/state.json");
+    for (argument, _) in CHECK_SECRETS {
+        declare_check(&fx, &format!("echo {argument}"));
+    }
+    let mut legacy: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    // 模拟升级前的文件，包括已撤销的关联。
+    for (link, (argument, _)) in legacy["links"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .zip(CHECK_SECRETS)
+    {
+        link["command"] = json!(format!("echo {argument}"));
+    }
+    legacy["links"][3]["status"] = json!("revoked");
+    let before = serde_json::to_vec_pretty(&legacy).unwrap();
+    fs::write(&path, &before).unwrap();
+
+    let state = planning(&fx, json!({"action": "state", "plan_id": fx.plan_id}));
+    let standalone = call_tool(&fx.ctx, "planning_state", &json!({}));
+    assert_eq!(standalone["ok"], true, "{standalone}");
+    let report = completion(&fx);
+    for (_, secret) in CHECK_SECRETS {
+        assert!(
+            !state.to_string().contains(secret),
+            "state response leaked {secret}"
+        );
+        assert!(
+            !standalone.to_string().contains(secret),
+            "standalone state leaked {secret}"
+        );
+        assert!(
+            !report.to_string().contains(secret),
+            "completion leaked {secret}"
+        );
+    }
+    assert_eq!(state["state"]["revision"], legacy["revision"]);
+    assert_eq!(report["planning_revision"], legacy["revision"]);
+    assert_eq!(fs::read(&path).unwrap(), before);
+
+    let updated = PlanningService::new(&fx.workspace)
+        .set_mode(PlanningMode::Plan)
+        .expect("set mode");
+    let updated_response = serde_json::to_string(&updated).unwrap();
+    let stored = fs::read_to_string(&path).unwrap();
+    for (_, secret) in CHECK_SECRETS {
+        assert!(
+            !updated_response.contains(secret),
+            "write response leaked {secret}"
+        );
+        assert!(!stored.contains(secret), "rewritten state leaked {secret}");
+    }
+    assert_eq!(updated.revision, legacy["revision"].as_u64().unwrap() + 1);
+}
+
+#[test]
+fn legacy_plaintext_check_digests_invalidate_pending_reviews_waivers_and_formal_completion() {
+    const RAW_COMMAND: &str = "git -c example.value=PASSWORD=hunter2xyz --version";
+    let mut fx = git_fixture();
+    let path = fx.workspace.join(".gld/planning/state.json");
+    let mut state: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    fx.plan_id = "plan".into();
+    state["plans"][0]["id"] = json!(fx.plan_id);
+    state["plans"][0]["steps"][0]["id"] = json!("step");
+    state["goals"][0]["plan_ids"] = json!([fx.plan_id]);
+    state["focus_plan_id"] = json!(fx.plan_id);
+    fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
+    let check = planning(
+        &fx,
+        json!({"action": "declare_requirement", "kind": "check",
+        "plan_id": fx.plan_id, "title": "check", "command": PASSING, "required": false}),
+    );
+    planning(
+        &fx,
+        json!({"action": "declare_requirement", "kind": "waiver",
+        "plan_id": fx.plan_id, "requirement_id": check["link"]["id"], "reason": "test"}),
+    );
+    let task = start_task(&fx.ctx);
+    let session = session_id(&exec(&fx.ctx, PASSING));
+    assert_eq!(
+        finish(&fx.ctx, &task, &[&session])["task"]["status"],
+        "completed"
+    );
+    link_task(&fx, &task);
+    state = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    state["links"][0]["id"] = json!("check");
+    state["links"][1]["id"] = json!("waiver");
+    state["links"][1]["requirement_id"] = json!("check");
+    state["links"][2]["id"] = json!("task");
+    fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
+
+    let old_digest = |command: &str| {
+        let value = json!({
+            "target": {"id": "plan", "type": "plan"},
+            "plans": [{"id": "plan", "objective": "Build",
+                "steps": [{"id": "step", "title": "Step", "status": "completed"}]}],
+            "links": [
+                {"id": "check", "kind": "check", "target": {"plan_id": "plan"},
+                    "required": false, "task_id": null, "command": command,
+                    "path": null, "requirement_id": null, "reason": null},
+                {"id": "task", "kind": "task", "target": {"plan_id": "plan"},
+                    "required": true, "task_id": task, "command": null,
+                    "path": null, "requirement_id": null, "reason": null},
+                {"id": "waiver", "kind": "waiver", "target": {"plan_id": "plan"},
+                    "required": null, "task_id": null, "command": null,
+                    "path": null, "requirement_id": "check", "reason": "test"}
+            ]
+        });
+        format!("{:x}", Sha256::digest(serde_json::to_vec(&value).unwrap()))
+    };
+    let plaintext_digest = old_digest(RAW_COMMAND);
+    let operator = json!({"authority": "operator"});
+    let harness =
+        Harness::new(fx.workspace.clone(), fx._temp.path().join("harness")).expect("harness");
+    let service = PlanningService::new(&fx.workspace);
+    service
+        .approve_waiver("waiver", operator.clone())
+        .expect("approve");
+    let request = planning(
+        &fx,
+        json!({"action": "request_plan_review", "plan_id": fx.plan_id, "summary": "done"}),
+    );
+    assert_eq!(
+        request["review_request"]["requirements_digest"],
+        old_digest(PASSING)
+    );
+    let pending = fs::read(&path).unwrap();
+    service
+        .accept_plan_review(&fx.plan_id, operator.clone(), &harness, &|_| true)
+        .expect("accept unchanged non-secret digest");
+    assert_eq!(completion(&fx)["formal_completion"], true);
+    let mut archived: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+
+    let make_legacy = |state: &mut Value| {
+        state["links"][0]["command"] = json!(RAW_COMMAND);
+        state["links"][1]["approval"]["requirements_digest"] = json!(plaintext_digest);
+    };
+    let mut legacy: Value = serde_json::from_slice(&pending).unwrap();
+    make_legacy(&mut legacy);
+    legacy["plans"][0]["review_request"]["requirements_digest"] = json!(plaintext_digest);
+    let before = serde_json::to_vec(&legacy).unwrap();
+    fs::write(&path, &before).unwrap();
+    let error = service
+        .accept_plan_review(&fx.plan_id, operator, &harness, &|_| true)
+        .expect_err("the old plaintext digest must not be accepted");
+    assert!(
+        error
+            .to_string()
+            .starts_with("REVIEW_REQUIREMENTS_CHANGED:"),
+        "{error}"
+    );
+    let report = completion(&fx);
+    assert_eq!(
+        report["acceptance"]["current"]["codes"],
+        json!(["REVIEW_REQUIREMENTS_CHANGED"])
+    );
+    assert_eq!(report["requirements"][1]["approval_status"], "stale");
+    assert_eq!(fs::read(&path).unwrap(), before);
+
+    make_legacy(&mut archived);
+    let acceptance = &mut archived["plans"][0]["acceptance"];
+    acceptance["requirements_digest"] = json!(plaintext_digest);
+    acceptance["review_request"]["requirements_digest"] = json!(plaintext_digest);
+    let before = serde_json::to_vec(&archived).unwrap();
+    fs::write(&path, &before).unwrap();
+    let report = completion(&fx);
+    assert_eq!(report["formal_completion"], false);
+    assert_eq!(
+        report["acceptance"]["accepted"]["requirements_digest"],
+        plaintext_digest
+    );
+    assert_eq!(fs::read(&path).unwrap(), before);
 }
 
 /// 快照没扫全时，本来会通过的证据不能算数：读不到的文件可能正好被改过。

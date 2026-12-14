@@ -208,7 +208,7 @@ ccnm 的 remote_* 接法继续兼容，浏览器继续复用 Playwright。OpenAI
 
 **待办：**架构图数据 `docs/diagrams/gld-architecture/records.json` 的 completion 说明仍停在 A1.1，需同步到 A1.3（当前快照证据、五种结论、`evidence_satisfied` 不等于正式完成）和 A1.4（本机人工验收、waiver 批准、`formal_completion`）并重新生成 `records.svg`（§181、§182）。
 
-**待办：**check 声明的 `command` 原样存进 `state.json` 并在 state / completion 里显示，带密钥的命令会把密钥落盘；需决定声明时脱敏存储还是直接拒收（§181）。
+**已完成（§188）：**§181 的 check 命令落盘明文已修复；声明时先脱敏，旧命令只读回包脱敏、下次写入替换明文。本机未换装。
 
 **待办：**B6 批准后委派之前，验收（`gld planning goal|plan accept`）和 waiver 批准要能区分是不是人在操作。现在能跑 `gld` 命令行的本机进程（`exec_command`、同一系统用户下的委派 agent）都能做这两步，A1.4 分不出人和 AI（§182）。
 

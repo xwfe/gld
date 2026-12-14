@@ -100,7 +100,7 @@ pub struct ReviewSnapshot {
     pub fingerprint: String,
 }
 
-/// 本机人工验收的记录；只有它在，归档才算正式完成。
+/// 本机人工验收的记录；要求摘要仍一致时，归档才算正式完成。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Acceptance {
     pub accepted_at: String,
@@ -270,6 +270,17 @@ pub struct PlanningLink {
     pub revoked_source: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval: Option<WaiverApproval>,
+}
+
+impl PlanningLink {
+    pub(super) fn redacted_command(&self) -> Option<String> {
+        let mut command = self.command.clone()?;
+        if self.kind == PlanningLinkKind::Check {
+            // 占位符可能比密钥长；声明时已限制原文长度，不能再次截断。
+            crate::tools::history::redact_text(&mut command);
+        }
+        Some(command)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

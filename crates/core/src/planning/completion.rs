@@ -110,8 +110,7 @@ pub(crate) fn completion_report(
     };
     let mut blockers = assessment.blockers;
     blockers.extend(assessment.evidence_blockers);
-    let acceptance = acceptance_view(state, target_ref, verdict);
-    let formal = acceptance["state"] == "accepted";
+    let (acceptance, formal) = acceptance_view(state, target_ref, verdict);
     json!({
         "evaluation_only": true,
         "state_changed": false,
@@ -265,8 +264,9 @@ impl Assessment<'_> {
         match link.kind {
             PlanningLinkKind::Check => {
                 value["title"] = json!(link.title);
-                value["command"] = json!(link.command);
-                let evidence = self.check_evidence(link);
+                let command = link.redacted_command();
+                let evidence = self.check_evidence(link, command.as_deref());
+                value["command"] = json!(command);
                 self.attach_evidence(&mut value, link, evidence);
             }
             PlanningLinkKind::Review => {
@@ -320,19 +320,11 @@ impl Assessment<'_> {
         value["evidence"] = evidence;
     }
 
-    /// 检查要求只按命令原文匹配目标下关联任务已接受的验收记录，不替调用方跑命令。
-    fn check_evidence(&mut self, link: &PlanningLink) -> Value {
-        let Some(declared) = link
-            .command
-            .as_deref()
-            .map(str::trim)
-            .filter(|command| !command.is_empty())
-        else {
+    /// 检查要求只按脱敏后的命令匹配目标下关联任务已接受的验收记录，不替调用方跑命令。
+    fn check_evidence(&mut self, link: &PlanningLink, command: Option<&str>) -> Value {
+        let Some(command) = command.map(str::trim).filter(|command| !command.is_empty()) else {
             return evidence("unknown", Some("CHECK_COMMAND_UNDECLARED"));
         };
-        // 记录里存的是截断、脱敏后的原文，声明的命令照同样处理再比。
-        let recorded = crate::harness::recorded_command_text(declared);
-        let command = recorded.trim();
         let mut matched = Vec::new();
         let mut unreadable = None;
         for task_id in self.target_task_ids(&link.target) {
@@ -719,7 +711,11 @@ fn record_evidence(status: &str, code: Option<&str>, record: &VerificationRecord
 
 /// 人工验收在哪一步，以及提请时的摘要和证据放到现在还成不成立。不查 grant：MCP 读不到授权存储，
 /// 授权只在本机 accept 时复核。
-fn acceptance_view(state: &PlanningState, target: CompletionTarget<'_>, verdict: &str) -> Value {
+fn acceptance_view(
+    state: &PlanningState,
+    target: CompletionTarget<'_>,
+    verdict: &str,
+) -> (Value, bool) {
     let (archived, awaiting, request, acceptance, rejected) = match target {
         CompletionTarget::Goal(goal) => (
             goal.status == GoalStatus::Archived,
@@ -738,12 +734,16 @@ fn acceptance_view(state: &PlanningState, target: CompletionTarget<'_>, verdict:
     };
     if archived {
         if let Some(acceptance) = acceptance {
-            return json!({
-                "state": "accepted",
-                "accepted": acceptance,
-                "review_request": acceptance.review_request,
-                "current": null
-            });
+            let formal = acceptance.requirements_digest == requirements_digest(state, target);
+            return (
+                json!({
+                    "state": "accepted",
+                    "accepted": acceptance,
+                    "review_request": acceptance.review_request,
+                    "current": null
+                }),
+                formal,
+            );
         }
     }
     let state_name = if awaiting {
@@ -778,7 +778,10 @@ fn acceptance_view(state: &PlanningState, target: CompletionTarget<'_>, verdict:
         }),
         None => Value::Null,
     };
-    json!({"state": state_name, "review_request": request, "current": current})
+    (
+        json!({"state": state_name, "review_request": request, "current": current}),
+        false,
+    )
 }
 
 fn evidence_gaps(assessment: &Assessment<'_>) -> Vec<&'static str> {

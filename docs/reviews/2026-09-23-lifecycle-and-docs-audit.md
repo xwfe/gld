@@ -6908,3 +6908,32 @@ PR #33 Devin Review 补修：原 B1 设计在切换时把 `processing` 标成失
 
 PR #34 审查发现：交接目录的父目录无访问权限时，`dismiss` 把权限错误当成目录已删除，不写审核意见就解除阻塞。
 回归用例锁住父目录，证实修复前误返回成功；现在只在目录确实不在时跳过写入，其他错误保留未知结局，恢复访问权限后可重试。
+
+## 188. 2026-12-13：D20-A1 check 命令落盘脱敏
+
+1. 声明 check 时复用验收记录的命令文本处理：按原有 500 字符限制校验后脱敏，再写入 `state.json` 和回包。重复声明和证据匹配使用脱敏文本；不含密钥的命令存储字节不变。
+2. 旧 check 命令在对外返回前脱敏；只读查询不改变文件字节或 revision，下次实际写入规划状态时一并替换明文，包括已撤销的 check。要求摘要改用脱敏文本：旧摘要若因此改变，待验收请求必须重新提请（直接验收报 `REVIEW_REQUIREMENTS_CHANGED`），waiver 必须重新批准，已归档的验收保留历史记录但不再算 `formal_completion`。这是有意收紧，不含密钥的旧命令摘要不变。
+
+三条新增回归先失败后通过，`planning_evidence` 共 14 passed / 0 failed。覆盖四类密钥（`--token`、Bearer、`PASSWORD=`、URL 口令）的文件与回包脱敏、用同一原始命令生成的验收记录匹配、重复声明、旧文件只读与写入迁移，以及旧摘要的兼容性和失效情形。
+
+PR #35 的 Devin Review 发现两处问题：整段带引号的口令赋值只抹掉了第一个词，现保留引号并抹掉完整的值；已脱敏的长参数在 Bearer 后会被再次抹掉，现跳过这类参数，保证声明去重和验收证据匹配。
+
+复审又发现，内层引号被原有规则吃掉后，整段带引号的赋值可能在第二次脱敏时吞掉后续命令。现保留以 `[REDACTED]` 开头的匹配结果；运行时回归核对三种写法的首次结果和重复脱敏，规划回归实际执行嵌套引号命令，核对验收为 `pass` 且重复声明返回原 ID。移除跳过规则时两条回归均失败，恢复后均通过。
+
+复审修复后在全新隔离 `GLD_HOME` 验证：runtime 脱敏 9 passed / 0 failed，`planning_evidence` 17 passed / 0 failed；`cargo test --workspace --all-targets --locked` 共 79 个目标 / 1715 passed / 0 failed / 0 ignored，含 `install_script` 13 passed / 0 failed。严格 clippy（`-D warnings`）、fmt、`git diff --check` 和 Windows GNU 交叉检查通过。
+
+本轮没有 CLI 改动，未重跑 CLI 生成与微信测试。上次验证时，`scripts/gen-cli-docs.sh` 生成的 `docs/cli.md` 无差异；微信集成 `npm test` 76 passed / 0 failed，`npm run test:gld` 1 passed / 0 failed。
+
+daemon 协议、CLI 帮助、规划 schema 版本和架构图未改。未换装本机、重启在用守护进程、操作真实 grant 或推送。
+
+PR #35 后续复审补修：
+
+- A：整段引号赋值脱敏曾抹掉 `sh -c` 脚本的后续命令，导致不同脚本共用声明和验收证据。识别六种 shell 的 `-c` 及组合选项后，按普通赋值脱敏，保留后续脚本。移除保护时，脱敏结果和声明 ID 两条回归均失败；恢复后，未执行的脚本有独立 ID，验收为 `CHECK_NOT_RUN`。
+- B：旧验收事件若只抹掉了带引号口令的第一个词，事件中的命令不会匹配现在的脱敏文本。受影响的非 `-c` 脚本检查须重跑；不回退匹配，也不改写旧事件的口令残留。
+- C：脱敏把带转义单引号的相邻引号片段视作一个值，避免两种 shell 写法在验收事件中留下口令尾部。
+
+全新隔离 `GLD_HOME` 验证：runtime 脱敏 10 passed / 0 failed，`planning_evidence` 19 passed / 0 failed；
+`cargo test --workspace --all-targets --locked` 共 79 个目标 / 1718 passed / 0 failed / 0 ignored，
+含 `install_script` 13 passed / 0 failed。严格 Clippy（`-D warnings`）、fmt、`git diff --check` 和
+Windows GNU 交叉检查通过。微信 `npm test` 76 passed / 0 failed，`npm run test:gld` 1 passed / 0 failed；
+`scripts/gen-cli-docs.sh` 生成的 `docs/cli.md` 无差异。

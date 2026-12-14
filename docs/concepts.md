@@ -1414,7 +1414,7 @@ Agent 或模型。
 | `assessment: evidence_blocked` | 结构满足，但有必需证据在当前快照上不成立；原因见 `blockers` |
 | `assessment: evidence_satisfied` | 结构满足，所有必需证据在当前快照上 `pass`；不等于 Goal 已验收 |
 | `acceptance` | 人工验收进度：`state` 是 `not_requested`、`awaiting_human`、`accepted` 或 `rejected`；`review_request` 是提请记录；`current` 说明提请时的摘要和证据现在是否仍成立（`digest_matches`、`evidence_matches`、`codes` 里是 accept 会报的 `REVIEW_*` 码）。不查 grant，授权只在本机 accept 时复核 |
-| `formal_completion`、`formal_completion_note` | 只有目标已归档且带 `acceptance`（本机人工验收通过）时为 `true` |
+| `formal_completion`、`formal_completion_note` | 只有目标已归档且带 `acceptance`（本机人工验收通过），且验收时的要求摘要仍与当前一致时为 `true` |
 | `snapshot` | 本次评估时的 `branch`、`head`、`fingerprint`，所有证据都对它核对；`complete` 说明这次扫描读到了每个文件，`unreadable_count` 和 `unreadable`（最多前 20 条）列出没读到的 |
 | `tasks[].evidence`、`requirements[].evidence` | 证据结论：`pass`、`fail`、`not_run`、`blocked`、`unknown`，非 `pass` 带 `code`；要求的 `verified` 只在 `pass` 时为 `true` |
 | `evidence_assessment.verification_refs` | 显式关联任务的已有验证记录 ID |
@@ -1466,15 +1466,25 @@ completion 回包每个 Plan 仍给 `task_ids`，但只从未撤销的 task 关�
 `changed_during_run` 原样报告，不拒收。必需任务的证据不是 `pass` 时进 `blockers`（结构上已报的
 问题不重复报）；`required: false` 的任务照常报告结论，不阻塞。
 
-check 要求只按命令原文（去掉首尾空白后完全相同）匹配目标下关联任务已接受的验收记录，completion
+check 要求只按处理后的命令文本（去掉首尾空白后完全相同）匹配目标下关联任务已接受的验收记录，completion
 不替你跑命令：Plan 目标看该 Plan 的 task 关联，Goal 目标看它各个 Plan 的 task 关联。只写
 `title` 没写 `command` 报 `unknown`（`CHECK_COMMAND_UNDECLARED`）；有一条在当前快照上仍成立的
 匹配记录就 `pass`（取最新那条）；匹配到的都不成立报 `fail`，`code` 取最新一条的原因；涉及的任务
 记录或事件日志读不了报 `unknown`；没有匹配记录报 `not_run`（`CHECK_NOT_RUN`）。`finish` 拒收的
 命令（非零退出、运行期间 gld 写过工作区）没有验收记录，所以匹配它的 check 只会是 `not_run`。
-验收记录里的命令原文截到 500 个字符并脱敏（像口令、token 的值换成 `[REDACTED]`），声明的命令
-先照同样处理再比，所以带密钥的命令照原样声明也能匹配；只差在被抹掉那部分的两条命令会被当成同一条。
-check 证据里不带密钥，但声明的 `command` 本身原样存进 `state.json`，`state` 和 `completion` 也原样显示，所以别把真实密钥写进 check 命令。
+验收记录的命令先截到 500 个字符再脱敏（像口令、token 的值换成 `[REDACTED]`）。声明的
+`command` 最多 500 个字符，按同样规则脱敏后才写入 `state.json` 和回包，匹配验收记录时也用这份文本。
+像 `"PASSWORD=foo bar"` 这种整段带引号的赋值，空格后的口令也会一并抹掉。
+对 `sh`、`bash`、`zsh`、`dash`、`ksh`、`ash` 的 `-c` 脚本（含 `-lc` 等组合），
+开头的赋值按普通赋值脱敏，保留后续脚本内容。其他解释器（包括 Windows 的 `cmd /c`）仍可能把
+整段引号内的赋值当作一个值抹掉，使不同脚本的脱敏文本相同。
+在 `-c` 脚本之外，如果旧验收事件只抹掉了带引号口令的第一个词，相关 check 需要重新运行。
+匹配时不会回退到旧的脱敏文本，旧验收事件里残留的口令也不会被改写。
+用 shell 的相邻引号片段写入口令中的单引号时，也会抹掉整个值。
+同目标、同标题的 check 用脱敏后的命令判断是否重复，只差在被抹掉的部分会被当成同一条。
+重复脱敏时，`Bearer --pwd=[REDACTED]` 里已脱敏的参数不会再被当成 Bearer token。
+旧记录的 check 命令在回包前也会脱敏。读 `state` 或 `completion` 不改文件或 `revision`；
+下一次实际写入规划状态时，会一并把旧命令替换成脱敏后的文本。
 必需 check 不是 `pass` 时进 `blockers`，`required: false` 只报告。
 
 这次扫描有读不到的文件（权限不够等）时，`snapshot.complete` 为 `false`，指纹不覆盖那些文件，
@@ -1505,6 +1515,11 @@ Harness `finish` 行为保持；提请和验收的门槛见下文。本能力是
 升级后，即使约束为空，按旧摘要提请的待验收 Goal 也要重新提请；直接验收会报
 `REVIEW_REQUIREMENTS_CHANGED`。以 Goal 摘要批准的 waiver 会变为 `stale`，需要重新批准。
 这是有意收紧：旧摘要没有核对 Goal 的约束。Plan 的摘要不变。
+
+check 命令用脱敏后的文本算要求摘要。不含疑似密钥的旧命令不改变摘要；旧命令有内容被抹掉时，
+按旧摘要提请的待验收目标要重新提请，直接验收会报 `REVIEW_REQUIREMENTS_CHANGED`。受影响的 waiver
+需要重新批准；受影响的已归档目标保留历史验收记录，但不再算 `formal_completion`。
+这是有意收紧，不再沿用按含密钥的原文核对的结果。
 
 ### 批准 waiver
 
