@@ -6925,3 +6925,15 @@ PR #35 的 Devin Review 发现两处问题：整段带引号的口令赋值只�
 本轮没有 CLI 改动，未重跑 CLI 生成与微信测试。上次验证时，`scripts/gen-cli-docs.sh` 生成的 `docs/cli.md` 无差异；微信集成 `npm test` 76 passed / 0 failed，`npm run test:gld` 1 passed / 0 failed。
 
 daemon 协议、CLI 帮助、规划 schema 版本和架构图未改。未换装本机、重启在用守护进程、操作真实 grant 或推送。
+
+PR #35 后续复审补修：
+
+- A：整段引号赋值脱敏曾抹掉 `sh -c` 脚本的后续命令，导致不同脚本共用声明和验收证据。识别六种 shell 的 `-c` 及组合选项后，按普通赋值脱敏，保留后续脚本。移除保护时，脱敏结果和声明 ID 两条回归均失败；恢复后，未执行的脚本有独立 ID，验收为 `CHECK_NOT_RUN`。
+- B：旧验收事件若只抹掉了带引号口令的第一个词，事件中的命令不会匹配现在的脱敏文本。受影响的非 `-c` 脚本检查须重跑；不回退匹配，也不改写旧事件的口令残留。
+- C：脱敏把带转义单引号的相邻引号片段视作一个值，避免两种 shell 写法在验收事件中留下口令尾部。
+
+全新隔离 `GLD_HOME` 验证：runtime 脱敏 10 passed / 0 failed，`planning_evidence` 19 passed / 0 failed；
+`cargo test --workspace --all-targets --locked` 共 79 个目标 / 1718 passed / 0 failed / 0 ignored，
+含 `install_script` 13 passed / 0 failed。严格 Clippy（`-D warnings`）、fmt、`git diff --check` 和
+Windows GNU 交叉检查通过。微信 `npm test` 76 passed / 0 failed，`npm run test:gld` 1 passed / 0 failed；
+`scripts/gen-cli-docs.sh` 生成的 `docs/cli.md` 无差异。
