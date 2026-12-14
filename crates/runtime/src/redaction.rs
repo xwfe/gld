@@ -43,7 +43,7 @@ pub fn redact_text(value: &mut String) -> bool {
             // 整段带引号的赋值（如 "TOKEN=x y"）保留参数的引号。
             // 值本身另带引号时交给下面的赋值规则，保留嵌套命令的后半段。
             Regex::new(&format!(
-                r#"(?i)(?:"({NAME})[ \t]*=[ \t]*[^\s"'\\](?:[^"\\\n]|\\.)*("?)|'({NAME})[ \t]*=[ \t]*[^\s"'][^'\n]*('?))"#
+                r#"(?i)(?:"({NAME})[ \t]*=[ \t]*([^\s"'\\](?:[^"\\\n]|\\.)*)("?)|'({NAME})[ \t]*=[ \t]*([^\s"'][^'\n]*)('?))"#
             ))
             .expect("quoted secret assignment regex"),
             // 键：成对引号包着（JSON、shell 里转义的 \"）或不带引号。只认成对的，
@@ -81,10 +81,15 @@ pub fn redact_text(value: &mut String) -> bool {
         .into_owned();
     redacted = patterns[2]
         .replace_all(&redacted, |captures: &regex::Captures<'_>| {
-            if let Some(name) = captures.get(1) {
-                format!("\"{}=[REDACTED]{}", name.as_str(), &captures[2])
+            let (quote, name, value, closing_quote) = if captures.get(1).is_some() {
+                ('"', &captures[1], &captures[2], &captures[3])
             } else {
-                format!("'{}=[REDACTED]{}", &captures[3], &captures[4])
+                ('\'', &captures[4], &captures[5], &captures[6])
+            };
+            if value.starts_with("[REDACTED]") {
+                captures[0].to_string()
+            } else {
+                format!("{quote}{name}=[REDACTED]{closing_quote}")
             }
         })
         .into_owned();
@@ -158,6 +163,10 @@ mod tests {
         text
     }
 
+    fn assert_stable_redaction(input: &str, once: &str) {
+        assert_eq!(redacted(once), once, "second pass: {input}");
+    }
+
     #[test]
     fn env_var_style_names_are_redacted() {
         for (input, expected) in [
@@ -182,7 +191,9 @@ mod tests {
             ("PGPASSWORD=x psql", "PGPASSWORD=[REDACTED] psql"),
             ("githubToken=abc", "githubToken=[REDACTED]"),
         ] {
-            assert_eq!(redacted(input), expected, "{input}");
+            let once = redacted(input);
+            assert_eq!(once, expected, "{input}");
+            assert_stable_redaction(input, &once);
         }
     }
 
@@ -197,11 +208,15 @@ mod tests {
                 "Authorization: Bearer [REDACTED]",
             ),
         ] {
-            assert_eq!(redacted(input), expected, "{input}");
+            let once = redacted(input);
+            assert_eq!(once, expected, "{input}");
+            assert_stable_redaction(input, &once);
         }
-        let header = redacted("curl -H \"x-api-key: abc123\" https://example.com");
+        let input = "curl -H \"x-api-key: abc123\" https://example.com";
+        let header = redacted(input);
         assert!(header.contains("x-api-key=[REDACTED]"), "{header}");
         assert!(!header.contains("abc123"), "{header}");
+        assert_stable_redaction(input, &header);
     }
 
     #[test]
@@ -235,7 +250,9 @@ mod tests {
                 r#"sh -c "PASSWORD='[REDACTED]' cmd""#,
             ),
         ] {
-            assert_eq!(redacted(input), expected, "{input}");
+            let once = redacted(input);
+            assert_eq!(once, expected, "{input}");
+            assert_stable_redaction(input, &once);
         }
     }
 
@@ -259,7 +276,9 @@ mod tests {
                 "curl --cookie=[REDACTED] https://x",
             ),
         ] {
-            assert_eq!(redacted(input), expected, "{input}");
+            let once = redacted(input);
+            assert_eq!(once, expected, "{input}");
+            assert_stable_redaction(input, &once);
         }
     }
 
@@ -284,16 +303,20 @@ mod tests {
                 "jdbc:mysql://root:[REDACTED]@localhost/db",
             ),
         ] {
-            assert_eq!(redacted(input), expected, "{input}");
+            let once = redacted(input);
+            assert_eq!(once, expected, "{input}");
+            assert_stable_redaction(input, &once);
         }
-        let actions = redacted("git clone https://x-access-token:ghs_abc@github.com/o/r");
+        let input = "git clone https://x-access-token:ghs_abc@github.com/o/r";
+        let actions = redacted(input);
         assert!(!actions.contains("ghs_abc"), "{actions}");
         assert!(actions.contains("@github.com/o/r"), "{actions}");
+        assert_stable_redaction(input, &actions);
         // 参数后面跟的网址会留着，但网址里的口令照样抹。
-        assert_eq!(
-            redacted("curl --anyauth https://user:pw@example.com"),
-            "curl --anyauth https://user:[REDACTED]@example.com"
-        );
+        let input = "curl --anyauth https://user:pw@example.com";
+        let once = redacted(input);
+        assert_eq!(once, "curl --anyauth https://user:[REDACTED]@example.com");
+        assert_stable_redaction(input, &once);
     }
 
     #[test]
@@ -325,6 +348,29 @@ mod tests {
             let mut text = input.to_string();
             assert!(!redact_text(&mut text), "{input} -> {text}");
             assert_eq!(text, input);
+            assert_stable_redaction(input, &text);
+        }
+    }
+
+    #[test]
+    fn quoted_assignments_preserve_the_first_redaction() {
+        for (input, expected) in [
+            (
+                r#"sh -c "TOKEN="x" && run""#,
+                r#"sh -c "TOKEN=[REDACTED] && run""#,
+            ),
+            (
+                r#"sh -c "PASSWORD="a b" cmd""#,
+                r#"sh -c "PASSWORD=[REDACTED] cmd""#,
+            ),
+            (
+                r#"cmd "--token abc" tail"#,
+                r#"cmd "--token=[REDACTED] tail"#,
+            ),
+        ] {
+            let once = redacted(input);
+            assert_eq!(once, expected, "first pass: {input}");
+            assert_stable_redaction(input, &once);
         }
     }
 
