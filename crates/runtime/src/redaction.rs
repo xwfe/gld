@@ -26,10 +26,12 @@ pub fn redact_text(value: &mut String) -> bool {
     // 带引号的值：已脱敏的 [REDACTED]（再跑一遍结果不变）、"..."（认 \" 转义）、
     // \"...\"、'...'。引号没闭合就抹到行尾——命令原文先截到 500 字再脱敏，
     // 截断常落在 JSON 里。
-    const QUOTED: &str =
-        r#"\[REDACTED\]|"(?:[^"\\\n]|\\.)*"?|\\"(?:[^"\\\n]|\\[^"\n])*(?:\\")?|'[^'\n]*'?"#;
+    const SINGLE_QUOTED_REST: &str = r#"[^'\n]*(?:(?:'\\''|'"'"')[^'\n]*)*"#;
     static PATTERNS: OnceLock<Vec<Regex>> = OnceLock::new();
     let patterns = PATTERNS.get_or_init(|| {
+        let quoted = format!(
+            r#"\[REDACTED\]|"(?:[^"\\\n]|\\.)*"?|\\"(?:[^"\\\n]|\\[^"\n])*(?:\\")?|'{SINGLE_QUOTED_REST}'?"#
+        );
         vec![
             Regex::new(&format!(
                 r"(?i)\b(bearer\s+)(?:(--{NAME}=\[REDACTED\])|[A-Za-z0-9._~+/=-]{{6,}})"
@@ -43,14 +45,14 @@ pub fn redact_text(value: &mut String) -> bool {
             // 整段带引号的赋值（如 "TOKEN=x y"）保留参数的引号。
             // 值本身另带引号时交给下面的赋值规则，保留嵌套命令的后半段。
             Regex::new(&format!(
-                r#"(?i)(?:"({NAME})[ \t]*=[ \t]*([^\s"'\\](?:[^"\\\n]|\\.)*)("?)|'({NAME})[ \t]*=[ \t]*([^\s"'][^'\n]*)('?))"#
+                r#"(?i)(?:"({NAME})[ \t]*=[ \t]*([^\s"'\\](?:[^"\\\n]|\\.)*)("?)|'({NAME})[ \t]*=[ \t]*([^\s"']{SINGLE_QUOTED_REST})('?))"#
             ))
             .expect("quoted secret assignment regex"),
             // 键：成对引号包着（JSON、shell 里转义的 \"）或不带引号。只认成对的，
             // 否则 echo "TOKEN=x" 前面那个属于 echo 的引号也会被吃掉。不带引号的值
             // 不许以 `:` 开头，否则 auth::login、token::Kind 这种 Rust 路径也会被抹掉。
             Regex::new(&format!(
-                r#"(?i)("({NAME})[ \t]*=[ \t]*)'[^'\n]*'?|(?:\\?["']({NAME})\\?["']|({NAME}))\s*[:=]\s*(?:{QUOTED}|[^\s,;:][^\s,;]*)"#
+                r#"(?i)("({NAME})[ \t]*=[ \t]*)'[^'\n]*'?|(?:\\?["']({NAME})\\?["']|({NAME}))\s*[:=]\s*(?:{quoted}|[^\s,;:][^\s,;]*)"#
             ))
             .expect("secret assignment regex"),
             // --token abc 这种空格隔开的长参数。值以 - < > | & 开头就当后面没跟值：
@@ -58,7 +60,7 @@ pub fn redact_text(value: &mut String) -> bool {
             // 也当开关：curl --anyauth https://x 的网址是要访问的地址，网址里的口令
             // 前面那条已经抹过。短参数（-p、-u）含义因命令而异，不管。
             Regex::new(&format!(
-                r#"(?i)(--{NAME})[ \t]+(?:(["']?[a-z][a-z0-9+.-]*://\S*)|{QUOTED}|[^\s,;:<>|&-][^\s,;]*)"#
+                r#"(?i)(--{NAME})[ \t]+(?:(["']?[a-z][a-z0-9+.-]*://\S*)|{quoted}|[^\s,;:<>|&-][^\s,;]*)"#
             ))
             .expect("secret flag regex"),
             Regex::new(r"(?is)-----BEGIN[^\n]*PRIVATE KEY-----.*?-----END[^\n]*PRIVATE KEY-----")

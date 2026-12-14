@@ -454,6 +454,43 @@ fn nested_quoted_check_matches_verification_and_deduplicates() {
 }
 
 #[test]
+#[cfg(unix)]
+fn quote_segments_in_check_evidence_redact_the_entire_password() {
+    let mut fx = fixture();
+    fx.ctx.policy.allowed_commands.insert("sh".into());
+    let commands = [
+        r#"sh -c true ignored PASSWORD='a'"'"'b'"#,
+        r#"sh -c true ignored 'PASSWORD=a'\''b'"#,
+    ];
+    let task = start_task(&fx.ctx);
+    let sessions = commands.map(|command| session_id(&exec(&fx.ctx, command)));
+    let done = finish(&fx.ctx, &task, &[&sessions[0], &sessions[1]]);
+    assert_eq!(done["task"]["status"], "completed", "{done}");
+    let events = fx
+        .ctx
+        .harness
+        .list_events(&task, 0, usize::MAX)
+        .unwrap()
+        .into_items();
+    let records = events
+        .iter()
+        .filter(|event| event.kind == "verification_recorded")
+        .map(|event| {
+            event.result_summary["verification"]["command"]
+                .as_str()
+                .unwrap()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        records,
+        [
+            "sh -c true ignored PASSWORD=[REDACTED]",
+            "sh -c true ignored 'PASSWORD=[REDACTED]'",
+        ]
+    );
+}
+
+#[test]
 fn check_declarations_store_and_return_redacted_commands_that_match_evidence() {
     let fx = fixture();
     let state_path = fx.workspace.join(".gld/planning/state.json");
