@@ -33,15 +33,25 @@ const REASON_STOPPED: u8 = 1;
 const REASON_INTERRUPTED: u8 = 2;
 
 /// 这个进程里正在跑的委派：任务 id → 它在哪个项目、怎么叫停。
+///
+/// `gate` 让"派发前最后一次检查 + 起进程"和"写入叫停原因"互斥：叫停要么落在检查前（不起进程），
+/// 要么等进程起来后（由 `watch` 收掉）。持 `gate` 时不取 `live()`。
 struct Live {
     project_root: PathBuf,
     reason: Arc<AtomicU8>,
+    gate: Arc<Mutex<()>>,
 }
 
 static LIVE: LazyLock<Mutex<HashMap<String, Live>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
 fn live() -> std::sync::MutexGuard<'static, HashMap<String, Live>> {
-    LIVE.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    lock(&LIVE)
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 fn same_dir(a: &Path, b: &Path) -> bool {
@@ -81,6 +91,7 @@ pub fn reserve(task_id: &str, project_root: &Path) -> Result<(), String> {
         Live {
             project_root: project_root.to_path_buf(),
             reason: Arc::new(AtomicU8::new(REASON_NONE)),
+            gate: Arc::new(Mutex::new(())),
         },
     );
     Ok(())
@@ -100,6 +111,7 @@ pub mod dispatch_test_hook {
     type Pause = (PathBuf, SyncSender<()>, Receiver<()>);
     static BEFORE_SPAWN: Mutex<Option<Pause>> = Mutex::new(None);
     static AFTER_SPAWN: Mutex<Option<Pause>> = Mutex::new(None);
+    static AFTER_CHECK: Mutex<Option<Pause>> = Mutex::new(None);
 
     pub fn pause_after_spawn_in(root: &Path) -> (Receiver<()>, SyncSender<()>) {
         pause_in(&AFTER_SPAWN, root)
@@ -107,6 +119,10 @@ pub mod dispatch_test_hook {
 
     pub fn pause_before_spawn_in(root: &Path) -> (Receiver<()>, SyncSender<()>) {
         pause_in(&BEFORE_SPAWN, root)
+    }
+
+    pub fn pause_after_stop_check_in(root: &Path) -> (Receiver<()>, SyncSender<()>) {
+        pause_in(&AFTER_CHECK, root)
     }
 
     fn pause_in(hook: &Mutex<Option<Pause>>, root: &Path) -> (Receiver<()>, SyncSender<()>) {
@@ -122,6 +138,10 @@ pub mod dispatch_test_hook {
 
     pub(super) fn before_spawn(root: &Path) {
         pause(&BEFORE_SPAWN, root);
+    }
+
+    pub(super) fn after_stop_check(root: &Path) {
+        pause(&AFTER_CHECK, root);
     }
 
     fn pause(hook: &Mutex<Option<Pause>>, root: &Path) {
@@ -173,9 +193,13 @@ pub(super) mod tests_hook {
 
 /// 叫停一个在跑的委派。不在本进程里跑的返回 false。
 pub fn request_stop(task_id: &str) -> bool {
-    match live().get(task_id) {
-        Some(entry) => {
-            entry.reason.store(REASON_STOPPED, Ordering::SeqCst);
+    let found = live()
+        .get(task_id)
+        .map(|entry| (Arc::clone(&entry.reason), Arc::clone(&entry.gate)));
+    match found {
+        Some((reason, gate)) => {
+            let _gate = lock(&gate);
+            reason.store(REASON_STOPPED, Ordering::SeqCst);
             true
         }
         None => false,
@@ -184,8 +208,13 @@ pub fn request_stop(task_id: &str) -> bool {
 
 /// gld 正常退出：停掉所有在跑的委派、记成 `interrupted`，最多等 `wait`。
 pub fn interrupt_all(wait: Duration) {
-    for entry in live().values() {
-        entry.reason.store(REASON_INTERRUPTED, Ordering::SeqCst);
+    let entries: Vec<_> = live()
+        .values()
+        .map(|entry| (Arc::clone(&entry.reason), Arc::clone(&entry.gate)))
+        .collect();
+    for (reason, gate) in entries {
+        let _gate = lock(&gate);
+        reason.store(REASON_INTERRUPTED, Ordering::SeqCst);
     }
     let deadline = Instant::now() + wait;
     while !live().is_empty() && Instant::now() < deadline {
@@ -214,8 +243,8 @@ pub fn launch(launch: Launch) -> Result<AgentTask, String> {
         total_timeout,
         remove_env,
     } = launch;
-    let reason = match live().get(&task.task_id) {
-        Some(entry) => Arc::clone(&entry.reason),
+    let (reason, gate) = match live().get(&task.task_id) {
+        Some(entry) => (Arc::clone(&entry.reason), Arc::clone(&entry.gate)),
         None => return Err("内部错误：任务没有先占住项目".into()),
     };
     let root = PathBuf::from(&task.workspace_root);
@@ -252,13 +281,17 @@ pub fn launch(launch: Launch) -> Result<AgentTask, String> {
 
     #[cfg(all(unix, any(test, feature = "test-hooks")))]
     dispatch_test_hook::before_spawn(&root);
+    let gate_guard = lock(&gate);
     let why = reason.load(Ordering::SeqCst);
     if why != REASON_NONE {
+        drop(gate_guard);
         task.state = stopped_state(why);
         task.finished_at_ms = Some(now_ms());
         finish(&task_dir, &task);
         return Ok(task);
     }
+    #[cfg(all(unix, any(test, feature = "test-hooks")))]
+    dispatch_test_hook::after_stop_check(&root);
     let spawned = spawn(
         &argv,
         &root,
@@ -267,6 +300,7 @@ pub fn launch(launch: Launch) -> Result<AgentTask, String> {
         prompt_on_stdin.then_some(prompt.as_str()),
         &remove_env,
     );
+    drop(gate_guard);
     let child = match spawned {
         Ok(child) => child,
         Err(error) => {
@@ -824,6 +858,76 @@ mod tests {
         assert_eq!(stopped.pid, None);
         assert_eq!(store::read(&task_dir).unwrap(), stopped);
         assert!(!root.join("agent-ran").exists());
+        assert!(running_in(&root).is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stop_after_the_last_check_waits_for_spawn_then_stops_the_agent() {
+        use std::sync::mpsc::{channel, RecvTimeoutError};
+
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join("project");
+        fs::create_dir(&root).unwrap();
+        let task: AgentTask = serde_json::from_value(serde_json::json!({
+            "task_id": uuid::Uuid::new_v4().to_string(),
+            "project_id": "project",
+            "workspace_root": root,
+            "workspace_name": "project",
+            "agent": "fake",
+            "caller": "local",
+            "prompt_preview": "test",
+            "state": "dispatching",
+            "created_at_ms": 1,
+            "dispatched_at_ms": 2
+        }))
+        .unwrap();
+        let id = task.task_id.clone();
+        let task_dir = store::task_dir(home.path(), &task.project_id, &id);
+        store::write(&task_dir, &task).unwrap();
+        let profile = serde_json::from_value(serde_json::json!({
+            "command": ["/bin/sh", "-c", "touch agent-ran; exec sleep 30"],
+            "result": {"from": "stdout"}
+        }))
+        .unwrap();
+        reserve(&id, &root).unwrap();
+        let (after_check, resume) = dispatch_test_hook::pause_after_stop_check_in(&root);
+        std::thread::scope(|scope| {
+            let launching = scope.spawn(|| {
+                launch(Launch {
+                    task,
+                    task_dir: task_dir.clone(),
+                    profile,
+                    prompt: String::new(),
+                    total_timeout: Duration::from_secs(10),
+                    remove_env: Vec::new(),
+                })
+            });
+            after_check.recv_timeout(Duration::from_secs(5)).unwrap();
+            let (stopped_tx, stopped_rx) = channel();
+            let stop_id = id.clone();
+            scope.spawn(move || stopped_tx.send(request_stop(&stop_id)).unwrap());
+            assert_eq!(
+                stopped_rx.recv_timeout(Duration::from_millis(300)),
+                Err(RecvTimeoutError::Timeout),
+                "stop returned while launch held the gate"
+            );
+            resume.send(()).unwrap();
+            let started = launching.join().unwrap().unwrap();
+            assert_eq!(started.state, State::Running);
+            assert!(started.pid.is_some());
+            assert_eq!(stopped_rx.recv_timeout(Duration::from_secs(5)), Ok(true));
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let record = loop {
+            let record = store::read(&task_dir).unwrap();
+            if record.state == State::Stopped {
+                break record;
+            }
+            assert!(Instant::now() < deadline, "agent was not stopped");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert!(record.finished_at_ms.is_some());
         assert!(running_in(&root).is_none());
     }
 

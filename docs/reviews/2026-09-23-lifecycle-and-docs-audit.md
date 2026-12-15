@@ -7008,3 +7008,24 @@ B3 接入口时必须注入。合并节点成员的改动仅额外覆盖 `Member
 
 PR #37 复审补修：读会话与组装上下文都接收当前时间，按与写入压缩相同的 30 天 TTL 隐藏过期条目；
 满 30 天仍可读，再过 1 毫秒即隐藏。读不加锁、不写盘，过期条目留待后续写入清理。边界回归先红后绿，移除读过滤后再次失败。
+
+## 191. 2026-12-14：D20-A3.1c 叫停与起进程的竞态
+
+PR #34 Codex P2：`request_stop` / `interrupt_all` 只写原子原因，不和 `launch` 的"最后检查 + `spawn`"互斥。
+叫停落在检查之后、起进程之前时，进程照样启动，再由 `watch` 收掉，`docs/concepts.md`"派发中叫停，如果委派进程还没启动，就不再启动"在这个空档不成立。
+
+现在每个委派多一把门锁 `gate`：`launch` 持锁做检查和 `spawn`，`spawn` 返回即放锁；叫停先放掉 `live()` 再持锁写原因。
+叫停要么落在检查前（不起进程，`pid` 为空），要么等进程起来后由 `watch` 第一轮收掉。持锁区间和 `spawn` 内部已核对没有 `live()` 调用。
+
+新用例 `stop_after_the_last_check_waits_for_spawn_then_stops_the_agent` 在检查后暂停：`request_stop` 去掉门锁时 300ms 内返回而失败，恢复后通过，连跑 20 次全过。
+定向：`run::` 4、`agents::` 39、`agent_delegation` 11 passed，均 0 failed。
+
+变基到 PR #37 合入后的 `4d345ec` 后，用新建的隔离 `GLD_HOME` 重跑：新用例连跑 20 次全过，定向测试计数不变。
+
+- `cargo test --workspace --all-targets --locked`：79 个目标，1739 passed / 0 failed / 0 ignored；`install_script` 13 passed。
+- Clippy（`-D warnings`）、fmt、`git diff --check`、`x86_64-pc-windows-gnu` 交叉检查（`-D warnings`）通过。
+- `integrations/wechat`：`npm test` 76 passed，`npm run test:gld` 1 passed，均 0 failed / 0 skipped；`scripts/gen-cli-docs.sh` 无差异。
+
+协议、CLI、回包、schema、`docs/concepts.md` 不变；未改 Windows 分支，未推送、换装本机、重启守护进程或运行付费 Agent。
+
+合并前按 Codex P2 意见补齐 `docs/concepts.md` 委派第 3 步的叫停说明：正好在起进程时叫停会等它起来后立即停掉，任务同样记为 `stopped`。
