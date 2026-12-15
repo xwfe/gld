@@ -6963,3 +6963,48 @@ Windows GNU 交叉检查通过。微信 `npm test` 76 passed / 0 failed，`npm r
 未改协议、CLI 或 schema 版本；未动本机二进制、在用守护进程、真实授权、发布状态、`feat/wechat-ilink-bridge` 或架构图记录，未运行付费 Agent，未推送或开 PR。
 
 PR #36 审查补修（P2）：`identify_access_token` 原本忽略 `_server_url`，Actions bearer 校验路径每次请求在全局锁下读盘调用 `configured_actions_base` 属多余开销。现去掉 bearer 路径里的 `configured_actions_base` 调用以及 `identify_access_token` / `verify_oauth_bearer_header` 未使用的 `server_url` 参数（`AuthConfig` 同步移除 `bind_port` / `spawn_public_url`），OAuth 发现地址与 `/openapi.json` 仍每次请求按当前配置重算，行为不变。
+
+## 190. 2026-12-14：D20-B2 会话上下文
+
+基线 `9eed0fd`。按审查者 `abfa47cb` 更新后的设计实现。第 11 节三项预查：Hub 内可直接复用私有的 `visible_for`；
+现有范围测试夹具可以构造 GrantId 不变、项目范围缩小的认证上下文；授权文件已有先 fsync 再 rename 的私有写入，
+现抽出共用，不另写一套。
+
+会话按服务端认证得到的 GrantId 和通道、账号、会话键隔离。写入先截断再脱敏，按服务端时间和条数保留 30 天、最多 200 条。
+读时按当前授权和目录裁剪整条记录。Native 取消共享再恢复会沿用旧 ID，目录缺项不能当作永久删除；
+本地、Native 和远端一律只隐藏，写入不因缺项删除。Native 恢复后可见，本地同名重加拿到新 ID，不会读到旧项目的记录。
+
+运行时只接撤销：有 daemon 和无 daemon 都在共用的 `remove_grant_with_cleanup` 里先提交撤销，再清理该 GrantId 的目录，
+35 秒后再清一次；失败只记无秘密的日志。B3 负责接入口和生成摘要，本轮未新增 MCP 工具、CLI 命令、模型调用或微信接线；
+协议、schema 和 CLI 帮助不变。未动在用的二进制、守护进程、真实授权、微信、付费 Agent 或架构图。
+
+红转绿（隔离 `GLD_HOME`）：
+
+- 去掉可见性裁剪，`scope_shrink_hides_and_restore_shows`、`missing_project_is_hidden_not_deleted` 均失败（2 passed / 2 failed）；
+  恢复裁剪后 Hub 定向测试 89 passed / 0 failed，覆盖缺项后写入仍保留隐藏记录。
+- 去掉清理，两条撤销路径的测试都因目录没删除而失败（0 passed / 2 failed）；恢复后 `app_cleanup` 5 passed / 0 failed，
+  覆盖其他 grant 不受影响、撤销后拒绝读写、延迟清理补收迟到写入。会话存储定向 6 passed，授权存储定向 34 passed，均 0 failed。
+
+本地门禁（全新隔离 `GLD_HOME`）：`cargo test --workspace --all-targets --locked` 为 79 个目标 / 1721 passed / 0 failed / 0 ignored；
+其中 `install_script` 13 passed / 0 failed，单独运行结果相同。首轮在 `openai_tunnel` 停 daemon 后重开授权写端时报
+`Authorization store already has a writer or cannot be locked`；未改代码，单组重跑 6 passed / 0 failed，隔离全仓重跑通过。
+Clippy（`-D warnings`）、fmt、`git diff --check`、Windows GNU 交叉检查（`-D warnings`）均通过。
+微信 `npm test` 76 passed，`npm run test:gld` 1 passed，均 0 failed / 0 skipped；`scripts/gen-cli-docs.sh` 生成无差异。
+
+预审补修：授权存储残留检查改用共用写入的 `.gld-private-` 前缀，去掉失败清理时断言失败、恢复后通过。
+摘要覆盖的条目 ID 再次写入时直接返回重复，不改磁盘；新增用例修复前在重复断言失败，修复后文件仍只有摘要。
+
+生产 Hub 尚未调用 `with_conversation_access` 注入授权读取端：会话目录为空，grant 判为不活跃，读写均拒绝；
+B3 接入口时必须注入。合并节点成员的改动仅额外覆盖 `Members::Fixed`，该分支只用于测试夹具。
+
+补修后门禁（全新隔离 `GLD_HOME`）：会话定向 11 passed、授权存储定向 35 passed、`app_cleanup` 5 passed，均 0 failed。
+全仓 79 个目标 / 1722 passed / 0 failed / 0 ignored（含 `install_script` 13 passed）。
+严格 Clippy、fmt、`git diff --check` 和 Windows GNU 交叉检查通过；本轮未改微信或 CLI 文档，未重跑对应门禁。
+
+变基到 PR #35、#36 合并后的 `7bffd21`，保留 §188、§189 及两项计划更新；B2 代码补丁不变。
+全新隔离 `GLD_HOME`：全仓 79 个目标 / 1737 passed / 0 failed / 0 ignored，含 `install_script` 13 passed，单独运行结果相同。
+严格 Clippy、fmt、`git diff --check` 和 Windows GNU 交叉检查通过。
+微信 `npm test` 76 passed，`npm run test:gld` 1 passed，均 0 failed / 0 skipped；`scripts/gen-cli-docs.sh` 生成无差异。
+
+PR #37 复审补修：读会话与组装上下文都接收当前时间，按与写入压缩相同的 30 天 TTL 隐藏过期条目；
+满 30 天仍可读，再过 1 毫秒即隐藏。读不加锁、不写盘，过期条目留待后续写入清理。边界回归先红后绿，移除读过滤后再次失败。

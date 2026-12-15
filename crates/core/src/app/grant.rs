@@ -194,10 +194,12 @@ impl App {
         drop(current);
 
         let data_home = crate::home::data_home().ok();
+        crate::conversation::purge_for_grant(data_home.as_deref(), &grant_id);
         let (stopped_commands, stopped_agent_tasks) = cleanup(&grant_id, data_home.as_deref());
         // 已接受的调用可能仍在等待执行锁；沿用现有二次回收，始终绑定原 GrantId。
         std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_secs(35));
+            crate::conversation::purge_for_grant(data_home.as_deref(), &grant_id);
             cleanup(&grant_id, data_home.as_deref());
         });
         Ok(GrantRemoved {
