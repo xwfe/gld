@@ -7027,3 +7027,5 @@ PR #34 Codex P2：`request_stop` / `interrupt_all` 只写原子原因，不和 `
 - `integrations/wechat`：`npm test` 76 passed，`npm run test:gld` 1 passed，均 0 failed / 0 skipped；`scripts/gen-cli-docs.sh` 无差异。
 
 协议、CLI、回包、schema、`docs/concepts.md` 不变；未改 Windows 分支，未推送、换装本机、重启守护进程或运行付费 Agent。
+
+合并前按 Codex P2 意见补齐 `docs/concepts.md` 委派第 3 步的叫停说明：正好在起进程时叫停会等它起来后立即停掉，任务同样记为 `stopped`。
