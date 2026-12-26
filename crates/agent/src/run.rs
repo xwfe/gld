@@ -539,10 +539,7 @@ fn watch(job: WatchJob) {
     let mut last_output = Instant::now();
     let pid = child.id();
     let reaper_wake = Arc::clone(&wake);
-    let reaper_name = format!(
-        "agent-reap-{}",
-        &task.task_id[..task.task_id.len().min(8)]
-    );
+    let reaper_name = format!("agent-reap-{}", &task.task_id[..task.task_id.len().min(8)]);
     if let Err(error) = std::thread::Builder::new()
         .name(reaper_name)
         .spawn(move || {
