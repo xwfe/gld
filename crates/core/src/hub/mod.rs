@@ -1584,6 +1584,9 @@ fn list_workspaces(members: &[Member], can_code: impl Fn(&CcnmMember) -> bool) -
                         "path": local.path,
                         "tool_profile": normalize_tool_profile(&local.runtime.tool_profile),
                     });
+                    if !std::path::Path::new(&local.path).is_dir() {
+                        entry["available"] = json!(false);
+                    }
                     if local.runtime.command_policy == "all" {
                         entry["command_policy"] = json!("all");
                         entry["risk"] = json!(crate::tools::policy::ALLOW_ALL_NOTICE);
@@ -4830,6 +4833,31 @@ mod tests {
                 .iter()
                 .any(|name| name == "exec_command"),
             "{owner}"
+        );
+    }
+
+    #[test]
+    fn list_workspaces_marks_local_workspaces_whose_directory_is_missing() {
+        let fixture = fixture();
+        std::fs::remove_dir_all(&fixture.web.path).expect("remove web dir");
+        let listed = call(&fixture.hub, LIST_WORKSPACES, json!({}));
+        let workspaces = listed["workspaces"].as_array().expect("workspaces");
+        let api = workspaces
+            .iter()
+            .find(|item| item["name"] == "api")
+            .expect("api");
+        let web = workspaces
+            .iter()
+            .find(|item| item["name"] == "web")
+            .expect("web");
+        assert!(
+            api.get("available").is_none(),
+            "正常目录不额外报 available：{api}"
+        );
+        assert_eq!(
+            web["available"],
+            json!(false),
+            "缺失目录应标记 available=false：{web}"
         );
     }
 }

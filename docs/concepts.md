@@ -93,7 +93,7 @@ gld prune             # 列完问一次，确认后删（-y 不问）
 
 ### AI 那边看到什么
 
-- `list_workspaces`：列出服务里的项目（名称、id、路径、工具集）。`caller` 标识本次已认证的调用方：
+- `list_workspaces`：列出服务里的项目（名称、id、路径、工具集；本地项目若登记目录在磁盘上已不存在，额外带 `available: false`）。`caller` 标识本次已认证的调用方：
   MCP grant 返回 `kind: "mcp"`、稳定的 `grant_id` 和 `credential` 类型（`token`、`oauth`、`url` 或 `tunnel`）；
   本机操作员只返回 `kind: "local_operator"`。只读 grant 同样能查询；回包不含凭据 ID 或秘密。
 - 工作区工具都有**必填**参数 `workspace`，填项目的名称或 id；服务级的
