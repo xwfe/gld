@@ -15,7 +15,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, Condvar, LazyLock, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use gld_runtime::{redaction::redact_text, runs::create_private_file};
@@ -33,6 +33,43 @@ const REASON_NONE: u8 = 0;
 const REASON_STOPPED: u8 = 1;
 const REASON_INTERRUPTED: u8 = 2;
 
+/// 单个在跑委派的事件唤醒句柄：子进程退出或收到叫停信号时立即唤醒 `watch` / `stop_group`，
+/// 取代原先固定的 200ms / 50ms 睡眠轮询。
+#[derive(Default)]
+struct TaskWake {
+    exited: Mutex<Option<Result<Option<i32>, String>>>,
+    cv: Condvar,
+}
+
+impl TaskWake {
+    fn notify(&self) {
+        let _guard = lock(&self.exited);
+        self.cv.notify_all();
+    }
+
+    fn record_exit(&self, outcome: Result<Option<i32>, String>) {
+        let mut exited = lock(&self.exited);
+        *exited = Some(outcome);
+        self.cv.notify_all();
+    }
+
+    fn wait_exit_until(&self, deadline: Instant) -> bool {
+        let mut exited = lock(&self.exited);
+        while exited.is_none() {
+            let now = Instant::now();
+            if now >= deadline {
+                return false;
+            }
+            let (guard, _) = self
+                .cv
+                .wait_timeout(exited, deadline - now)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            exited = guard;
+        }
+        true
+    }
+}
+
 /// 这个进程里正在跑的委派：任务 id → 它在哪个项目、怎么叫停。
 ///
 /// `gate` 让"派发前最后一次检查 + 起进程"和"写入叫停原因"互斥：叫停要么落在检查前（不起进程），
@@ -41,9 +78,11 @@ struct Live {
     project_root: PathBuf,
     reason: Arc<AtomicU8>,
     gate: Arc<Mutex<()>>,
+    wake: Arc<TaskWake>,
 }
 
 static LIVE: LazyLock<Mutex<HashMap<String, Live>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+static LIVE_CHANGED: Condvar = Condvar::new();
 
 fn live() -> std::sync::MutexGuard<'static, HashMap<String, Live>> {
     lock(&LIVE)
@@ -93,13 +132,17 @@ pub fn reserve(task_id: &str, project_root: &Path) -> Result<(), String> {
             project_root: project_root.to_path_buf(),
             reason: Arc::new(AtomicU8::new(REASON_NONE)),
             gate: Arc::new(Mutex::new(())),
+            wake: Arc::new(TaskWake::default()),
         },
     );
     Ok(())
 }
 
 pub fn release(task_id: &str) {
-    live().remove(task_id);
+    let mut guard = live();
+    if guard.remove(task_id).is_some() {
+        LIVE_CHANGED.notify_all();
+    }
 }
 
 #[cfg(all(unix, any(test, feature = "test-hooks")))]
@@ -170,6 +213,7 @@ fn finish(task_dir: &Path, task: &AgentTask) {
     #[cfg(all(test, unix))]
     tests_hook::pause_before_release(Path::new(&task.workspace_root));
     live.remove(&task.task_id);
+    LIVE_CHANGED.notify_all();
 }
 
 /// 只给测试用（委派的测试只在 unix 上跑）：把“写完记录”和“放开项目”之间拉长，让先后顺序的问题每次都露出来。
@@ -194,13 +238,18 @@ pub(super) mod tests_hook {
 
 /// 叫停一个在跑的委派。不在本进程里跑的返回 false。
 pub fn request_stop(task_id: &str) -> bool {
-    let found = live()
-        .get(task_id)
-        .map(|entry| (Arc::clone(&entry.reason), Arc::clone(&entry.gate)));
+    let found = live().get(task_id).map(|entry| {
+        (
+            Arc::clone(&entry.reason),
+            Arc::clone(&entry.gate),
+            Arc::clone(&entry.wake),
+        )
+    });
     match found {
-        Some((reason, gate)) => {
+        Some((reason, gate, wake)) => {
             let _gate = lock(&gate);
             reason.store(REASON_STOPPED, Ordering::SeqCst);
+            wake.notify();
             true
         }
         None => false,
@@ -211,15 +260,30 @@ pub fn request_stop(task_id: &str) -> bool {
 pub fn interrupt_all(wait: Duration) {
     let entries: Vec<_> = live()
         .values()
-        .map(|entry| (Arc::clone(&entry.reason), Arc::clone(&entry.gate)))
+        .map(|entry| {
+            (
+                Arc::clone(&entry.reason),
+                Arc::clone(&entry.gate),
+                Arc::clone(&entry.wake),
+            )
+        })
         .collect();
-    for (reason, gate) in entries {
+    for (reason, gate, wake) in entries {
         let _gate = lock(&gate);
         reason.store(REASON_INTERRUPTED, Ordering::SeqCst);
+        wake.notify();
     }
     let deadline = Instant::now() + wait;
-    while !live().is_empty() && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(50));
+    let mut guard = live();
+    while !guard.is_empty() {
+        let now = Instant::now();
+        if now >= deadline {
+            break;
+        }
+        let (next, _) = LIVE_CHANGED
+            .wait_timeout(guard, deadline - now)
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard = next;
     }
 }
 
@@ -248,8 +312,12 @@ pub fn launch(launch: Launch) -> Result<AgentTask, String> {
         search_path,
     } = launch;
     let search_path_ref = search_path.as_deref();
-    let (reason, gate) = match live().get(&task.task_id) {
-        Some(entry) => (Arc::clone(&entry.reason), Arc::clone(&entry.gate)),
+    let (reason, gate, wake) = match live().get(&task.task_id) {
+        Some(entry) => (
+            Arc::clone(&entry.reason),
+            Arc::clone(&entry.gate),
+            Arc::clone(&entry.wake),
+        ),
         None => return Err("内部错误：任务没有先占住项目".into()),
     };
     let root = PathBuf::from(&task.workspace_root);
@@ -334,10 +402,14 @@ pub fn launch(launch: Launch) -> Result<AgentTask, String> {
         total_timeout,
         before,
         reason,
+        wake,
         search_path,
     };
     std::thread::Builder::new()
-        .name(format!("agent-{}", &started.task_id[..8]))
+        .name(format!(
+            "agent-{}",
+            &started.task_id[..started.task_id.len().min(8)]
+        ))
         .spawn(move || watch(job))
         .map_err(|error| format!("起不了监视线程：{error}"))?;
     Ok(started)
@@ -444,6 +516,7 @@ struct WatchJob {
     total_timeout: Duration,
     before: Option<Snapshot>,
     reason: Arc<AtomicU8>,
+    wake: Arc<TaskWake>,
     search_path: Option<OsString>,
 }
 
@@ -456,6 +529,7 @@ fn watch(job: WatchJob) {
         total_timeout,
         before,
         reason,
+        wake,
         search_path,
     } = job;
     let search_path_ref = search_path.as_deref();
@@ -464,39 +538,79 @@ fn watch(job: WatchJob) {
     let mut last_size = 0u64;
     let mut last_output = Instant::now();
     let pid = child.id();
+    let reaper_wake = Arc::clone(&wake);
+    let reaper_name = format!(
+        "agent-reap-{}",
+        &task.task_id[..task.task_id.len().min(8)]
+    );
+    if let Err(error) = std::thread::Builder::new()
+        .name(reaper_name)
+        .spawn(move || {
+            let outcome = child
+                .wait()
+                .map(|status| status.code())
+                .map_err(|err| format!("等进程时出错：{err}"));
+            reaper_wake.record_exit(outcome);
+        })
+    {
+        gld_runtime::session::terminate_process_tree(pid, "KILL");
+        task.state = State::Failed;
+        task.failure = Some(format!("起不了进程等待线程：{error}"));
+        task.finished_at_ms = Some(now_ms());
+        finish(&task_dir, &task);
+        return;
+    }
+
     let ending = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Ending::Exited(status.code()),
-            Ok(None) => {}
-            Err(error) => {
-                task.failure = Some(format!("等进程时出错：{error}"));
-                break Ending::Exited(None);
+        let size = output_size(&task_dir);
+        if size != last_size {
+            last_size = size;
+            last_output = Instant::now();
+        }
+
+        let mut exited = lock(&wake.exited);
+        if let Some(outcome) = exited.take() {
+            drop(exited);
+            match outcome {
+                Ok(code) => break Ending::Exited(code),
+                Err(error) => {
+                    task.failure = Some(error);
+                    break Ending::Exited(None);
+                }
             }
         }
         let why = reason.load(Ordering::SeqCst);
         if why != REASON_NONE {
-            stop_group(&mut child, pid, profile.stop_signal);
+            drop(exited);
+            stop_group(pid, profile.stop_signal, &wake);
             break Ending::Stopped(why);
         }
-        if started.elapsed() >= total_timeout {
-            stop_group(&mut child, pid, profile.stop_signal);
+        let elapsed_total = started.elapsed();
+        if elapsed_total >= total_timeout {
+            drop(exited);
+            stop_group(pid, profile.stop_signal, &wake);
             break Ending::TimedOut(format!(
                 "总时长到了（{} 分钟）",
                 total_timeout.as_secs() / 60
             ));
         }
-        let size = output_size(&task_dir);
-        if size != last_size {
-            last_size = size;
-            last_output = Instant::now();
-        } else if last_output.elapsed() >= idle_timeout {
-            stop_group(&mut child, pid, profile.stop_signal);
+        let elapsed_idle = last_output.elapsed();
+        if elapsed_idle >= idle_timeout {
+            drop(exited);
+            stop_group(pid, profile.stop_signal, &wake);
             break Ending::TimedOut(format!(
                 "{} 秒没有任何输出，按卡住处理",
                 idle_timeout.as_secs()
             ));
         }
-        std::thread::sleep(Duration::from_millis(200));
+
+        let rem_total = total_timeout.saturating_sub(elapsed_total);
+        let rem_idle = idle_timeout.saturating_sub(elapsed_idle);
+        let idle_probe = (rem_idle / 2)
+            .clamp(Duration::from_millis(100), Duration::from_secs(2))
+            .min(rem_idle);
+        let wait_for = rem_total.min(idle_probe);
+        let _ = wake.cv.wait_timeout(exited, wait_for);
     };
     // 正常退出也收一遍整组：全权跑的 Agent 留下的后台进程（dev server 之类）没人管就一直占着。
     #[cfg(unix)]
@@ -570,7 +684,7 @@ fn output_size(task_dir: &Path) -> u64 {
 }
 
 /// 先发档案的信号等 5 秒，再 TERM 等 3 秒，最后 KILL。停的是整个进程组 / 进程树。
-fn stop_group(child: &mut Child, pid: u32, first: StopSignal) {
+fn stop_group(pid: u32, first: StopSignal, wake: &TaskWake) {
     #[cfg(unix)]
     {
         let pgid = pid as i32;
@@ -583,12 +697,8 @@ fn stop_group(child: &mut Child, pid: u32, first: StopSignal) {
             (libc::SIGTERM, Duration::from_secs(3)),
         ] {
             signal(pgid, sig);
-            let deadline = Instant::now() + wait;
-            while Instant::now() < deadline {
-                if matches!(child.try_wait(), Ok(Some(_))) {
-                    return;
-                }
-                std::thread::sleep(Duration::from_millis(50));
+            if wake.wait_exit_until(Instant::now() + wait) {
+                return;
             }
         }
         signal(pgid, libc::SIGKILL);
@@ -597,9 +707,8 @@ fn stop_group(child: &mut Child, pid: u32, first: StopSignal) {
     {
         let _ = first;
         gld_runtime::session::terminate_process_tree(pid, "KILL");
-        let _ = child.kill();
     }
-    let _ = child.wait();
+    let _ = wake.wait_exit_until(Instant::now() + Duration::from_secs(5));
 }
 
 #[cfg(unix)]
@@ -1067,5 +1176,67 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn request_stop_wakes_watcher_immediately_without_polling_lag() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join("project");
+        fs::create_dir(&root).unwrap();
+        let task: AgentTask = serde_json::from_value(serde_json::json!({
+            "task_id": uuid::Uuid::new_v4().to_string(),
+            "project_id": "project",
+            "workspace_root": root,
+            "workspace_name": "project",
+            "agent": "fake",
+            "caller": "local",
+            "prompt_preview": "test",
+            "state": "dispatching",
+            "created_at_ms": 1,
+            "dispatched_at_ms": 2
+        }))
+        .unwrap();
+        let id = task.task_id.clone();
+        let task_dir = store::task_dir(home.path(), &task.project_id, &id);
+        store::write(&task_dir, &task).unwrap();
+        let ready = root.join("ready");
+        let profile = serde_json::from_value(serde_json::json!({
+            "command": ["/bin/sh", "-c", "touch ready; exec sleep 60"],
+            "stop_signal": "TERM",
+            "idle_timeout_secs": 300,
+            "result": {"from": "stdout"}
+        }))
+        .unwrap();
+        reserve(&id, &root).unwrap();
+        launch(Launch {
+            task,
+            task_dir: task_dir.clone(),
+            profile,
+            prompt: String::new(),
+            total_timeout: Duration::from_secs(60),
+            remove_env: Vec::new(),
+            search_path: None,
+        })
+        .unwrap();
+
+        let wait_ready = Instant::now() + Duration::from_secs(5);
+        while !ready.exists() {
+            assert!(Instant::now() < wait_ready, "agent did not reach sleep");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // 让监视线程进入 2 秒的条件变量等待窗口，再验证叫停无需等满轮询周期。
+        std::thread::sleep(Duration::from_millis(30));
+        let stop_started = Instant::now();
+        assert!(request_stop(&id));
+        while running_in(&root).is_some() {
+            assert!(
+                stop_started.elapsed() < Duration::from_millis(500),
+                "event-driven stop took too long: {:?}",
+                stop_started.elapsed()
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(store::read(&task_dir).unwrap().state, State::Stopped);
     }
 }
