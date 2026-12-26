@@ -7094,3 +7094,23 @@ PR #34 Codex P2：`request_stop` / `interrupt_all` 只写原子原因，不和 `
 
 - 独立 `GLD_HOME` 下执行 `cargo test --workspace --all-targets --locked`：**79 个目标，1741 passed / 0 failed / 0 ignored**（含 `docs_links_resolve`、`docs_have_no_home_paths`、`docs_commands_exist`、`crate_boundaries`、`actions_and_gateway`、`agent_delegation` 及全部新增单测）。
 - `cargo clippy --workspace --all-targets --locked -- -D warnings`、`cargo fmt --all -- --check`、`git diff --check` 均退出 0，零警告。
+
+## 194. 2026-12-26：统一授权（D18）下 OAuth 口令、历史 grant 与已签发令牌无痛无感知平滑升级
+
+**决策与背景：**用户明确要求遵循项目既定的「无痛 / 无感知升级」原则（`AGENTS.md` 与 [install.md](../install.md#升级)）：任何时候更新二进制并重启守护进程，已配好的 ChatGPT 等 OAuth 连接器都不应被迫删除或重新授权，原有 `oauth_password` 与已签发令牌在用户未主动更新或撤销前必须照常有效。据此修订 [RFC-0015](../rfc/0015-unified-client-access.md) 与 [task_plan.md](../../task_plan.md) 中原先将 D18 OAuth 切换定为一次性破坏性断裂的过渡口径，同时保留 D18 的安全边界（无前缀静态 `bearer_token`、`noauth` 与旧 `/mcp/browser/…` 地址继续停用，新存储磁盘仅存 SHA-256 校验摘要）。
+
+### 设计与实现要点
+
+1. **一次性平滑摘要迁入与全新安装零授权边界隔离**：
+   - `AppData` 新增 `#[serde(default, skip_serializing_if = "std::ops::Not::not")] pub legacy_oauth_migrated: bool`（`crates/core/src/data/{model,migrate,store}.rs`）：全新创建的空 `GLD_HOME`（无既有 `data/profiles.json` 且无旧根目录双文件布局）首次落盘直接置为 `true`，保持全新安装在显式创建 grant 前 `gld grant ls` 为空且 `/mcp` 返回 `503 AUTH_NOT_READY`；`1717aaf` 等既有安装在首次打开 `AccessStore` 时识别 `legacy_oauth_migrated == false`，一次性将 `app_secrets["hub"]["oauth_password"]`（映射为 `GrantId = "hub-oauth"`、`name = "oauth"`，全项目 + 写 + 服务级能力）及 `data/profiles.json` 中格式合法的非浏览器历史 OAuth `grants`（保留原项目范围与 `read_only` 限制）以 SHA-256 摘要（`revision = 1`）写入 `access/v1/grants.json` 并标记已迁移，磁盘不落任何明文口令。
+   - 只读查看 `hub_secret("oauth_password")`（如 `gld ls`、`show_service`）不隐式改写 `AccessStore`；操作员主动执行 `gld secret set oauth_password <新口令>` 或 `gld secret regen oauth_password` 时，同步写入/轮换 `"hub-oauth"` 并递增 `credential.revision`。
+2. **OAuth 授权页与升级前已签发 JWT 无缝兼容**：
+   - `AccessReader::confirm_oauth_secret`（`crates/core/src/auth/access_store/authorize.rs`）与 `authorize_post`（`crates/host/src/auth/oauth_flow.rs`）同时接受 `gld_oauth_v1.<id>.<secret>` 与已迁入的 `oauth_password`。
+   - `authenticate_mcp_access_at` 与 `refresh_token_exchange`（`crates/host/src/{mcp.rs,auth/oauth_flow.rs}`）支持验证升级前签发的 30 天 `access_token` 与 90 天 `refresh_token`（`token_use = "access" | "refresh" | "grant_access" | "grant_refresh"`，兼容 `"gld:hub"` 与早期当前公网 URL `aud`），每次请求均对照 `AccessReader` 核验对应 grant 仍处于 `Active` 且 `credential_revision == 1`；在 `/oauth/token` 刷新时自动换发带 `grant_id` 与 `credential_revision` 的 v3 `McpTokenClaims` 令牌。一旦用户主动更新口令或执行 `gld grant rm`，旧口令与旧令牌立即返回 `401` / `invalid_grant`。
+3. **CLI 提示与文档同步**：更新 `crates/cli/src/{cli.rs,commands/secret.rs}`，重新生成 [cli.md](../cli.md)，并同步 [install.md](../install.md)、[connect-clients.md](../connect-clients.md)、[security.md](../security.md)、[RFC-0015](../rfc/0015-unified-client-access.md) 与 [task_plan.md](../../task_plan.md)。
+
+### 构建缓存维护与验证结果
+
+- 编译期间遇到磁盘空间耗尽（`os error 28`），按 `cargo-steward` 规范执行 `cargo steward gc --json` 预检与 `cargo steward gc --apply --json` 回收历史过期构建产物约 **24.86 GB**（未执行 `cargo clean`），并将测试环境变量固定为同一 `env.GLD_HOME` 值消除重复重编。
+- 新增单元与端到端回归：`confirm_oauth_secret_accepts_service_and_legacy_passwords_and_respects_rotation`、`legacy_oauth_grant_extraction_preserves_scope_and_skips_browser_or_malformed_items`、`pre_upgrade_mcp_passwords_and_tokens_verify_refresh_to_v3_and_respect_rotation`、`pre_upgrade_oauth_passwords_grants_and_issued_tokens_continue_seamlessly_until_rotated`（模拟 `1717aaf` 落盘布局升级，验证旧 JWT 直通、refresh 换发 v3、原口令重授权、主动 `secret set` 轮换即时作废及 `grant rm` 独立撤销）。
+- 独立 `GLD_HOME` 下执行 `cargo test --workspace --all-targets --locked`：**79 个目标，1745 passed / 0 failed / 0 ignored**；`cargo clippy --workspace --all-targets --locked -- -D warnings`、`cargo fmt --all -- --check`、`git diff --check` 均退出 0，零警告。

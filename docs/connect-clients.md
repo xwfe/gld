@@ -29,17 +29,14 @@ gld ls                     # 地址、凭据项、项目表
 | 凭据来源 | 客户端怎么填 | 适用 |
 | --- | --- | --- |
 | API token | 请求头 `Authorization: Bearer <gld_token_v1.…>` | 能设请求头的客户端和程序（Claude Code、Codex、Cursor） |
-| OAuth | 客户端不带凭据连 `/mcp`，按 401 里的发现信息注册并打开授权页，填 `gld_oauth_v1.` 开头的确认口令 | ChatGPT 等走标准 OAuth 的客户端 |
+| OAuth | 客户端不带凭据连 `/mcp`，按 401 里的发现信息注册并打开授权页，填服务 `oauth_password`（`gld ls --reveal`）或 `gld_oauth_v1.` 开头的确认口令 | ChatGPT 等走标准 OAuth 的客户端 |
 | URL | 连接地址直接填 `…/mcp/connect/<gld_url_v1.…>` | 只能填 Server URI 的客户端（SuperAssistant 类） |
 | OpenAI 隧道绑定 | ChatGPT 里按隧道 ID 连，不填凭据 | 只给 ChatGPT；隧道须显式绑定到一条 token 用途 grant |
 
-API token 已能用 `gld grant add` / `rotate` 签发和轮换（要求 CLI / daemon 同为协议 20）；
-OAuth 确认口令、URL 地址和隧道绑定的创建命令仍待 D 阶段，在那之前这几类凭据只能由内核验证，签不到客户端。
+API token 已能用 `gld grant add` / `rotate` 签发和轮换；已有安装升级上来的服务级 `oauth_password` 与历史限定范围 OAuth grant 会自动纳入 `access/v1/grants.json`（升级前后已授权 OAuth 连接器无感续用；全新安装若要启用服务级 `oauth_password` 执行一次 `gld secret set` / `gld secret regen` 即可），细粒度 `gld_oauth_v1.` 确认口令、URL 地址和隧道绑定的独立创建命令仍待 D 阶段补齐。
 `gld grant ls` 只列元数据（秘密不返回、没有 `--reveal`），`gld grant rm` 撤销后下一次请求立即 401。
 
-**旧凭据不再接入。** `oauth_password`、`bearer_token` 和 `noauth` 不再能通过任何 MCP 入口：
-`gld ls --reveal` 仍能显示这些服务凭据，但拿它们连 `/mcp` 只会得到 401；`noauth` 在任何监听地址上
-（包括 127.0.0.1）都被 `AUTH_REQUIRED` 拒绝。
+**旧静态 Bearer 与匿名模式不再接入。** 无前缀的静态 `bearer_token` 和 `noauth` 不再能通过任何 MCP 入口（改用 `gld grant add` 签发 `gld_token_v1.…`）；`noauth` 在任何监听地址上（包括 127.0.0.1）都被 `AUTH_REQUIRED` 拒绝。服务 `oauth_password` 仅在 OAuth 授权页确认使用，只有在你主动执行 `gld secret set` / `gld secret regen` 更新 `oauth_password` 或 `gld grant rm` 撤销时才会轮换/作废。
 
 ## 出错时返回什么
 
@@ -301,7 +298,7 @@ ChatGPT 的连接器（网页上叫"插件"）建好之后，大多数操作都�
 **什么都不用做**：
 
 - 升级 gld，而且升级前后 `gld tool list --served` 的指纹没变（怎么比见[安装 · 升级](install.md#升级)；
-  注意升到统一授权版本本身是一次性断裂，见 [install.md](install.md#升级) 的说明）
+  包括跨越统一授权版本的升级，原有 OAuth 口令与已签发令牌均自动无感延续）
 - `gld restart`、`gld stop` + `gld start`、守护进程重启——固定公网地址下没影响（服务断开零点几秒，在跑的命令会被停掉，
   见[安装 · 升级](install.md#升级)）
 - 重启电脑：配了[开机自启](daemon.md#开机自启)就什么都不用管；没配的话守护进程不会自己回来，期间
@@ -335,13 +332,13 @@ ChatGPT 的连接器（网页上叫"插件"）建好之后，大多数操作都�
 
 每条 grant 连的连接器看到的是它那一份（只读的更少），要刷也是各刷各的。
 
-**要重新授权，但连接器留着**——ChatGPT 会自己提示重新连接，在授权页输一次确认口令即可：
+**要重新授权，但连接器留着**——ChatGPT 会自己提示重新连接，在授权页输一次口令即可：
 
 | 操作 | 为什么 | 授权页填什么 |
 | --- | --- | --- |
-| 轮换了这条 grant 的凭据 | 旧修订号的 access、refresh 和旧确认口令一起作废 | 新确认口令 |
-| 超过 90 天没用过 | 刷新令牌也过期了 | 这条 grant 的确认口令 |
-| `gld grant rm` 之后又建了一条给同一个客户端 | 旧 grant 的令牌全部作废 | 新 grant 的确认口令 |
+| 主动改了服务 `oauth_password`（`gld secret set` / `gld secret regen`）或轮换了这条 grant 的凭据 | 旧修订号的 access、refresh 和旧口令一起作废（常规版本升级不会触发） | 新口令 |
+| 超过 90 天没用过 | 刷新令牌也过期了 | 当前 `oauth_password` 或这条 grant 的确认口令 |
+| `gld grant rm` 之后又重新启用或新建了一条给同一个客户端 | 旧 grant 的令牌全部作废 | 新口令 |
 
 **要删了重建**：
 

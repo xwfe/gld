@@ -89,7 +89,7 @@ D17 源码拆分收口，应用编排和现有凭据存储继续留 core；线�
 
 ### D18：统一客户端授权与动态项目范围
 
-**2026-11-15 用户明确取消旧代码兼容要求；D18-A 模型、新存储与消费者已完成，验证见审查 §139。**
+**2026-11-15 完成 D18-A 模型、新存储与消费者（§139）；2026-12-26 按用户无痛无感知升级要求补齐 OAuth 平滑续接（§194）：已有服务级 `oauth_password`（`hub-oauth`）、历史限定范围 OAuth grant 与已签发 OAuth access/refresh 令牌在升级后自动接入统一 `AccessStore` 并无感续用，仅在用户主动更新口令或撤销 grant 时轮换/作废；无前缀静态 `bearer_token`、`noauth` 与旧 `/mcp/browser/…` 继续停用。**
 依据 [RFC-0015](docs/rfc/0015-unified-client-access.md)，OAuth、API token、URL 共用 Grant、稳定 CallerId 与生命周期。
 默认 API token、动态包含 Hub 当前及以后登记的全部项目；点名项目才固定范围。
 写权限与服务级能力分别显式授予，全部项目不附赠管理员身份，也不包含其他主体的托管空间。

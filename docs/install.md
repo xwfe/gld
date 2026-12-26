@@ -139,14 +139,9 @@ gld --version
 
 ## 升级
 
-**升级就是换二进制、重启守护进程。ChatGPT 连接器不用删，也不用重新授权。**
+**升级就是换二进制、重启守护进程。ChatGPT 等 OAuth 连接器不用删，也不用重新授权。**
 
-> **一次性例外：升到统一授权（D18）版本会断开所有已连接的客户端。**旧 `oauth_password`、旧 `bearer_token`
-> 和旧 `grant browser` 地址不绑任何 grant，升级后一律 401；授权文件未初始化时 `/mcp` 回 503。
-> 升到这个版本要：为每个客户端重建 grant 并重新签发凭据（OAuth 客户端在授权页填新确认口令，连接器不用删），
-> URL 地址换成 `/mcp/connect/<secret>`；API token 已能用 `gld grant add` / `rotate` 签发（协议 20），
-> OAuth 确认口令、URL 地址和隧道绑定的创建命令仍随 D 阶段提供，没接通前这几类无法恢复接入。
-> 这是一次性切换，之后的升级照旧无感；背景见 [RFC-0015](rfc/0015-unified-client-access.md)。
+> **统一授权（D18）平滑续接说明：** 升级到带统一授权存储的版本时，已有服务级 `oauth_password`（映射为 `GrantId = "hub-oauth"`）与 `data/profiles.json` 中有效的限定范围 OAuth grant 会自动以 SHA-256 摘要（不落盘明文口令）同步进 `access/v1/grants.json`；升级前已签发的 OAuth `access_token` 与 `refresh_token` 照常有效，并在续签时自动换发为 v3 令牌，除非你主动执行 `gld secret set` / `gld secret regen` 修改 `oauth_password` 或用 `gld grant rm` 撤销授权。仅旧无前缀静态 `bearer_token`、`noauth` 与旧 `/mcp/browser/…` 地址不再接入（分别改用 `gld grant add` 签发 `gld_token_v1.…` 与 `/mcp/connect/<secret>`），背景见 [RFC-0015](rfc/0015-unified-client-access.md)。
 
 连接器靠的口令、令牌签名
 密钥、ChatGPT 动态注册的客户端（`data/oauth-clients/hub.json`）、公网地址都在数据目录 `~/.config/gld`

@@ -332,9 +332,8 @@ A 可以关闭尚未接通新模型的网络入口；拒绝测试不代表该功
 | 实际接入 | OAuth、Header token、URL 客户端完成初始化、发现、调用、结果回填及后续调用；Connected 不是完成 |
 | 切换 | 隔离演练证明备份原件不被重写、支持的组件版本匹配、新授权生效、客户端能重新授权 |
 
-D18 是明确的破坏性授权升级：旧 grant、旧静态秘密、旧 URL 与旧 access/refresh 需要重建或重新授权，
-不以“连接器完全无感”作为验收条件。原服务地址和未变格式的 OAuth 注册可复用；旧 URL 路径要换成新生成的地址。
-旧 caller 记录不成为新授权的会话，切换前须收尾在途任务，不承诺恢复旧进程或转换历史主体。
+D18 原初草案曾按破坏性切换设计；**2026-12-26 按用户无痛无感知升级要求修订 OAuth 连续性边界**：已有服务级 `oauth_password`（固定 `GrantId = "hub-oauth"`）及 `data/profiles.json` 中合法的非浏览器限定范围 OAuth grant 在首次初始化 `AccessStore` 时自动以 SHA-256 摘要（`revision = 1`）迁入，升级前已签发的 OAuth `access_token` / `refresh_token` 对照同一 `AccessReader` 的有效状态与修订号继续验证，并在 refresh 时平滑升级为 v3 `McpTokenClaims`；仅在用户主动更新 `oauth_password`（`gld secret set` / `gld secret regen`）或执行 `gld grant rm` 时才轮换修订号或撤销。无前缀静态 `bearer_token`、`noauth` 与旧 `/mcp/browser/…` 路径继续淘汰，旧 URL 路径需换成新生成的 `/mcp/connect/<secret>`。
+旧 caller 记录不自动映射为新会话，切换前须收尾在途任务，不承诺恢复旧进程。
 
 生产切换时备份当前数据、停止旧写者、安装匹配版本集合、显式初始化新授权并更新客户端。
 回退应恢复匹配的程序和授权状态，单独核对备份中的凭据是否已经撤销；禁止直接加载旧备份而复活失效凭据。
