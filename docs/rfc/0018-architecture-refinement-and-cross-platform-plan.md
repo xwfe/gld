@@ -47,7 +47,7 @@ D17（[RFC-0014](0014-trust-boundary-crates.md)）已经打下了 `policy → pr
     - 为每个 `exec_command` 会话与 `gld-agent` 委派子进程创建匿名 Job Object，开启 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK`。
     - 主动停止时调用 `TerminateJobObject` 原子终止整棵进程树；`gld` 意外崩溃时由 Windows 内核在句柄关闭瞬间自动清场，彻底淘汰 `taskkill.exe` 调用。
   - **事件驱动替代轮询与裸延时线程**：
-    - 子进程退出与输出活跃度统一交给 Tokio 异步进程事件 + 管道/文件通知驱动，`request_stop` 通过 `tokio::sync::watch` 立即唤醒，将停止响应延迟从最高 `200ms` 降到毫秒级，空闲时零唤醒耗电（对笔记本与未来的 Android 端尤为关键）。
+    - `gld-agent` 受 `crate_boundaries` 约束不引入 Tokio，其子进程退出与叫停通知由每任务的 `Condvar` + 专用 `child.wait()` 收割线程 + 全局 `LIVE_CHANGED` 条件变量驱动（已在 `f0cf87c` / `9ced177` 落地）：`request_stop` 与子进程退出均毫秒级即时唤醒，无输出超时按截止时刻精确等待，彻底移除 `200ms` / `50ms` 固定睡眠轮询（对笔记本与未来的 Android 端尤为关键）。
     - 授权撤销的延迟复查改为在 `access/v1/` 记录一条带到期时间戳的待复查游标，由宿主单一定时任务驱动，重启后未到期的复查自动续接。
 
 ### 2.3 `gld-core` 承担过多正交子域，`hub/mod.rs` 单文件近五千行，阻碍轻量节点与移动端裁剪
@@ -56,7 +56,7 @@ D17（[RFC-0014](0014-trust-boundary-crates.md)）已经打下了 `policy → pr
   - `crates/core` 目前同时塞入了：工作区配置存储、统一授权存储、MCP 工具注册表、4800+ 行的 `hub/mod.rs`、本机 MCP 子进程中继（`machine_mcp`）、外网隧道进程监督（`tunnel`：`frpc` / `cloudflared` / OpenAI tunnel）、CCNM 兼容桥（`bridge`）、原生节点客户端（`nodes`）、Planning / Harness 账本与应用门面 `App`。
   - 这导致哪怕只想在远端 Linux 容器或 Android 设备上编译一个只负责“连回 Hub、读写本地工作区”的轻量节点，也必须把 `image`、`yaml-rust2`、`toexec-mcp`、隧道管理等全部依赖一起编进去。
 - **优雅重构方案**：
-  1. **先行模块内拆分（零对外 API 破坏）**：将 `crates/core/src/hub/mod.rs` 拆分为 `hub/inventory.rs`（成员快照与 `list_workspaces`）、`hub/schema.rs`（工具定义与指令合成）、`hub/routing.rs`（`ExecutionRoute` 与归属核验）、`hub/local.rs`（本地工作区与 `work_session` 分发）、`hub/remote.rs`（原生节点与 CCNM 转发），单文件控制在 600 行以内，内联测试迁入 `hub/tests/`。
+  1. **先行模块内拆分（零对外 API 破坏，已在 `dbfd2ca` 落地）**：已将 4863 行的 `crates/core/src/hub/mod.rs` 按边界拆分为 `hub/schema.rs`（MCP 握手指令与授权工具表合成）、`hub/inventory.rs`（成员快照、归属路由、可见性过滤、选择器解析与 `list_workspaces`）、`hub/local.rs`（本地工作区 `ToolContext` 缓存与分发）、`hub/remote.rs`（CCNM 远端转发与写会话句柄）和 `hub/tests/mod.rs`，`hub/mod.rs` 收敛至 760 余行入口与生命周期胶水。
   2. **按运行角色划分 Cargo Feature**：在 `gld-core` 建立最小 `node-core` 特性集（仅保留原生节点上行连接、Ed25519 验签、文件/补丁/受控命令适配），将 `machine-mcp`、`tunnels`、`ccnm-bridge`、`image-preview` 拆为默认开启的可选特性。桌面/服务器发行版开全特性；轻量节点与 Android 嵌入版只开 `node-core`。
 
 ### 2.4 跨平台路径规范化与文件乐观锁版本号存在平台盲区
@@ -65,8 +65,8 @@ D17（[RFC-0014](0014-trust-boundary-crates.md)）已经打下了 `policy → pr
   - Windows 的 `std::fs::canonicalize` 会产出 `\\?\C:\...` 扩展长度路径（UNC verbatim 前缀），很多外部构建工具（`cmd.exe`、部分 Node/Python 工具链）不认识该前缀，现有代码只能在几处零散手工 `strip_prefix("\\\\?\\")`，且对大小写不敏感文件系统（Windows NTFS、默认 macOS APFS）及 Windows 8.3 短路径（如 `RUNNER~1`）缺少统一的目录等价键。
   - `apply_patch` 的 `expected_versions` 目前采用 `字节数-修改时间毫秒`；在 Linux 低精度时间戳或自动化脚本同一毫秒内做等长替换时会漏检并发修改。
 - **优雅重构方案**：
-  - 引入极轻量的社区标准库 **`dunce`** 处理 Windows 路径规范化（仅在路径确实超过 `MAX_PATH` 或含保留名时才保留 `\\?\`，其余一律产出干净的常规盘符路径），消除手工剥前缀的遗漏。
-  - `WorkspaceRuntime` 的同目录互斥键改为优先比对底层文件系统对象标识（Unix `(dev, ino)`、Windows `GetFileInformationByHandle` 的 `(volume_serial_number, file_index)`），路径字符串仅作回退，彻底杜绝大小写差异、软硬链接或 8.3 短路径导致的“同一物理目录拿到两把写锁”。
+  - 统一 Windows 扩展路径前缀还原（已在 `94bcdbf` 落地 `gld_runtime::path_clean`）：集中将 `\\?\C:\...` 还原为常规盘符路径、将 `\\?\UNC\server\share\...` 还原为标准 UNC 路径 `\\server\share\...`，保留 `\\?\Volume{...}` 设备命名空间，收口 `Workspace::root_display`、Windows 批处理命令行拼装、自启动、frpc 配置与进程路径比对；后续在 Windows 真机遇到超 `MAX_PATH` 或保留设备名边界时再按需评估引入 `dunce`。
+  - **保持 `WorkspaceRuntime` 以 canonical `PathBuf` 为唯一映射键的既有设计契约**（见 `crates/runtime/src/workspace_runtime.rs` 注释）：目录被 `rm -rf && mkdir` 或重新 `git clone` 重建后 Unix `(dev, ino)` 会改变，若改用 inode 作键会导致同一路径分裂出两个 `WorkspaceRuntime` 实例（破坏单写者互斥）；而 `std::fs::canonicalize` 在 Windows（底层 `GetFinalPathNameByHandleW`）与 macOS 上本就会解开软链接并规范化 8.3 短文件名与真实大小写，因此继续沿用 canonical `PathBuf` 作为互斥键，仅在 Windows 真机补齐 8.3 短路径与大小写变体同目录互斥单测。
   - 文件版本号在下一轮协议窗口升级为高速内容哈希（推荐社区成熟的 **`blake3`**，对常见源码文件耗时微秒级；超大文件先比 `(size, mtime_ns, file_id)` 再按需哈希），彻底消除毫秒内等长改写的 ABA 漏检。
 
 ### 2.5 双轨远端模式（`kind=node` vs `kind=remote`）抬高客户端认知成本
@@ -74,7 +74,7 @@ D17（[RFC-0014](0014-trust-boundary-crates.md)）已经打下了 `policy → pr
 - **现状与根因**：
   - 原生节点（`kind=node`）复用普通工作区工具（`read_file`、`apply_patch`、`exec_command`），而历史 CCNM 成员（`kind=remote`）单独暴露一套 `remote_*` 工具，契约相似却不兼容，迫使每次连接都在 `instructions` 中耗费上下文向模型解释两套路由规则。
 - **优雅重构方案**：
-  - 明确**原生节点（`kind=node`）为唯一长期跨机架构**。`bridge`（CCNM）进入冻结维护态：不再为其新增能力，并将其置于可选 feature `ccnm-bridge` 下；当工作区未配置任何 CCNM 成员时（当前默认常态），不在工具表、错误提示与连接说明中加载任何 `remote_*` 概念，保持单轨心智模型。
+  - 明确**原生节点（`kind=node`）为唯一长期跨机架构**。`bridge`（CCNM）进入冻结维护态：不再为其新增能力，后续将其置于可选 feature `ccnm-bridge` 下；无可见 CCNM 成员时按需隐藏 `kind=remote` / `remote_*` 说明与 `list_workspaces` 提示已在 `74c0303` 落地，默认保持单轨心智模型。
 
 ### 2.6 自举狗粮（经 `gld` 开发 `gld`）策略可用性摩擦
 
@@ -155,23 +155,24 @@ flowchart TB
 - [x] **P0.3 加固 Linux / Android 平台原语**：`target_os = "android"` 接入平台层；修复 `/proc` 扫描 `ENOENT`/`EACCES` 中断进程树清理的竞态并改为邻接表 BFS；补齐 `/proc/net/tcp6` 与受限环境优雅降级；`platform::paths` 统一复用 `which`。
 - [x] **P0.4 暴露本地缺失目录状态**：`list_workspaces` 对磁盘目录已不存在的本地工作区附加 `available: false`，避免客户端盲调撞错。
 - [x] **P0.5 修复 macOS 生成脚本兼容性**：`scripts/gen-cli-docs.sh` 改用 POSIX BRE，消除 macOS BSD `sed` 残留行尾空白。
+- [x] **P0.6 修复 Cloudflare 临时隧道误提取、提前退出假就绪与测试外网依赖**（`ff0dd53`）：`extract_trycloudflare_url` 排除控制面域名 `api.trycloudflare.com`；`stream_cloudflare_output` 在看到 `Registered tunnel connection` 前遇到 EOF 不再误报 `Ready`，并修复 `stderr` 为 `None` 时多克隆 `UnboundedSender` 引发的死锁；`actions_and_gateway` 注入离线快速退出的假 `cloudflared`。
 
 ### P1：跨平台运行时底座统一与 Windows Job Object（桌面三端稳固前置）
 
 - **触发时机**：推进 Windows 真机 M2/M3 验收或下一轮 `gld-runtime` 维护时。
 - **可验收交付项**：
   1. **P1.1 Windows Job Object 进程树托管**：在 `gld-runtime` 为 Windows 实现 `JobObject` RAII 封装（`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK`），替换 `process_control.rs` 中的 `taskkill.exe` 调用，并用父子孙三层进程集成测试在 Windows 环境验证强杀与退出自动回收。
-  2. **P1.2 跨平台路径与物理目录唯一键**：引入 `dunce` 统一清理 Windows `\\?\` 路径；`WorkspaceRuntime` 按物理文件标识（Unix `(dev, ino)` / Windows `(volume_serial, file_index)`）合并同目录写锁，补齐大小写变体与软链接同目录互斥单测。
-  3. **P1.3 收敛可执行文件与端口探测接口**：将 `core::platform` 与 `runtime::exec` 重复的 `PATH` 解析收口到单一 `ExecutableResolver`；Windows `find_pid_listening_on_port` 同步确认覆盖 IPv6（`GetExtendedTcpTable` `AF_INET6`）。
+  2. **P1.2 跨平台路径规范化与同目录互斥验证**：[x] 已在 `94bcdbf` 新增 `gld_runtime::path_clean` 统一还原 Windows `\\?\` 盘符与 `\\?\UNC\` 路径前缀并保留 `WorkspaceRuntime` 基于 canonical `PathBuf` 防目录重建分裂的既有设计；[ ] 待 Windows 真机补齐 8.3 短路径与大小写变体同目录互斥单测。
+  3. **P1.3 收敛可执行文件与端口探测接口**：[x] 已在 `94bcdbf` 将 `core::platform::paths::resolve_from_path` 收口至 `gld_runtime::exec::resolve_system_program`；[ ] 待 Windows 环境同步验证 `find_pid_listening_on_port` 覆盖 IPv6（`GetExtendedTcpTable` `AF_INET6`）。
   4. **P1.4 交叉编译检查门禁**：在开发机与 CI 固定验证 `x86_64-pc-windows-gnu`（或 MSVC）与 `aarch64-linux-android` 的 `cargo check --locked -D warnings`，防止 `#[cfg]` 分支出现死代码或未导入符号。
 
 ### P2：内核解耦、事件驱动化与文件版本哈希升级（架构优雅化）
 
 - **触发时机**：修改 `hub/mod.rs` 路由/工具表、优化长时运行功耗，或准备裁剪轻量节点体积时。
 - **可验收交付项**：
-  1. **P2.1 拆分 `crates/core/src/hub/mod.rs`**：按 `inventory`、`schema`、`routing`、`local`、`remote` 拆成独立子模块，保持所有对外行为与现有 Hub 单元测试 100% 不变。
-  2. **P2.2 事件驱动进程监督与持久撤销复查**：将 `gld-agent::run::watch` 的 `200ms` 轮询替换为异步退出等待 + `tokio::sync::watch` 停止通知；将 `app/grant.rs` 的 35 秒裸线程替换为持久化待复查游标。
-  3. **P2.3 `gld-core` Feature 模块化与 CCNM 按需隐藏**：抽出 `node-core` 最小特性集，将 `machine-mcp`、`tunnels`、`ccnm-bridge`、`image-preview` 设为可选 feature；无 CCNM 成员时不再向客户端暴露任何 `remote_*` 提示。
+  1. **P2.1 拆分 `crates/core/src/hub/mod.rs`**（已在 `dbfd2ca` 完成）：按 `schema`、`inventory`、`local`、`remote` 与 `tests/mod.rs` 拆成独立子模块，所有对外行为与 Hub 单元测试 100% 保持一致。
+  2. **P2.2 事件驱动进程监督与持久撤销复查**：[x] 已在 `f0cf87c` / `9ced177` 用每任务 `Condvar` + `child.wait()` 收割线程 + `LIVE_CHANGED` 替换 `gld-agent::run` 的 `200ms` / `50ms` 固定睡眠轮询（保持 `gld-agent` 零 Tokio 依赖边界）；[ ] 待按需将 `app/grant.rs` 的 35 秒裸线程替换为持久化待复查游标。
+  3. **P2.3 `gld-core` Feature 模块化与 CCNM 按需隐藏**：[x] 已在 `74c0303` 实现无可见 CCNM 成员时按需隐藏 `initialize` 与 `list_workspaces` 中的 `kind=remote` / `remote_*` 说明；[ ] 待裁剪轻量节点或移动端 SDK 时抽出 `node-core` 最小特性集并将 `machine-mcp`、`tunnels`、`ccnm-bridge`、`image-preview` 设为可选 feature。
   4. **P2.4（按需）`blake3` 文件版本指纹**：在需要与跨机协议同步升级时，为 `Workspace::version_of` 引入快速内容摘要，消除毫秒级等长写入漏检。
 
 ### P3：桌面三平台（Windows / Linux / macOS）授权收口与真机闭环

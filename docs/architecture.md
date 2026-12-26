@@ -175,8 +175,8 @@ Agent 继续消费同一份 owner 锁、私有文件原语和环境过滤实现�
 ## agent：档案、记录与进程生命周期
 
 Agent 执行机制放在 `crates/agent`：`profile` 读取显式指定的档案路径并拼接参数，`store` 保存任务记录，
-`run` 持有唯一 `LIVE` 表、子进程与监视线程，负责超时、停止和运行前后的 Git 快照。
-它复用 runtime 的程序解析（含配置的 `executable_paths` 与 Windows `PATHEXT` / `.cmd` / `.bat` / `.ps1` 包装）、
+`run` 持有唯一 `LIVE` 表、子进程收割线程与基于 `Condvar` 的事件驱动监视线程（无固定毫秒睡眠轮询），负责超时、即时叫停和运行前后的 Git 快照。
+它复用 runtime 的程序解析（含配置的 `executable_paths` 与 Windows `PATHEXT` / `.cmd` / `.bat` / `.ps1` 包装）、`path_clean` 路径前缀还原、
 进程树终止、环境过滤、脱敏和私有文件原语，不读取 GLD_HOME，也不反向查询应用层。
 Unix 进程组信号沿用原实现，仅 `run::signal` 局部允许 unsafe；Windows 侧委托 runtime 的无窗进程组与进程树清理执行委派。
 
@@ -198,7 +198,7 @@ core 的 `agents` 保留项目 ID、数据目录和 owner 锁的组合，负责�
 | `tools/` | 统一工具编排与 runtime 文件/补丁/命令适配、策略预检、Git、History、Planning、Skill，以及项目命令发现（`tools/project_commands/`：只读解析 Cargo、package.json 和 CI 工作流；`installs.rs` 判断哪些命令是在装东西、要不要 `confirm`，`policy` 调它）。运行记录、会话和服务端口机制的旧模块只保留兼容入口。`tools::call_tool`（带主体的是 `call_tool_as`）执行工具，`tools::build_tool_context` 构建上下文。MCP 与 CLI 复用内核，但还需验证各自身份、配置、schema 和结果传递 |
 | `mcp/` | MCP 应用分发：工作区的本地请求和执行代共用同一个 JSON-RPC 入口，不负责 HTTP 与 OAuth |
 | `machine_mcp/` | 本机装好的 MCP server 经服务转给 AI（RFC-0006）。读配置、握手调用、子进程通道、连接池、结果整理在共享库 `toexec-mcp`（ccnm 同用）；这里是 gld 自己的：怎么起进程和怎么杀、HTTP 通道、`list_mcp_tools` 等三个工具。自成一块，hub 只在列工具、分发、关服务三处调它 |
-| `hub/` | **就是那个唯一的 MCP 服务**（命令行里叫"服务"，内部名字没改）：一条连接按每次调用的 `workspace` 参数分到各个项目，每个项目一份独立的 `ToolContext`；隔离规则写在 `hub/mod.rs` 开头。`gld-host::hub_runtime` 管宿主起停，连同服务自己的隧道和原生节点表 |
+| `hub/` | **就是那个唯一的 MCP 服务**（命令行里叫"服务"，内部名字没改）：一条连接按每次调用的 `workspace` 参数分到各个项目，每个项目一份独立的 `ToolContext`；按职责分为 `mod.rs`（入口路由与生命周期，隔离规则写在文件开头）、`schema.rs`（握手说明与授权工具表合成）、`inventory.rs`（成员快照、可见性过滤与 `list_workspaces`）、`local.rs`（本机上下文缓存与转发）、`remote.rs`（CCNM 远端转发）及 `native.rs` / `work_sessions.rs`。`gld-host::hub_runtime` 管宿主起停，连同服务自己的隧道和原生节点表 |
 | `auth/` | 独立 AccessStore、凭据摘要/有效期、撤销与共享授权快照；纯主体和范围来自 `gld-policy`。三类材料签发内核与宿主验证共用当前快照，token CLI 通过应用用例创建 / 轮换；保留独立 OAuth 客户端注册表，Actions 仍使用它 |
 | `bridge/`、`nodes/` | CCNM 会话、原生节点的身份/项目权限与连接生命周期；共同使用 `gld-transport` 的 Peer 和能力表，保留各自的租约、单连接和断线语义 |
 | `runtime/` | 应用侧监听接口与同步协调锁；实际 RuntimeSupervisor、监听任务和端口状态在 `gld-host` |

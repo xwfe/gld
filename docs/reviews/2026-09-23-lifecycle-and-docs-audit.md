@@ -7070,3 +7070,27 @@ PR #34 Codex P2：`request_stop` / `interrupt_all` 只写原子原因，不和 `
 
 - **本机验证（Apple 芯片 macOS，`aarch64-apple-darwin`）**：在独立 `GLD_HOME` 下执行全仓 `cargo test --workspace --all-targets --locked`（79 个测试目标全部退出 0，含新增的 `proc_parse`、`agents` 合成路径与 `list_workspaces` 缺失目录单测）、`cargo clippy --workspace --all-targets --locked -- -D warnings`、`cargo fmt --all -- --check`、`scripts/gen-cli-docs.sh`、以及 `docs_commands_exist` / `docs_have_no_home_paths` / `docs_links_resolve` 文档门禁与 `git diff --check`，均退出 0。
 - **未在本机实跑的跨平台边界**：本机 `rustup` 仅装了 `aarch64-apple-darwin` 标准库，未擅自安装 `x86_64-pc-windows-gnu` 或 `aarch64-linux-android` target；Windows / Linux / Android 的 `#[cfg]` 分支经源码静态核对与跨平台纯函数单测（`proc_parse.rs`）验证，真实目标编译与运行留待对应 CI runner 与设备按 P0–P3 验收。
+
+## 193. 2026-12-26：隧道假就绪修复与 RFC-0018 首轮优雅化切片落地（路径收敛、Agent 事件唤醒、Hub 拆分与单轨提示）
+
+**范围与基线：**承接 §192（`0502ad5`）继续清理上轮查出的文档断链与 Cloudflare 临时隧道隐患，并按 [RFC-0018](../rfc/0018-architecture-refinement-and-cross-platform-plan.md) 落地首轮不涉及跨平台真机或破坏性协议变更的 P1 / P2 代码优雅化切片。未改锁文件、未替换本机守护进程二进制、未碰真实用户配置、未推送或发版。
+
+### 已完成的原子提交（7 个）
+
+| 提交 | 改动与根因 |
+| --- | --- |
+| `c40c3a5` | 修正 §192 中误写的旧 RFC 文件名引用，确保 `docs_links_resolve` 全仓相对链接门禁通过 |
+| `ff0dd53` | 修复 `crates/core/src/tunnel/cloudflare.rs` 的三处真实缺陷与测试外网依赖：(1) `extract_trycloudflare_url` 排除控制面域名 `api.trycloudflare.com`，避免本机 `cloudflared` 联网受限打印请求失败日志时把控制面地址误当成临时隧道公网地址；(2) `stream_cloudflare_output` 在看到 `Registered tunnel connection` 前遇到子进程提前退出（EOF）不再误发 `TunnelSignal::Ready`；(3) 将 `stderr_line_tx = line_tx.clone()` 移入 `if let Some(stderr) = stderr` 分支内部，消除 `stderr` 为 `None` 时栈帧残留未关闭 `UnboundedSender` 导致 `line_rx.recv()` 永久死锁；(4) `actions_and_gateway` 两处临时隧道配置测试注入离线快速退出的假 `cloudflared`，测试耗时从约 18 秒降至 2.8 秒且不再访问外网 |
+| `94bcdbf` | 落地 [RFC-0018](../rfc/0018-architecture-refinement-and-cross-platform-plan.md) P1.2 / P1.3 跨平台路径与可执行文件解析收敛：新增 `crates/runtime/src/path_clean.rs`（`strip_windows_verbatim`、`display_plain_path`、`plain_path_buf`），统一将 `\\?\C:\...` 还原为常规盘符路径、将 `\\?\UNC\server\share\...` 还原为标准 UNC 路径 `\\server\share\...` 并保留 `\\?\Volume{...}` 设备命名空间，收口 `Workspace::root_display`、`runtime::exec::platform`（补跨平台批处理命令行单测）、`nodes::autostart`、`tunnel::frp::client` 与 `platform::windows::process` 的零散剥前缀逻辑；同时将 `core::platform::paths::resolve_from_path` 统一委托给 `gld_runtime::exec::resolve_system_program`。遵循 `workspace_runtime.rs` 已记录的设计决定，保持 `WorkspaceRuntime` 以 canonical `PathBuf` 而非 Unix `(dev, ino)` 为键，防止目录被删重建后分裂出第二个写实例 |
+| `f0cf87c`、`9ced177` | 落地 [RFC-0018](../rfc/0018-architecture-refinement-and-cross-platform-plan.md) P2.2 Agent 委派事件驱动唤醒：在遵守 `crate_boundaries`（`gld-agent` 零 Tokio 依赖）的前提下，用每任务 `TaskWake`（`Mutex` + `Condvar`）、独立 `child.wait()` 收割线程及全局 `LIVE_CHANGED` 条件变量替代 `crates/agent/src/run.rs` 中 `watch` / `stop_group` / `interrupt_all` 的 `200ms` 与 `50ms` 固定睡眠轮询，保留 §119 与 §191 的门锁竞态不变量；新增 `request_stop_wakes_watcher_immediately_without_polling_lag` 实测叫停毫秒级唤醒 |
+| `dbfd2ca` | 落地 [RFC-0018](../rfc/0018-architecture-refinement-and-cross-platform-plan.md) P2.1 Hub 大模块拆分：将 4,863 行的 `crates/core/src/hub/mod.rs` 无损拆分为 `mod.rs`（入口路由与生命周期胶水）、`schema.rs`（MCP 握手说明与授权工具表合成）、`inventory.rs`（成员快照、归属路由、可见性过滤、选择器解析与 `list_workspaces`）、`local.rs`（本机上下文缓存与转发）、`remote.rs`（CCNM 远端转发与写会话句柄）和 `tests/mod.rs`，对外 API 与工具契约零变化，同步 [architecture.md](../architecture.md) |
+| `74c0303` | 落地 [RFC-0018](../rfc/0018-architecture-refinement-and-cross-platform-plan.md) P2.3 / §2.5 单轨远端提示按需暴露：`initialize` 握手说明中的 `kind=remote` / `remote_*` 规则与 `list_workspaces` 的 `usage` 提示改为仅在当前连接至少可见一个 `kind=remote`（ccnm）成员时拼接，与 `list_tools_for` 按需暴露 `remote_*` 工具保持同一口径，顺带消除 `initialize_result` 中重复的 `snapshot()` 读取，同步 [concepts.md](../concepts.md) 并补单测 |
+
+### 工具使用观察
+
+- 外部 AI 宿主对第三方 MCP 工具参数启用 URL 白名单策略时，`apply_patch` 补丁文本若直接包含测试用的外部域名完整 URL 字面量，会在到达 `gld` 前被宿主侧策略拦截（`POLICY_DECISION_DENY`）；不含外部 URL 的补丁经 `gld` `apply_patch` 均一次通过，含测试 URL 字面量的单测文件改由宿主本地文件编辑落盘后再经 `gld` 执行测试与提交。
+
+### 验证结果
+
+- 独立 `GLD_HOME` 下执行 `cargo test --workspace --all-targets --locked`：**79 个目标，1741 passed / 0 failed / 0 ignored**（含 `docs_links_resolve`、`docs_have_no_home_paths`、`docs_commands_exist`、`crate_boundaries`、`actions_and_gateway`、`agent_delegation` 及全部新增单测）。
+- `cargo clippy --workspace --all-targets --locked -- -D warnings`、`cargo fmt --all -- --check`、`git diff --check` 均退出 0，零警告。
