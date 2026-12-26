@@ -26,7 +26,6 @@ pub mod auth;
 pub mod bridge;
 pub mod capabilities;
 pub mod computer;
-pub mod conversation;
 pub mod data;
 pub mod error;
 pub mod generation;

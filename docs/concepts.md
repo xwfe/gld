@@ -13,7 +13,6 @@ gld 里有十来个概念，名字看着都认识，但**默认值和边界**跟
 
 - [服务和项目](#服务和项目) · [别的机器上的项目](#成员还可以在别的机器上) · [为什么不会串](#为什么不会串) · [默认全部项目的边界](#默认全部项目的边界) · [统一授权](#统一授权gld-grant)
 - [不属于项目的任务](#不属于项目的任务work_session)
-- [微信 iLink 桥接](#微信-ilink-桥接)
 - [父目录当一个项目](#父目录当一个项目) · [GPT Actions 是另一条线路](#gpt-actions-是另一条线路)
 - [拿公网地址的方式](#拿公网地址的方式) · [工具集 tool-profile](#工具集tool-profile)
 - [权限模式 permission-mode](#权限模式permission-mode) · [Planning 三种模式](#planning-三种模式)
@@ -1505,8 +1504,8 @@ artifact 要求看现在工作区里那个相对路径：不存在报 `ARTIFACT_
 review 要求暂时都报 `unknown`（`REVIEW_NOT_ASSESSABLE`）：审查记录还没有来源，说不出它对应哪份
 快照，必需 review 因此一直阻塞。waiver 只有在本机批准、且批准时的要求摘要和现在一致时才抵掉
 被豁免要求的阻塞（见下文「批准 waiver」）。现有人工
-Harness `finish` 行为保持；提请和验收的门槛见下文。本能力是
-[RFC-0017 的 A1.1–A1.4](rfc/0017-main-bot-and-channel-orchestration.md)。
+Harness `finish` 行为保持；提请和验收的门槛见下文。本能力对应
+[RFC-0016 §9.8（D20-A1）](rfc/0016-modular-node-capabilities-and-shun.md)。
 
 验收要比对的“要求”用一个要求摘要（SHA-256）表示，只覆盖要做成什么：Goal 的 `objective`、按原顺序的 `constraints`、
 验收条目（`id`、`text`、`completed`）和 `plan_ids`；目标图里每个 Plan 的 `objective` 和步骤
@@ -2608,53 +2607,6 @@ Plan 模式下不能启动。只读 grant、URL 凭据（即使带 write）和 A
 **还没有的**：打回之后接着同一个会话改（现在要重新起一个，把审核意见写进提示）、中途补充指令、Windows。
 
 ---
-
-## 微信 iLink 桥接
-
-`integrations/wechat` 是可选的独立消息适配器：微信 iLink 负责收发，适配器将文字命令交给
-已授权的 GLD HTTP MCP。它使用一个专用 API token，所以所有请求属于同一个稳定调用方；
-只有该目录绑定的 Bot 和扫码用户的私聊进入处理，其他用户不会共享这份 GLD 身份。
-项目与任务仍由 GLD 按当前 grant 和项目策略检查，不经本机操作员入口代替网络授权。
-
-微信桥接沿用统一授权的默认动态 AllProjects，覆盖 Hub 当前和以后登记的项目；
-只有创建 grant 时明确点名项目才使用 Selected。桥接不保存另一份项目白名单，
-`/projects`、`/use` 和每次派发均读取当前目录；GLD 的项目登记或移除自动反映到同一 token，
-无需在微信侧同步项目、重新绑定或为新增项目另发凭据。
-`/use` 只设置后续消息的默认目标，不收窄授权范围。每次项目工具请求带准确的 `workspace` ID，
-不同项目的任务可以同时存在，活动任务按各自原项目 ID 查询；派发前以完整 ID 核对当前目录，
-项目失效时拒绝派发，不会为旧指令猜测另一个目标。项目范围不改变写权限、Agent 能力或项目自己的策略。
-桥接默认关闭派发和停止，但这是客户端开关，不改变 grant 的权限。
-只读 token 可列项目、选择项目；Agent 名单、任务查询和观察也要求服务实际提供 `agent_manage`。
-任务派发还需显式开启 `--allow-run`，只支持 `local` 项目；Agent 的 `installed` 是探测提示，
-是否可执行仍由 GLD 判断。项目 `ask` 保留本机批准，`awaiting_review` 保留人工审查，
-桥接不自动批准、接受任务或另建一套任务账本。命令与接入步骤见[从微信使用 GLD](connect-wechat.md)。
-
-### 收发与恢复
-
-- 入站信封按 [RFC-0017 §4.2](rfc/0017-main-bot-and-channel-orchestration.md#42-通道消息信封) 记录通道、Bot 账号、私聊、发送者、消息 ID、请求 ID、正文和回复引用；
-  微信的 `context_token` 只放在回复引用里，不进入正文。
-- iLink `message_id` 按字符串保留 uint64 精度；去重和委派幂等键由 Bot、扫码用户、消息 ID 派生。
-  新入站记录与下一游标在同一状态文件中原子保存，之后才执行消息。
-- 最近 256 条普通终态回执参与本地去重；待处理记录和 `outcome_unknown` 不因这一数量限制被淘汰。
-  这不是任意历史消息永久去重，也不承诺外部动作恰好执行一次。
-- 执行 GLD 命令前写 `processing`，调用发送 API 前写 `sending`。
-  重启发现这两种记录时改为结果未知，不自动重放任务或回复；使用 `/tasks`、`/status` 核对。
-- 回复携带对应私聊的 `context_token`；文本按 4000 字符分块。发送失败不自动重发，
-  发送 API 接受请求与手机实际收到消息是不同结果。未知有效期或额度不写死为服务端契约。
-- 活动任务由原项目 ID 和任务 ID 查询，切换聊天项目不改变已有任务归属。
-  Ctrl+C 停止桥接的收发和观察，不停止 GLD 已有任务。
-
-绑定材料、游标和回执保存在独立状态目录：默认 `~/.config/gld-wechat`，
-由 `--home` 或 `GLD_WECHAT_HOME` 覆盖，不读取 GLD 的授权存储来寻找凭据。
-POSIX 目录权限为 `0700`、状态及锁文件为 `0600`；Windows 仍按实际文件系统权限管理。
-同一目录只能由一个收取进程写入，`status` 只读原子快照并显示非秘密的 `gldGrantId`；换微信账号使用另一目录。
-桥接在收发或恢复消息之前查询已认证的 `caller.grant_id`。首次启动（包括从 v1 状态升级）信任并绑定当前 token 对应的 GrantId，
-保存 v2 状态，旧桥接会拒绝读取。轮换同一 grant 的凭据不影响绑定；GLD 不返回 grant 身份或换了主体时，桥接拒绝启动。
-显式运行 `rebind-gld` 才能在原目录切换主体；同一 GrantId 不改文件。切换会清空所选项目和任务引用，
-把 `pending` 标成 `failed`（`GLD_IDENTITY_CHANGED`）；执行中被打断的 `processing` 标成 `outcome_unknown`，不会交给新授权重放。
-切换保留微信绑定、游标、回复上下文、已完成回执和未知结果。
-活动任务需要 `--discard-jobs` 才能放弃本地引用；这不会停止 GLD 上的任务。
-状态文件承担传输恢复，不是 GLD 任务完成证据。当前实现与真实账号验收状态只看 [D21](../task_plan.md#d21微信-clawbot--ilink-桥接)。
 
 ## 还有这些，在别的文档里
 

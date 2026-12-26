@@ -119,7 +119,6 @@ gld ls --reveal               # 公网地址，和授权页要填的"授权口�
 | 想知道 | 看这里 |
 | --- | --- |
 | 各客户端怎么接、固定域名、DeepSeek 网页 | [connect-clients.md](docs/connect-clients.md) |
-| 微信 ClawBot / iLink 本人私聊接入 | [connect-wechat.md](docs/connect-wechat.md) |
 | 安装、升级、卸载 | [install.md](docs/install.md) |
 | AI 能碰什么、怎么收紧 | [security.md](docs/security.md) |
 | 每个功能具体怎么用 | [concepts.md](docs/concepts.md) |

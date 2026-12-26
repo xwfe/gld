@@ -248,9 +248,9 @@ pub enum Command {
 
     /// 专用 API token：默认动态全部项目、只读，可指定范围并随时轮换或撤销
     ///
-    ///   gld grant add wechat                  当前及以后登记的全部项目，只读
+    ///   gld grant add mobile                  当前及以后登记的全部项目，只读
     ///   gld grant add client api --write      只开 api，可写；先运行 gld start 以当前目录解析项目
-    ///   gld grant rotate wechat --ttl 30d     立即替换秘密，保持 grant 和会话身份
+    ///   gld grant rotate mobile --ttl 30d     立即替换秘密，保持 grant 和会话身份
     ///   gld grant ls                          范围、权限和期限，不显示秘密
     ///   gld grant rm alice                    立即作废，并停掉它起的命令和委派的 Agent
     ///

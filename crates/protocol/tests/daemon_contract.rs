@@ -149,17 +149,17 @@ fn waiver_approval_requests_are_local_planning_inputs() {
 #[test]
 fn token_creation_and_rotation_have_explicit_v20_inputs() {
     canonical_request(
-        json!({"op":"create_token_grant","spec":{"name":"wechat"}}),
+        json!({"op":"create_token_grant","spec":{"name":"mobile"}}),
         json!({"op":"create_token_grant","spec":{
-            "name":"wechat","projects":[],"all":false,"write":false,"ttl":null
+            "name":"mobile","projects":[],"all":false,"write":false,"ttl":null
         }}),
     );
     canonical_request(
-        json!({"op":"rotate_token_grant","selector":"wechat"}),
-        json!({"op":"rotate_token_grant","selector":"wechat","ttl":null}),
+        json!({"op":"rotate_token_grant","selector":"mobile"}),
+        json!({"op":"rotate_token_grant","selector":"mobile","ttl":null}),
     );
     assert!(serde_json::from_value::<Request>(json!({
-        "op":"create_token_grant","spec":{"name":"wechat","serviceAccess":true}
+        "op":"create_token_grant","spec":{"name":"mobile","serviceAccess":true}
     }))
     .is_err());
 }

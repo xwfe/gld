@@ -324,8 +324,8 @@ impl AccessStore {
             .write()
             .map_err(|_| invalid("Authorization snapshot lock is poisoned"))?;
         replace_file(&self.path, &bytes).map_err(|error| match error {
-            ReplaceError::Create(_) => invalid("Cannot create private authorization data"),
-            ReplaceError::Write(_) => {
+            ReplaceError::Create => invalid("Cannot create private authorization data"),
+            ReplaceError::Write => {
                 invalid("Cannot save authorization data; no new state was published")
             }
         })?;

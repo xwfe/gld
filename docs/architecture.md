@@ -7,12 +7,12 @@
 
 ## 架构图集
 
-先看下面的常驻服务运行架构，再打开 [Archify 架构图集](architecture-atlas.md)，查看 Rust crate 依赖、微信消息与授权、数据归属以及主控 Bot / 多机演进。
+先看下面的常驻服务运行架构，再打开 [Archify 架构图集](architecture-atlas.md)，查看 Rust crate 依赖与数据归属。
 每张图都保留 SVG 和 JSON 源文件（交互 HTML 在本地生成，不提交）；图集固定源码提交，部署与实施进度仍以 task_plan 为准。
 
 ![GLD 常驻服务运行架构](diagrams/gld-architecture/runtime.svg)
 
-[查看全部五个视图](architecture-atlas.md)
+[查看架构图集视图](architecture-atlas.md)
 
 ## 按信任边界组织 crate
 
@@ -57,29 +57,6 @@ cli::backend::Backend                  守护进程在跑？→ 转发；没跑�
 两条路径在 `dispatch` 汇合，复用应用用例；但身份、配置、进程寿命和内存会话可能不同。
 特别是 CLI 直连模式不能让下一次新进程继承命令会话（只留下运行记录：读得到结局和输出，接不上进程），
 不能仅凭共用代码断言端到端行为相同。
-
-## 可选的微信消息适配器
-
-`integrations/wechat` 是独立运行的 Node.js ESM 程序，使用内置 HTTP、文件与测试模块。
-它在微信官方 iLink 与 GLD 已授权 HTTP MCP 之间转换消息：`ilink.mjs` 处理登录和收发，
-`mcp.mjs` 处理网络认证与工具调用，`commands.mjs` 映射聊天命令，`bridge.mjs` 与 `store.mjs`
-保存传输回执、游标和恢复状态。它不进入 Rust crate 依赖图，也不改变 daemon 协议。
-
-适配器只接受绑定者私聊，将专用 API token 作为普通外部调用方凭据，每次调用由宿主复查授权；
-项目任务、Agent 批准和结果审核继续归 GLD。收发状态与任务账本分开，不实现新的自主调度器。
-运行步骤见[微信接入](connect-wechat.md)，恢复与身份契约见[微信 iLink 桥接](concepts.md#微信-ilink-桥接)。
-
-## 可选主控 Bot 的演进边界
-
-主控方向归 D20，微信传输归 D21，节点能力归 D19。详细消息流、数据归属、依赖和验收见
-[RFC-0017](rfc/0017-main-bot-and-channel-orchestration.md)，状态只在 task_plan 维护。
-主控会话保存有限历史／摘要及实体引用，Goal / Plan / Task、审批与证据继续复用既有存储；
-确定性的提案验证和推进按需进入 core 的应用编排模块，provider 进程沿用 agent，入口认证和模块启停归宿主。
-不因多个角色预建多个服务或空 crate，也不把模型逻辑放进微信收发器。
-
-第一条实现路径是既有 planning / harness 的完成检查与记录关联，随后才接主控模型、派发和持续推进。
-模型及凭据放在允许访问 provider 的工作机；节点执行、消息收发与模型网络访问分别按实际授权部署。
-新增自然语言入口不赋予本机操作员身份，AllProjects 不附赠自治、桌面或其他服务能力。
 
 ## policy：身份与授权
 

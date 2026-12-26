@@ -37,13 +37,7 @@
       "type": "frontend",
       "label": "MCP 客户端",
       "sublabel": "携带客户端授权",
-      "explanation": "HTTP MCP 的外部调用方，包括独立微信适配器。宿主逐请求验证凭据后才分发；客户端不能通过消息内容获得本机操作员身份。",
-      "drilldowns": [
-        {
-          "href": "wechat.html",
-          "label": "查看微信 iLink 适配器"
-        }
-      ],
+      "explanation": "HTTP MCP 的外部调用方（ChatGPT、Claude、Codex、shun 等）。宿主逐请求验证凭据后才分发；客户端不能通过消息内容获得本机操作员身份。",
       "sources": [
         {
           "path": "crates/host/src/mcp.rs",

@@ -1,8 +1,8 @@
 # GLD 架构图集
 
-先看运行架构，再按需要打开编译依赖、微信链路、数据归属或主控演进。文档直接展示 SVG；同名 JSON 是可编辑源文件。需要交互页面时按文末命令在本地生成 HTML，不提交。
+先看运行架构，再按需要打开编译依赖或数据归属。文档直接展示 SVG；同名 JSON 是可编辑源文件。需要交互页面时按文末命令在本地生成 HTML，不提交。
 
-本组图由 [Archify](https://archify.si/) 生成，源码证据固定在 GLD 提交 `adf5b507fe3783915ff518fab2d29c61d4d48a6b`（2026-11-30）。图描述该提交的代码和已记录的设计；运行服务的部署与验收进度统一见 [task_plan](../task_plan.md)。文字架构说明见[架构](architecture.md)。
+本组图由 [Archify](https://archify.si/) 生成。运行服务的部署与验收进度统一见 [task_plan](../task_plan.md)，文字架构说明见[架构](architecture.md)。2026-12-26 起已移除已退役的微信桥接与内置主控 Bot 视图，`runtime.json` 与 `records.json` 已同步移除对应组件引用，SVG 待下一次本机 Archify 导出刷新。
 
 ## 怎么读
 
@@ -10,9 +10,7 @@
 | --- | --- | --- |
 | [运行架构](#1-运行架构) | 谁接收请求，在哪个进程执行，怎样到达本机或远端项目？ | 源码中的进程与信任边界 |
 | [crate 依赖](#2-rust-crate-依赖) | 哪些职责可独立维护，依赖往哪个方向走？ | 编译期的直接内部依赖 |
-| [微信消息流](#3-微信消息与授权) | 微信消息何时调用 GLD，何时可能调用模型，结果怎样返回？ | 当前命令模式 |
-| [数据归属](#4-规划任务证据与恢复记录) | Goal、Plan、两类 Task、命令记录与微信回执分别由谁保存？ | 既有记录及 A1.1 的读取边界 |
-| [主控与多机演进](#5-主控-bot-与多机目标架构) | 自然语言、多项目规划、模型路由和持续推进怎样接入？ | RFC-0016 / 0017 的目标职责 |
+| [数据归属](#3-规划任务与证据记录) | Goal、Plan、两类 Task 与命令记录分别由谁保存？ | 既有记录及完成检查的读取边界 |
 
 图中的状态文字分别表示“源码已实现”“仅契约样例”“规划”或“条件研究”。角色颜色表示组件类型，不能代替实施状态。箭头上的授权、审批、项目类型和 provider 条件都是实际分支的一部分。
 
@@ -48,32 +46,11 @@ Agent 委派和机器 MCP relay 也有各自的授权与配置条件。网络调
 
 来源：[现有 crate 职责表](architecture.md#按信任边界组织-crate)与各 crate 的 Cargo 清单。
 
-## 3. 微信消息与授权
-
-[查看可编辑源文件](diagrams/gld-architecture/wechat.json)
-
-![微信命令、授权与结果回传](diagrams/gld-architecture/wechat.svg)
-
-当前适配器接收绑定本人私聊，把命令映射为已授权的 HTTP MCP 请求。`/projects`、`/use` 查询当前目录；默认 AllProjects 自动跟随 GLD 登记项目的增删。`/use` 只设置后续消息的默认目标，每次实际派发仍有明确的项目 ID。
-
-执行需要同时满足桥接的 `--allow-run`、GLD 写入授权和项目既有委派／审批策略。当前微信 Agent 派发只支持 Local 项目。查询本身不会新增模型请求；实际 Agent CLI 是否调用模型取决于所选 provider 和配置。
-
-| 材料或状态 | 所有者与用途 |
-| --- | --- |
-| 微信 bot / context 材料 | iLink 登录、收发与回复关联 |
-| 专用 GLD API token | HTTP MCP 调用方认证，每次请求重新检查授权 |
-| 模型凭据与 provider 会话 | 实际 Agent / 模型适配，留在获准工作机 |
-| inbox / cursor / 发送回执 | 微信传输恢复，不替代项目任务记录 |
-
-收到消息、成功派发、执行完成、人工验收和送达手机是不同事件。崩溃时已经进入 processing / sending 的操作可能成为 `outcome_unknown`；恢复先对账，不盲目重放。iLink API 接受回复也不能直接证明手机已经显示。
-
-使用方法与错误处理见[微信接入](connect-wechat.md)。真实隔离 GLD 联调与真实手机收发的验收范围，分别在 task_plan 的 D21-B / D21-C 记录。
-
-## 4. 规划、任务、证据与恢复记录
+## 3. 规划、任务与证据记录
 
 [查看可编辑源文件](diagrams/gld-architecture/records.json)
 
-![GLD 规划、执行和微信恢复数据的归属](diagrams/gld-architecture/records.svg)
+![GLD 规划与执行数据的归属](diagrams/gld-architecture/records.svg)
 
 “复用既有任务记录”不要求把所有数据合并成一个数据库。下面几个记录拥有不同的职责：
 
@@ -85,31 +62,12 @@ Agent 委派和机器 MCP relay 也有各自的授权与配置条件。网络调
 | Harness Task | `GLD_HOME/harness/` | 工作区任务、事件、步骤及验证引用 |
 | AgentTask | `GLD_HOME/agents/` | 委派进程、审批、报告、diff 与输出 |
 | 命令运行记录 | `GLD_HOME/runs/` | 命令结局与保留输出，不等于进程可恢复 |
-| 微信 state | 适配器配置的私有状态文件 | 绑定、游标、回执、默认项目和 job 引用 |
 
-A1.1 从 `Plan.task_ids` 读取的是 **Harness Task**，不是 AgentTask；它不会拿 `ExecutionLedger.task_id` 这个最近任务字段补出完整关联。当前报告只检查结构和记录引用，即使结构满足，也返回“证据尚未评估”。
-
-任务／检查的完整关联、当前快照证据和正式完成入口继续由 A1.2–A1.4 交付。未来会话记忆仅保存有限历史、摘要和实体引用；跨项目协调、attempt、租约和预算沿 GLD 的既有存储演进。说明见[完成结构查询](concepts.md#只读检查-goal--plan-的完成结构)与 [RFC-0017 数据所有权](rfc/0017-main-bot-and-channel-orchestration.md#43-数据所有权)。
-
-## 5. 主控 Bot 与多机目标架构
-
-[查看可编辑源文件](diagrams/gld-architecture/orchestration.json)
-
-![GLD 主控 Bot、多项目与多机的目标职责](diagrams/gld-architecture/orchestration.svg)
-
-这一视图描述可选主控的目标职责。主控负责可信会话上下文、自然语言澄清、结构化提案、模型选择和多项目协调；实际执行仍经过 GLD 当前授权、项目策略和批准流程。关闭主控停止新调度，已有任务由实际所有者管理。
-
-模型和 provider 凭据留在允许访问模型服务的工作机，执行节点只接收当前工作所需输入。主控与 Hub 同机时可复用宿主装配；分机时需使用已验收的授权路由。图中的职责模块不要求一一创建进程或 crate。
-
-持续推进按“证据检查 → 独立审查 → 恢复与预算判断 → 后续提案”闭合。完整 A1 是后续 A3/A4 的前置；B5 的持久化跨项目协调依赖 A3。截图、provider 的 done 或命令退出码 0，都不足以单独完成 Goal。
-
-桌面 helper、会话 provider、shun 消费接口和自治推进按各自计划实施。D19-A1 的协议／纯规则样例不意味着桌面工具已开放；内建 PTY、部分 adapter 和自动资源供应仍按实际需求研究。详细任务分别见 [RFC-0016](rfc/0016-modular-node-capabilities-and-shun.md)、[RFC-0017](rfc/0017-main-bot-and-channel-orchestration.md)和唯一状态入口 [task_plan](../task_plan.md)。
+完成检查从 `Plan.task_ids` 读取的是 **Harness Task**，不是 AgentTask；它不会拿 `ExecutionLedger.task_id` 这个最近任务字段补出完整关联。说明见[完成结构查询](concepts.md#只读检查-goal--plan-的完成结构)与 [RFC-0016](rfc/0016-modular-node-capabilities-and-shun.md)。
 
 ## 维护与重新生成
 
 每张图保留两份提交产物：JSON 是可编辑输入，SVG 用于 Markdown。仓库只提交 JSON（可编辑输入）和 SVG（文档用图）；HTML 是生成的中间物和本地交互页面，按下面的命令在本地生成，不提交。更新事实时先改 JSON 的语义、源码引用和固定提交，再重新生成 HTML / SVG；不要直接修改导出文件。
-
-已生成的交互 HTML 保留在 feat/wechat-ilink-bridge 分支（提交 d91cb63）的 docs/diagrams/gld-architecture/ 下，可以在那里查看；改了 JSON 以后，按下面的命令在本地重新生成。
 
 本次使用 Archify 3.3.2，生成器提交为 `fe63737a0e06dc59db4d4e0f11e44bd4c0ff6ffd`。官方 HTML / SVG 中的软件、字体和第三方许可原样保留。生成需要 Node、Git 和可用的 Chrome / Chromium / Edge；生成的 HTML 可离线打开，中文显示由系统字体补齐。
 
@@ -118,7 +76,7 @@ A1.1 从 `Plan.task_ids` 读取的是 **Harness Task**，不是 AgentTask；它�
 以仓库根目录为工作目录，使用已获取的指定版本 Archify，逐图运行：
 
 ```bash
-node <archify-dir>/bin/archify.mjs finalize <type> \
+node <archify-dir>/bin/archify.mjs finalize architecture \
   docs/diagrams/gld-architecture/<name>.json \
   docs/diagrams/gld-architecture/<name>.html \
   --repo-root <evidence-clone> \
@@ -135,7 +93,7 @@ node <archify-dir>/bin/archify.mjs visual-check \
   --summary --require-provenance
 ```
 
-`wechat` 的 type 为 `sequence`，其余为 `architecture`。SVG 导出目标需要是新文件；检查后将其原字节复制到文档目录。修改输入后使用新的 review 目录，让旧证据继续对应旧产物。
+SVG 导出目标需要是新文件；检查后将其原字节复制到文档目录。修改输入后使用新的 review 目录，让旧证据继续对应旧产物。
 
 检查覆盖 JSON 与引用、路由与标签布局、交付文件一致性以及浏览器视口；它不证明运行时行为或部署已经通过。交付前还需按文档列宽查看实际图片，检查中文、箭头、分支条件和返回路径。
 

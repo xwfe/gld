@@ -4,9 +4,6 @@
 > OAuth 确认口令的签发命令、URL 地址创建命令和隧道绑定命令仍待提供。
 > 已发布旧版本的接入步骤不同，见 [v0.10.1 的 connect-clients.md](https://github.com/xwfe/gld/blob/v0.10.1/docs/connect-clients.md)。
 
-**微信入口：**使用[微信 ClawBot / iLink 桥接](connect-wechat.md)。它是独立的 Node 适配器，
-通过协议 20 的 `gld grant add` 取得专用 v1 API token，再进行本人微信绑定与收发验收。
-
 **当前源码的 token 客户端：**使用匹配协议 20 的 CLI / daemon，在本机创建
 `gld grant add <名称> [项目...] [--write] [--ttl 30d]`，将一次性交付的 token 配到标准 `/mcp` 的
 `Authorization: Bearer <token>` 请求头；更换秘密用 `gld grant rotate <名称或完整 ID>`。

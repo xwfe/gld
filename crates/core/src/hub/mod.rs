@@ -42,7 +42,6 @@
 //! gld 本机也有 `search_text` 和 `list_files`，跟 ccnm 的同名工具根本不是
 //! 一个契约（分页、参数、错误码都不同）。
 
-mod conversation_scope;
 mod grant_scope;
 mod native;
 #[cfg(test)]
@@ -266,7 +265,6 @@ pub struct Hub {
     connections: Arc<Connections>,
     /// 宿主注入实际节点表，执行代注入管道桥；节点自身不再转发到其他节点。
     node_bridge: Option<Arc<dyn NodeBridge>>,
-    conversation_access: Option<crate::auth::AccessReader>,
     /// 转发本机装好的 MCP server（`gld mcp on` 开了才有东西）。
     relay: Relay,
     /// 测试用：不读这台机器的 `~/.claude.json`，用给定的一份；也不真起进程。
@@ -315,7 +313,6 @@ impl Hub {
             contexts: Mutex::new(HashMap::new()),
             connections: Arc::new(connections),
             node_bridge: None,
-            conversation_access: None,
             relay: Relay::new(),
             #[cfg(test)]
             installed: None,
@@ -1927,7 +1924,6 @@ mod tests {
     };
 
     mod access_scope;
-    mod conversation_scope;
     mod node_bridge;
     mod routing;
 

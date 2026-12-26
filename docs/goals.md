@@ -30,7 +30,6 @@
   grant、force-push、改写已推送历史——这些都要 xwfe 本人点头。合并另需 gld 审查会话
   `abfa47cbdd1d4e35a1c4975df8b19424` 的批准，且批准必须点名当前 head SHA；批准之后又推了
   新提交或 rebase 的，先回炉再审。
-- `feat/wechat-ilink-bridge` 是 HTML 档案分支，永久保留，不推送、不删除。
 - PR 合并后删除它的远端分支（`gh pr merge --delete-branch` 或 `git push --delete`）；
   CI 只在 main 和 v* tag 上跑，删分支不占 Actions 分钟。
 - CI 探针不做成 ready PR：要在 CI 上跑临时探针就推分支或 `workflow_dispatch`，用完关 PR、删分支。
@@ -77,7 +76,6 @@ cargo fmt --all -- --check
 git diff --check
 ```
 
-- `integrations/wechat` 的 Node 测试是门禁的一部分：`cd integrations/wechat && npm test && npm run test:gld`（需 Node ≥ 22.13）。
 - 改了命令行帮助的，先跑 `scripts/gen-cli-docs.sh` 再进门禁。
 - 只改文档的提交同样跑全门禁；测试数变了在报告里写新数。
 - 推前 `git fetch`，确认目标分支未动；动了则 rebase 到最新 main 后重跑上述门禁。
@@ -107,17 +105,6 @@ git diff --check
 状态与认领只看 task_plan.md；这里按它的分组列全。括号里是审查节号，证据在那里。
 
 ### A. 在途工作（已有分支或会话在做）
-
-#### A1. WeChat iLink 桥接（审查 §168–§174）
-
-- **状态**：桥接源码已随 [#23](https://github.com/xwfe/gld/pull/23) 合入 main，不重复实现；真实接通按 [微信接入验收](connect-wechat.md#6-使用范围与验收) 单独验证。
-- **目标**：微信 iLink 通道接入 gld，让本人私聊能驱动已授权的项目任务，任务结果回传到微信。
-- **要求**：按官方 iLink 接入文本协议；专用 token 的签发与轮换；消息回执与游标原子保存；
-  经授权 MCP 路由项目任务；默认全部项目、动态增删按现有 grant 语义；私聊只认授权本人；
-  `integrations/wechat` 是独立 Node 包（≥22.13），不引入 Rust 依赖。
-- **验收**：`integrations/wechat` 的 `npm test` 与 `npm run test:gld` 全过（含真实 GLD
-  授权往返）；未授权身份、越权项目、重复回执都有负测。用法见 [connect-wechat.md](connect-wechat.md)，
-  证据与未验边界见审查 §168–§174。
 
 #### A2. D18 死代码与健康度清理（审查 §175）
 
@@ -241,8 +228,7 @@ git diff --check
   复用一个 Task/Plan 账本，未知副作用不盲目重试。
 - **验收**：每项按 RFC-0016 §9.8 的验收条件；A5 要求过程、输入、补丁、审查与最终证据
   可追溯，至少验证一次恢复和一次明确阻塞。
-- **A1.2 定向回归**：按 [RFC-0017](rfc/0017-main-bot-and-channel-orchestration.md) 补齐关联用例后，运行
-  `cargo test -p gld-core --lib --locked -- planning::`；相关用例必须实际执行且无失败。
+- **A1 定向回归**：运行 `cargo test -p gld-core --lib --locked -- planning::`；相关用例必须实际执行且无失败。
 
 ### F. 条件触发项（满足条件才做，否则不排期）
 
