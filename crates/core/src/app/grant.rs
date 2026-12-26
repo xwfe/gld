@@ -212,7 +212,7 @@ fn issuance_not_ready() -> AppError {
     AppError::Message("AUTH_NOT_READY: 旧授权创建入口已停用，统一命令接口尚未接通。".into())
 }
 
-fn now_unix_secs() -> AppResult<u64> {
+pub(super) fn now_unix_secs() -> AppResult<u64> {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_secs())

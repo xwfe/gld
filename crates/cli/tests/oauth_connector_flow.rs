@@ -212,7 +212,6 @@ fn mcp_oauth_pkce_tools_refresh_rotation_revocation_and_restart_follow_the_grant
     assert_eq!(page.status, 200, "{}", page.body);
     assert_eq!(page.header("cache-control"), Some("no-store"));
     assert_eq!(page.header("referrer-policy"), Some("no-referrer"));
-    let service_password = env.service_secret("oauth_password");
     let (prefix, secret) = confirmation.rsplit_once('.').unwrap();
     let wrong_secret = format!("{prefix}.{}", "A".repeat(secret.len()));
     let unknown_id = format!("gld_oauth_v1.{}.{secret}", "0".repeat(32));
@@ -222,7 +221,7 @@ fn mcp_oauth_pkce_tools_refresh_rotation_revocation_and_restart_follow_the_grant
         unknown_id.as_str(),
         api_token.as_str(),
         url_secret.as_str(),
-        service_password.as_str(),
+        "unconfigured-service-password",
     ] {
         let denied = authorize(port, &authorize_path, &client_id, &challenge, offered);
         assert_eq!(denied.status, 401, "{}", denied.body);
@@ -463,10 +462,9 @@ fn mcp_without_any_grant_keeps_discovery_but_authorizes_nothing() {
     let client_id = register(port, &metadata);
     let authorize_path = endpoint_path(&metadata, "authorization_endpoint");
     let token_path = endpoint_path(&metadata, "token_endpoint");
-    let password = env.service_secret("oauth_password");
     let (verifier, challenge) = pkce();
     for offered in [
-        password.as_str(),
+        "unconfigured-service-password",
         "synthetic-old-grant-password",
         "wrong-password",
     ] {
@@ -630,4 +628,290 @@ fn actions_oauth_pkce_refresh_and_tool_calls_remain_independent_of_mcp() {
     );
     assert_eq!(read.status, 200, "{}", read.body);
     assert!(read.body.contains("oauth-project-marker"));
+}
+
+fn sign_hs256_jwt(claims_json: &Value, secret: &str) -> String {
+    use sha2::{Digest, Sha256};
+
+    let header = URL_SAFE_NO_PAD.encode(br#"{"alg":"HS256","typ":"JWT"}"#);
+    let payload = URL_SAFE_NO_PAD.encode(serde_json::to_vec(claims_json).unwrap());
+    let signing_input = format!("{header}.{payload}");
+
+    let mut key_block = [0u8; 64];
+    if secret.len() > 64 {
+        let hashed = Sha256::digest(secret.as_bytes());
+        key_block[..32].copy_from_slice(&hashed);
+    } else {
+        key_block[..secret.len()].copy_from_slice(secret.as_bytes());
+    }
+    let mut ipad = [0x36u8; 64];
+    let mut opad = [0x5cu8; 64];
+    for i in 0..64 {
+        ipad[i] ^= key_block[i];
+        opad[i] ^= key_block[i];
+    }
+    let mut inner = Sha256::new();
+    inner.update(ipad);
+    inner.update(signing_input.as_bytes());
+    let inner_digest = inner.finalize();
+    let mut outer = Sha256::new();
+    outer.update(opad);
+    outer.update(inner_digest);
+    let sig = URL_SAFE_NO_PAD.encode(outer.finalize());
+    format!("{signing_input}.{sig}")
+}
+
+#[test]
+fn pre_upgrade_oauth_passwords_grants_and_issued_tokens_continue_seamlessly_until_rotated() {
+    let env = Env::new();
+    env.write("api.txt", "api-upgrade-marker\n");
+    let web_dir = tempfile::tempdir().unwrap();
+    std::fs::write(web_dir.path().join("web.txt"), "web-upgrade-marker\n").unwrap();
+    env.ok(&["--no-autostart", "add", ".", "--name", "api"]);
+    env.ok(&[
+        "--no-autostart",
+        "add",
+        web_dir.path().to_str().unwrap(),
+        "--name",
+        "web",
+    ]);
+
+    let profiles_path = env.home.path().join("data/profiles.json");
+    let mut data: Value =
+        serde_json::from_slice(&std::fs::read(&profiles_path).expect("profiles.json")).unwrap();
+    let api_id = data["profiles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == "api")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // 模拟 1717aaf 升级前的落盘状态：无 legacy_oauth_migrated 标记，已有服务 oauth_password、签名密钥、已注册连接器及历史限定范围 grant。
+    if let Some(obj) = data.as_object_mut() {
+        obj.remove("legacy_oauth_migrated");
+    }
+    let service_pw = "pre-upgrade-service-oauth-pw";
+    let scoped_pw = "pre-upgrade-scoped-oauth-pw";
+    let signing_secret = "pre-upgrade-token-signing-secret";
+    let pre_client_id = "dcr-pre-upgrade-chatgpt";
+    data["app_secrets"]["hub"] = json!({
+        "oauth_password": service_pw,
+        "oauth_token_secret": signing_secret,
+        "oauth_client_id": "static-pre-upgrade-client"
+    });
+    data["grants"] = json!([
+        {
+            "id": "legacy-grant-api-ro",
+            "name": "api-viewer",
+            "workspaces": [api_id],
+            "read_only": true,
+            "oauth_password": scoped_pw,
+            "bearer_token": "retired-legacy-static-bearer"
+        }
+    ]);
+    std::fs::write(
+        &profiles_path,
+        serde_json::to_vec_pretty(&data).expect("serialize legacy profiles"),
+    )
+    .unwrap();
+
+    let clients_dir = env.home.path().join("data/oauth-clients");
+    std::fs::create_dir_all(&clients_dir).unwrap();
+    std::fs::write(
+        clients_dir.join("hub.json"),
+        serde_json::to_vec_pretty(&json!({
+            "clients": {
+                pre_client_id: {
+                    "redirect_uris": [REDIRECT],
+                    "token_endpoint_auth_method": "none",
+                    "client_name": "ChatGPT",
+                    "created_at": 1700000000u64
+                }
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let port = free_port();
+    env.ok(&["start", "--port", &port.to_string()]);
+
+    // 确认新授权存储已自动迁入摘要，且不落盘任何明文口令。
+    let grants_raw =
+        std::fs::read_to_string(env.home.path().join("access/v1/grants.json")).unwrap();
+    assert!(grants_raw.contains("\"hub-oauth\""));
+    assert!(grants_raw.contains("\"legacy-grant-api-ro\""));
+    assert!(!grants_raw.contains(service_pw));
+    assert!(!grants_raw.contains(scoped_pw));
+
+    let issued_at = now() as i64;
+    let pre_hub_access = sign_hs256_jwt(
+        &json!({
+            "iss": "gld:hub",
+            "aud": "gld:hub",
+            "iat": issued_at,
+            "exp": issued_at + 3600,
+            "scope": "mcp",
+            "client_id": pre_client_id,
+            "token_use": "access"
+        }),
+        signing_secret,
+    );
+    let pre_hub_url_access = sign_hs256_jwt(
+        &json!({
+            "iss": format!("http://127.0.0.1:{port}"),
+            "aud": format!("http://127.0.0.1:{port}"),
+            "iat": issued_at,
+            "exp": issued_at + 3600,
+            "scope": "mcp",
+            "client_id": pre_client_id,
+            "token_use": "access"
+        }),
+        signing_secret,
+    );
+    let pre_hub_refresh = sign_hs256_jwt(
+        &json!({
+            "iss": "gld:hub",
+            "aud": "gld:hub",
+            "iat": issued_at,
+            "exp": issued_at + 7200,
+            "scope": "mcp",
+            "client_id": pre_client_id,
+            "token_use": "refresh"
+        }),
+        signing_secret,
+    );
+    let pre_scoped_access = sign_hs256_jwt(
+        &json!({
+            "iss": "gld:hub",
+            "aud": "gld:hub",
+            "iat": issued_at,
+            "exp": issued_at + 3600,
+            "scope": "mcp",
+            "client_id": pre_client_id,
+            "token_use": "grant_access",
+            "grant": "legacy-grant-api-ro"
+        }),
+        signing_secret,
+    );
+    let pre_scoped_refresh = sign_hs256_jwt(
+        &json!({
+            "iss": "gld:hub",
+            "aud": "gld:hub",
+            "iat": issued_at,
+            "exp": issued_at + 7200,
+            "scope": "mcp",
+            "client_id": pre_client_id,
+            "token_use": "grant_refresh",
+            "grant": "legacy-grant-api-ro"
+        }),
+        signing_secret,
+    );
+
+    let read_project = |token: &str, ws: &str, file: &str| {
+        rpc(
+            port,
+            Some(token),
+            "tools/call",
+            json!({"name": "read_file", "arguments": {"workspace": ws, "path": file}}),
+        )
+    };
+
+    // 1. 升级前已签发的连接器令牌无需重新授权即可直接读写全部项目（含早期 URL 受众令牌）。
+    for token in [&pre_hub_access, &pre_hub_url_access] {
+        let api_reply = read_project(token, "api", "api.txt");
+        assert_eq!(api_reply.status, 200, "{}", api_reply.body);
+        assert!(api_reply.body.contains("api-upgrade-marker"));
+        let web_reply = read_project(token, "web", "web.txt");
+        assert_eq!(web_reply.status, 200, "{}", web_reply.body);
+        assert!(web_reply.body.contains("web-upgrade-marker"));
+    }
+
+    // 2. 升级前限定范围只读 grant 令牌保留原有项目边界与只读限制；旧静态 bearer 仍被拒绝。
+    let scoped_api = read_project(&pre_scoped_access, "api", "api.txt");
+    assert_eq!(scoped_api.status, 200, "{}", scoped_api.body);
+    assert!(scoped_api.body.contains("api-upgrade-marker"));
+    let scoped_web = read_project(&pre_scoped_access, "web", "web.txt");
+    assert!(!scoped_web.body.contains("web-upgrade-marker"));
+    assert_unauthorized(&read_project(
+        "retired-legacy-static-bearer",
+        "api",
+        "api.txt",
+    ));
+
+    // 3. 升级前 refresh_token 在 /oauth/token 平滑换发 v3 令牌，原口令在 /oauth/authorize 也继续可用。
+    let metadata = get(port, "/.well-known/oauth-authorization-server").json();
+    let token_path = endpoint_path(&metadata, "token_endpoint");
+    let (upgraded_hub_access, _) =
+        token_pair(&refresh(port, &token_path, pre_client_id, &pre_hub_refresh));
+    assert_eq!(claims(&upgraded_hub_access)["version"], 3);
+    assert_eq!(claims(&upgraded_hub_access)["grant_id"], "hub-oauth");
+    assert_eq!(
+        read_project(&upgraded_hub_access, "web", "web.txt").status,
+        200
+    );
+
+    let (upgraded_scoped_access, _) = token_pair(&refresh(
+        port,
+        &token_path,
+        pre_client_id,
+        &pre_scoped_refresh,
+    ));
+    assert_eq!(claims(&upgraded_scoped_access)["version"], 3);
+    assert_eq!(
+        claims(&upgraded_scoped_access)["grant_id"],
+        "legacy-grant-api-ro"
+    );
+
+    let (reauth_access, _) = token_pair(&authorize_and_exchange(
+        port,
+        &metadata,
+        pre_client_id,
+        service_pw,
+    ));
+    assert_eq!(read_project(&reauth_access, "api", "api.txt").status, 200);
+    let (scoped_reauth_access, _) = token_pair(&authorize_and_exchange(
+        port,
+        &metadata,
+        pre_client_id,
+        scoped_pw,
+    ));
+    assert_eq!(
+        claims(&scoped_reauth_access)["grant_id"],
+        "legacy-grant-api-ro"
+    );
+
+    // 4. 用户主动更新 oauth_password 后，旧口令及旧口令签发的令牌立即失效，新口令生效；其它 grant 不受影响。
+    let new_pw = "user-actively-updated-oauth-pw";
+    env.ok(&["secret", "set", "oauth_password", new_pw]);
+    for stale in [&pre_hub_access, &upgraded_hub_access, &reauth_access] {
+        assert_unauthorized(&read_project(stale, "api", "api.txt"));
+    }
+    assert_invalid_grant(&refresh(port, &token_path, pre_client_id, &pre_hub_refresh));
+    let (_, challenge) = pkce();
+    let authorize_path = endpoint_path(&metadata, "authorization_endpoint");
+    assert_eq!(
+        authorize(port, &authorize_path, pre_client_id, &challenge, service_pw).status,
+        401
+    );
+    let (fresh_access, _) = token_pair(&authorize_and_exchange(
+        port,
+        &metadata,
+        pre_client_id,
+        new_pw,
+    ));
+    assert_eq!(claims(&fresh_access)["credential_revision"], 2);
+    assert_eq!(read_project(&fresh_access, "api", "api.txt").status, 200);
+
+    // 限定范围 grant 仍可用，直到用户主动 gld grant rm 撤销它。
+    assert_eq!(
+        read_project(&upgraded_scoped_access, "api", "api.txt").status,
+        200
+    );
+    env.ok(&["grant", "rm", "api-viewer"]);
+    assert_unauthorized(&read_project(&upgraded_scoped_access, "api", "api.txt"));
+    assert_unauthorized(&read_project(&pre_scoped_access, "api", "api.txt"));
 }

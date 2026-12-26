@@ -70,6 +70,10 @@ pub struct AppData {
     /// 未消费的一次性节点邀请；仅保存摘要，过期记录在下次创建邀请时清理。
     #[serde(default)]
     pub node_invitations: Vec<InvitationRecord>,
+    /// 是否已完成升级前 OAuth 口令与历史 OAuth grant 的一次性平滑迁入：
+    /// 全新建库直接置为 `true`；历史 `profiles.json` 缺省为 `false`，首次打开 `AccessStore` 时自动迁入。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub legacy_oauth_migrated: bool,
     /// 旧授权原件只随普通配置保存保留，不参与新授权查询或验证。
     #[serde(default, skip_serializing_if = "OpaqueLegacyGrants::is_absent")]
     pub grants: OpaqueLegacyGrants,
@@ -98,6 +102,81 @@ impl OpaqueLegacyGrants {
             Some(serde_json::Value::String(value)) => !value.is_empty(),
             Some(_) => true,
         }
+    }
+
+    /// 提取旧 `profiles.json` 中格式合法的非浏览器限定范围 OAuth grant（只读范围与 `oauth_password`，
+    /// 忽略旧静态 `bearer_token` 和 `browser` 短期项），用于首次初始化 `AccessStore` 时无痛迁入。
+    pub(crate) fn extract_legacy_oauth_grants(&self) -> Option<Vec<crate::auth::LegacyOAuthGrant>> {
+        let serde_json::Value::Array(items) = self.0.as_ref()? else {
+            return None;
+        };
+        let mut out = Vec::new();
+        for item in items {
+            let Some(obj) = item.as_object() else {
+                continue;
+            };
+            if obj.get("browser").is_some_and(|value| !value.is_null()) {
+                continue;
+            }
+            let Some(id) = obj
+                .get("id")
+                .and_then(|value| value.as_str())
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+            else {
+                continue;
+            };
+            let Some(name) = obj
+                .get("name")
+                .and_then(|value| value.as_str())
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+            else {
+                continue;
+            };
+            let Some(oauth_password) = obj
+                .get("oauth_password")
+                .and_then(|value| value.as_str())
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+            else {
+                continue;
+            };
+            let read_only = match obj.get("read_only") {
+                None => false,
+                Some(value) => match value.as_bool() {
+                    Some(flag) => flag,
+                    None => continue,
+                },
+            };
+            let Some(raw_workspaces) = obj.get("workspaces").and_then(|value| value.as_array())
+            else {
+                continue;
+            };
+            let mut workspaces = Vec::new();
+            let mut valid_workspaces = true;
+            for ws in raw_workspaces {
+                let Some(ws_id) = ws.as_str().map(str::trim).filter(|value| !value.is_empty())
+                else {
+                    valid_workspaces = false;
+                    break;
+                };
+                if !workspaces.iter().any(|existing| existing == ws_id) {
+                    workspaces.push(ws_id.to_string());
+                }
+            }
+            if !valid_workspaces || workspaces.is_empty() {
+                continue;
+            }
+            out.push(crate::auth::LegacyOAuthGrant {
+                id: id.to_string(),
+                name: name.to_string(),
+                workspaces,
+                write: !read_only,
+                oauth_password: oauth_password.to_string(),
+            });
+        }
+        Some(out)
     }
 }
 
@@ -167,5 +246,57 @@ mod tests {
             assert_eq!(serde_json::to_value(&data).unwrap()["grants"], original);
             assert!(!format!("{data:?}").contains("preserve-secret"));
         }
+    }
+
+    #[test]
+    fn legacy_oauth_grant_extraction_preserves_scope_and_skips_browser_or_malformed_items() {
+        let opaque: OpaqueLegacyGrants = serde_json::from_value(json!([
+            {
+                "id": "g-ro",
+                "name": "readonly-api",
+                "workspaces": ["ws-api", "ws-api"],
+                "read_only": true,
+                "oauth_password": "pw-ro",
+                "bearer_token": "ignored-bearer"
+            },
+            {
+                "id": "g-rw",
+                "name": "writable-web",
+                "workspaces": ["ws-web"],
+                "oauth_password": "pw-rw"
+            },
+            {
+                "id": "g-browser",
+                "name": "browser-temp",
+                "workspaces": ["ws-api"],
+                "read_only": false,
+                "oauth_password": "unexpected-browser-pw",
+                "browser": { "token_sha256": "abc", "expires_at_unix_secs": 999, "allowed_origins": [] }
+            },
+            {
+                "unknown": "synthetic-old-secret"
+            }
+        ]))
+        .unwrap();
+        let extracted = opaque.extract_legacy_oauth_grants().unwrap();
+        assert_eq!(
+            extracted,
+            vec![
+                crate::auth::LegacyOAuthGrant {
+                    id: "g-ro".into(),
+                    name: "readonly-api".into(),
+                    workspaces: vec!["ws-api".into()],
+                    write: false,
+                    oauth_password: "pw-ro".into(),
+                },
+                crate::auth::LegacyOAuthGrant {
+                    id: "g-rw".into(),
+                    name: "writable-web".into(),
+                    workspaces: vec!["ws-web".into()],
+                    write: true,
+                    oauth_password: "pw-rw".into(),
+                },
+            ]
+        );
     }
 }

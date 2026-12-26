@@ -293,7 +293,11 @@ fn client_impact(key: &str) -> &'static str {
             "已经发出去的访问令牌全部作废，每个连上的客户端都要重新授权一次。\
              ChatGPT 那边不用删连接器：它会自己弹出重新授权，输一次口令就好。"
         }
-        "oauth_password" | "actions_oauth_password" => {
+        "oauth_password" => {
+            "服务 OAuth 口令已轮换：旧口令及由旧口令授权的 MCP 访问/刷新令牌已一并失效。\
+             ChatGPT 等连接器不用删，下次调用弹出重新授权时输入新口令即可。"
+        }
+        "actions_oauth_password" => {
             "已经授权过的客户端不受影响，继续能用。只有下次重新授权时，\
              授权页要填这个新口令。"
         }

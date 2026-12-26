@@ -1090,7 +1090,9 @@ fn require_mcp_auth(
         }
         // 验签、用途、受众、期限、client 注册和当前 grant/修订号都在 OAuth 运行时里核对；
         // 不通过就是 401，不把这串 Bearer 再当成别的凭据。
-        Some(CredentialSource::OAuthBearer(token)) => state.oauth.authenticate_mcp_access(token),
+        Some(CredentialSource::OAuthBearer(token)) => state
+            .oauth
+            .authenticate_mcp_access_at(token, &resolve_oauth_base(state, headers)),
         // 没带凭据：401 里的发现信息让 OAuth 客户端知道去哪里授权。
         _ => None,
     };

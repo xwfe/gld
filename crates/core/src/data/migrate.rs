@@ -93,8 +93,20 @@ fn corrupt_data_file(path: &Path, error: &serde_json::Error) -> AppError {
 /// 两个进程各自读改写整份文件，后写的会悄悄冲掉先写的，丢的可能是密钥。
 static WRITES_FORBIDDEN: AtomicBool = AtomicBool::new(false);
 
+pub fn has_legacy_root_files() -> AppResult<bool> {
+    let app_root = crate::home::data_home()?;
+    Ok(
+        app_root.join(LEGACY_PROFILES_FILE).exists()
+            || app_root.join(LEGACY_SETTINGS_FILE).exists(),
+    )
+}
+
 pub fn forbid_writes() {
     WRITES_FORBIDDEN.store(true, Ordering::SeqCst);
+}
+
+pub fn writes_forbidden() -> bool {
+    WRITES_FORBIDDEN.load(Ordering::SeqCst)
 }
 
 pub fn save(data: &AppData) -> AppResult<()> {

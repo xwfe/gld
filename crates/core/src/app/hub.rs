@@ -497,6 +497,9 @@ impl App {
             )));
         }
         self.with_data(|store| store.set_app_secret(HUB_SCOPE, key, value))?;
+        if key == "oauth_password" {
+            self.sync_hub_oauth_password(value, true)?;
+        }
         if listeners.host().hub_state().await != HubState::Stopped {
             self.restart_after_change(listeners).await?;
         }
@@ -544,6 +547,9 @@ impl App {
     ) -> AppResult<String> {
         validate_hub_key(key)?;
         let value = self.with_data(|store| store.regenerate_app_secret(HUB_SCOPE, key))?;
+        if key == "oauth_password" {
+            self.sync_hub_oauth_password(&value, true)?;
+        }
         if listeners.host().hub_state().await != HubState::Stopped {
             self.restart_after_change(listeners).await?;
         }

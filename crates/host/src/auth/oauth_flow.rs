@@ -11,10 +11,10 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use gld_core::auth::{
-    bearer_token, constant_time_eq_str, parse_credential, AccessReader, AuthContext,
-    ClientRegistrationStatus, ClientRegistry, CredentialKind, OAuthBinding, RegisteredClient,
-    RegistrationError,
+    bearer_token, constant_time_eq_str, AccessReader, AuthContext, ClientRegistrationStatus,
+    ClientRegistry, OAuthBinding, RegisteredClient, RegistrationError, HUB_OAUTH_GRANT_ID,
 };
+use gld_core::hub::HUB_SCOPE;
 
 pub const OAUTH_CODE_TTL_SECONDS: u64 = 300;
 /// 同时等待兑换的授权码上限；每个码最多占用几百字节。
@@ -138,6 +138,23 @@ impl McpTokenClaims {
     }
 }
 
+/// 升级前（D18 以前）已签发的 MCP OAuth access/refresh claims：无 `version` 字段，`scope = "mcp"`。
+/// 服务口令签发的 `grant` 为 `None`（`token_use = "access" | "refresh"`），对应 `"hub-oauth"` 修订 1；
+/// 限定范围 grant 签发的 `grant = Some(id)`（`token_use = "grant_access" | "grant_refresh"`），对应其修订 1。
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LegacyMcpTokenClaims {
+    iss: String,
+    aud: String,
+    iat: i64,
+    exp: i64,
+    scope: String,
+    client_id: String,
+    token_use: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    grant: Option<String>,
+}
+
 impl OAuthRuntime {
     /// MCP 入口：`access` 必须是 App 授权写者发出的共享读者，`entry` 是该入口的作用域。
     pub fn new_mcp(
@@ -189,12 +206,20 @@ impl OAuthRuntime {
     /// 再用共享读者核对 grant 有效且凭据修订号仍是签发时那个。任何一步失败都返回 None，
     /// 调用方直接拒绝，不拿这个 token 去试别的凭据类型。
     pub fn authenticate_mcp_access(&self, token: &str) -> Option<AuthContext> {
+        self.authenticate_mcp_access_at(token, "")
+    }
+
+    /// 同 [`Self::authenticate_mcp_access`]，额外传入当前请求的对外基址以兼容早期按公网地址签发受众的历史令牌。
+    pub fn authenticate_mcp_access_at(&self, token: &str, server_url: &str) -> Option<AuthContext> {
         let OAuthAuthorization::Mcp { access, entry } = &self.authorization else {
             return None;
         };
-        let claims = self.decode_mcp(token, "access")?;
+        let (client_id, binding) = self
+            .decode_mcp(token, "access")
+            .map(|claims| (claims.client_id.clone(), claims.binding()))
+            .or_else(|| self.decode_legacy_mcp(token, "access", server_url, entry))?;
         access
-            .authenticate_oauth(entry, &claims.binding(), &claims.client_id, unix_now())
+            .authenticate_oauth(entry, &binding, &client_id, unix_now())
             .ok()
     }
 
@@ -208,6 +233,52 @@ impl OAuthRuntime {
             && claims.token_use == mcp_token_use(kind)
             && self.client_id_allowed(&claims.client_id))
         .then_some(claims)
+    }
+
+    fn decode_legacy_mcp(
+        &self,
+        token: &str,
+        kind: &str,
+        server_url: &str,
+        entry: &str,
+    ) -> Option<(String, OAuthBinding)> {
+        if !self.can_sign() {
+            return None;
+        }
+        let claims: LegacyMcpTokenClaims = decode_claims(token, &self.token_secret, &self.audience)
+            .ok()
+            .or_else(|| {
+                let legacy_aud = server_url.trim_end_matches('/');
+                if legacy_aud.is_empty() {
+                    return None;
+                }
+                decode_claims(token, &self.token_secret, legacy_aud).ok()
+            })?;
+        if claims.scope != "mcp" || !self.client_id_allowed(&claims.client_id) {
+            return None;
+        }
+        let binding = match claims.grant {
+            Some(grant_id) if !grant_id.trim().is_empty() => {
+                if claims.token_use != format!("grant_{kind}") {
+                    return None;
+                }
+                OAuthBinding {
+                    grant_id,
+                    credential_revision: 1,
+                }
+            }
+            None if entry == HUB_SCOPE => {
+                if claims.token_use != kind {
+                    return None;
+                }
+                OAuthBinding {
+                    grant_id: HUB_OAUTH_GRANT_ID.to_string(),
+                    credential_revision: 1,
+                }
+            }
+            _ => return None,
+        };
+        Some((claims.client_id, binding))
     }
 
     fn actions_enabled(&self) -> bool {
@@ -527,9 +598,7 @@ pub fn authorize_post(oauth: &OAuthRuntime, form: AuthorizeForm, server_url: &st
         }
         OAuthAuthorization::Mcp { access, .. } => {
             // 公开 ID 不存在、用途不是 OAuth、秘密错误、已轮换或已撤销，页面上是同一句话。
-            let confirmed = parse_credential(&form.password, CredentialKind::OAuth)
-                .ok()
-                .and_then(|id| access.confirm_oauth(id, &form.password, unix_now()).ok());
+            let confirmed = access.confirm_oauth_secret(&form.password, unix_now()).ok();
             let Some(binding) = confirmed else {
                 return retry(StatusCode::UNAUTHORIZED, "Invalid authorization credential");
             };
@@ -580,7 +649,7 @@ pub fn token_exchange(
     oauth: &OAuthRuntime,
     headers: &HeaderMap,
     mut form: TokenForm,
-    _server_url: &str,
+    server_url: &str,
 ) -> Response {
     if !oauth.can_sign() {
         return oauth_unavailable();
@@ -596,7 +665,7 @@ pub fn token_exchange(
 
     match form.grant_type.as_str() {
         "authorization_code" => authorization_code_exchange(oauth, form),
-        "refresh_token" => refresh_token_exchange(oauth, form),
+        "refresh_token" => refresh_token_exchange(oauth, form, server_url),
         _ => token_error(
             "unsupported_grant_type",
             "Only authorization_code and refresh_token are supported",
@@ -690,11 +759,11 @@ fn authorization_code_exchange(oauth: &OAuthRuntime, form: TokenForm) -> Respons
     }
 }
 
-fn refresh_token_exchange(oauth: &OAuthRuntime, mut form: TokenForm) -> Response {
+fn refresh_token_exchange(oauth: &OAuthRuntime, mut form: TokenForm, server_url: &str) -> Response {
     if form.refresh_token.is_empty() {
         return token_error("invalid_grant", "refresh_token is required");
     }
-    // 只取 refresh 用途的 claims；MCP 的续签沿用 refresh 里签名过的 grant 绑定。
+    // 只取 refresh 用途的 claims；MCP 的续签沿用 refresh 里签名过的 grant 绑定（含升级前签发的旧令牌）。
     let (claimed_client, binding) = match &oauth.authorization {
         OAuthAuthorization::Actions { .. } => {
             let Some(claims) = oauth
@@ -705,12 +774,17 @@ fn refresh_token_exchange(oauth: &OAuthRuntime, mut form: TokenForm) -> Response
             };
             (claims.client_id, None)
         }
-        OAuthAuthorization::Mcp { .. } => {
-            let Some(claims) = oauth.decode_mcp(&form.refresh_token, "refresh") else {
+        OAuthAuthorization::Mcp { entry, .. } => {
+            let Some((client_id, binding)) = oauth
+                .decode_mcp(&form.refresh_token, "refresh")
+                .map(|claims| (claims.client_id.clone(), claims.binding()))
+                .or_else(|| {
+                    oauth.decode_legacy_mcp(&form.refresh_token, "refresh", server_url, entry)
+                })
+            else {
                 return token_error("invalid_grant", "Invalid refresh_token");
             };
-            let binding = claims.binding();
-            (claims.client_id, Some(binding))
+            (client_id, Some(binding))
         }
     };
     if form.client_id.is_empty() {

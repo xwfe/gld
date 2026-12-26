@@ -1,10 +1,28 @@
 //! 创建与轮换共用材料规则；秘密只随成功提交的结果离开写入用例。
 
-use gld_policy::{CredentialKind, Grant, GrantPermissions, GrantStatus, ProjectScope};
+use gld_policy::{
+    CredentialKind, Grant, GrantPermissions, GrantStatus, ProjectScope, ServiceCapabilities,
+};
+use sha2::{Digest, Sha256};
 
 use super::{invalid, AccessRecord, AccessStore, CredentialRecord, TunnelBinding};
 use crate::auth::credential::{credential_lifetime, generate_secret, CredentialTtl, IssuedSecret};
 use crate::error::AppResult;
+
+/// 服务级 `oauth_password` 在统一授权存储中的固定 GrantId / CredentialId。
+/// 保持 ID 稳定可确保无感升级与口令轮换前后同一 OAuth client_id 的 CallerId 不分裂。
+pub const HUB_OAUTH_GRANT_ID: &str = "hub-oauth";
+pub const HUB_OAUTH_GRANT_NAME: &str = "oauth";
+
+/// 旧 `profiles.json` 中可无损迁入新存储的限定范围 OAuth grant。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LegacyOAuthGrant {
+    pub id: String,
+    pub name: String,
+    pub workspaces: Vec<String>,
+    pub write: bool,
+    pub oauth_password: String,
+}
 
 /// 已在应用层解析项目选择器的创建请求，不从存储缺省推导权限。
 #[derive(Debug)]
@@ -165,6 +183,226 @@ impl AccessStore {
             bindings.retain(|binding| binding.tunnel != tunnel);
             Ok(bindings.len() != before)
         })
+    }
+
+    /// 将服务级 `oauth_password` 同步进统一授权存储（`GrantId = "hub-oauth"`）。
+    /// 口令未变化时不产生磁盘写入也不递增修订号，确保升级与重启期间既有 OAuth 令牌无感续用；
+    /// 用户主动修改/重生成口令（`reactivate_if_revoked = true`）时递增修订号，使旧口令及旧口令签发的令牌失效。
+    pub fn upsert_service_oauth(
+        &self,
+        password: &str,
+        reactivate_if_revoked: bool,
+        now_unix_secs: u64,
+    ) -> AppResult<()> {
+        let password = password.trim();
+        if password.is_empty() {
+            return Err(invalid("OAuth password must not be empty"));
+        }
+        {
+            let current = self.snapshot()?;
+            if let Some(existing) = current.by_grant_id(HUB_OAUTH_GRANT_ID) {
+                let active = existing.grant.status == GrantStatus::Active;
+                if (!active && !reactivate_if_revoked)
+                    || (active && existing.credential.matches_secret(password))
+                {
+                    return Ok(());
+                }
+            }
+        }
+        self.change(|records| {
+            if let Some(index) = records
+                .iter()
+                .position(|record| record.grant.id == HUB_OAUTH_GRANT_ID)
+            {
+                let active = records[index].grant.status == GrantStatus::Active;
+                if !active && !reactivate_if_revoked {
+                    return Ok(());
+                }
+                if active && records[index].credential.matches_secret(password) {
+                    return Ok(());
+                }
+                let revision = records[index]
+                    .credential
+                    .revision
+                    .checked_add(1)
+                    .ok_or_else(|| invalid("Credential revision overflow"))?;
+                let credential_id = records[index].credential.id.clone();
+                if !active {
+                    let desired = records[index].grant.name.clone();
+                    let name = available_grant_name(records, &desired, "service", Some(index));
+                    records[index].grant.name = name;
+                    records[index].grant.status = GrantStatus::Active;
+                }
+                records[index].credential = CredentialRecord::prepare(
+                    credential_id,
+                    CredentialKind::OAuth,
+                    password,
+                    revision,
+                    now_unix_secs,
+                    None,
+                    Vec::new(),
+                )
+                .map_err(|error| invalid(&error))?;
+                return Ok(());
+            }
+            let record = build_service_oauth_record(records, password, now_unix_secs)?;
+            records.push(record);
+            Ok(())
+        })
+    }
+
+    /// 首次初始化 `AccessStore` 时，将历史 `oauth_password` 与旧 `profiles.json` 里的有效限定范围 OAuth grant
+    /// 一次性原子导入为标准 SHA-256 凭据记录（`revision = 1`），不落盘任何明文秘密。
+    pub fn import_legacy_oauth_grants(
+        &self,
+        legacy: &[LegacyOAuthGrant],
+        service_oauth_password: Option<&str>,
+        now_unix_secs: u64,
+    ) -> AppResult<()> {
+        let service_pw = service_oauth_password
+            .map(str::trim)
+            .filter(|secret| !secret.is_empty());
+        if legacy.is_empty() && service_pw.is_none() {
+            return Ok(());
+        }
+        self.change(|records| {
+            if let Some(password) = service_pw {
+                if !records
+                    .iter()
+                    .any(|record| record.grant.id == HUB_OAUTH_GRANT_ID)
+                {
+                    records.push(build_service_oauth_record(
+                        records,
+                        password,
+                        now_unix_secs,
+                    )?);
+                }
+            }
+            for item in legacy {
+                let grant_id = item.id.trim();
+                let secret = item.oauth_password.trim();
+                if grant_id.is_empty()
+                    || secret.is_empty()
+                    || item.workspaces.is_empty()
+                    || records.iter().any(|existing| existing.grant.id == grant_id)
+                {
+                    continue;
+                }
+                let credential_id =
+                    deterministic_credential_id(&format!("gld:legacy-oauth:{grant_id}"));
+                if records
+                    .iter()
+                    .any(|existing| existing.credential.id == credential_id)
+                {
+                    continue;
+                }
+                let preferred_name = item.name.trim();
+                let base_name = if preferred_name.is_empty() {
+                    "legacy-grant"
+                } else {
+                    preferred_name
+                };
+                let suffix: String = grant_id.chars().take(6).collect();
+                let name = available_grant_name(records, base_name, &suffix, None);
+                let record = AccessRecord {
+                    grant: Grant {
+                        id: grant_id.to_string(),
+                        name,
+                        scope: ProjectScope::Selected(item.workspaces.clone()),
+                        permissions: GrantPermissions {
+                            write: item.write,
+                            service: ServiceCapabilities::default(),
+                        },
+                        status: GrantStatus::Active,
+                    },
+                    credential: CredentialRecord::prepare(
+                        credential_id,
+                        CredentialKind::OAuth,
+                        secret,
+                        1,
+                        now_unix_secs,
+                        None,
+                        Vec::new(),
+                    )
+                    .map_err(|error| invalid(&error))?,
+                };
+                if record.validate().is_ok() {
+                    records.push(record);
+                }
+            }
+            Ok(())
+        })
+    }
+}
+
+fn build_service_oauth_record(
+    records: &[AccessRecord],
+    password: &str,
+    now_unix_secs: u64,
+) -> AppResult<AccessRecord> {
+    let name = available_grant_name(records, HUB_OAUTH_GRANT_NAME, "service", None);
+    let record = AccessRecord {
+        grant: Grant {
+            id: HUB_OAUTH_GRANT_ID.to_string(),
+            name,
+            scope: ProjectScope::AllProjects,
+            permissions: GrantPermissions {
+                write: true,
+                service: ServiceCapabilities {
+                    user_prompts: true,
+                    machine_mcp: true,
+                    managed_workspaces: true,
+                },
+            },
+            status: GrantStatus::Active,
+        },
+        credential: CredentialRecord::prepare(
+            deterministic_credential_id("gld:service-oauth:hub-oauth"),
+            CredentialKind::OAuth,
+            password,
+            1,
+            now_unix_secs,
+            None,
+            Vec::new(),
+        )
+        .map_err(|error| invalid(&error))?,
+    };
+    record.validate().map_err(|error| invalid(&error))?;
+    Ok(record)
+}
+
+fn deterministic_credential_id(tag: &str) -> String {
+    let digest = format!("{:x}", Sha256::digest(tag.as_bytes()));
+    digest[..32].to_string()
+}
+
+fn available_grant_name(
+    records: &[AccessRecord],
+    preferred: &str,
+    fallback_suffix: &str,
+    skip_index: Option<usize>,
+) -> String {
+    let taken = |candidate: &str| {
+        records.iter().enumerate().any(|(idx, record)| {
+            Some(idx) != skip_index
+                && record.grant.status == GrantStatus::Active
+                && record.grant.name.eq_ignore_ascii_case(candidate)
+        })
+    };
+    if !taken(preferred) {
+        return preferred.to_string();
+    }
+    let first_fallback = format!("{preferred}-{fallback_suffix}");
+    if !taken(&first_fallback) {
+        return first_fallback;
+    }
+    let mut n = 2usize;
+    loop {
+        let candidate = format!("{preferred}-{fallback_suffix}-{n}");
+        if !taken(&candidate) {
+            return candidate;
+        }
+        n += 1;
     }
 }
 

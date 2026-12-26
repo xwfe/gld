@@ -1,5 +1,5 @@
 use super::*;
-use gld_core::auth::remove_client_registry;
+use gld_core::auth::{remove_client_registry, CredentialKind, LegacyOAuthGrant};
 use gld_core::home::data_home;
 
 use crate::auth::test_home::run_isolated;
@@ -1307,4 +1307,198 @@ fn pending_codes_are_capped_and_expired_ones_make_room_again() {
             StatusCode::OK
         );
     }
+}
+
+#[test]
+fn pre_upgrade_mcp_passwords_and_tokens_verify_refresh_to_v3_and_respect_rotation() {
+    let home = tempfile::tempdir().unwrap();
+    let store = gld_core::auth::AccessStore::open_in(home.path()).unwrap();
+    store
+        .import_legacy_oauth_grants(
+            &[LegacyOAuthGrant {
+                id: "legacy-g1".into(),
+                name: "scoped-client".into(),
+                workspaces: vec!["ws-only".into()],
+                write: false,
+                oauth_password: "legacy-grant-pw".into(),
+            }],
+            Some("legacy-service-pw"),
+            unix_now(),
+        )
+        .unwrap();
+    let oauth = OAuthRuntime::new_mcp(
+        "gld:hub".into(),
+        "hub".into(),
+        "chatgpt-client-test".into(),
+        None,
+        TOKEN_SECRET.into(),
+        Arc::new(ClientRegistry::in_memory()),
+        store.reader(),
+    );
+    let base = "https://service.example.com";
+
+    // 1. 原 oauth_password 与历史 grant 口令在 /oauth/authorize 直接可用并签发 v3 令牌。
+    let service_code = authorize_code(&oauth, "chatgpt-client-test", base, "legacy-service-pw");
+    let service_tokens = body_json(exchange_code(
+        &oauth,
+        "chatgpt-client-test",
+        base,
+        service_code,
+    ));
+    let v3_access = service_tokens["access_token"].as_str().unwrap();
+    let v3_ctx = oauth
+        .authenticate_mcp_access(v3_access)
+        .expect("v3 service access");
+    assert!(v3_ctx.allows_project("any-ws"));
+    assert!(v3_ctx.may_write_project());
+
+    // 2. 升级前已签发的 30d access_token 与 90d refresh_token（全权与限定范围、稳定受众与地址受众）直接续用。
+    let now = unix_now() as i64;
+    let legacy_hub_access = sign_claim_value(&json!({
+        "iss": "gld:hub",
+        "aud": "gld:hub",
+        "iat": now,
+        "exp": now + 3600,
+        "scope": "mcp",
+        "client_id": "chatgpt-client-test",
+        "token_use": "access"
+    }));
+    let legacy_url_access = sign_claim_value(&json!({
+        "iss": base,
+        "aud": base,
+        "iat": now,
+        "exp": now + 3600,
+        "scope": "mcp",
+        "client_id": "chatgpt-client-test",
+        "token_use": "access"
+    }));
+    let legacy_hub_refresh = sign_claim_value(&json!({
+        "iss": "gld:hub",
+        "aud": "gld:hub",
+        "iat": now,
+        "exp": now + 7200,
+        "scope": "mcp",
+        "client_id": "chatgpt-client-test",
+        "token_use": "refresh"
+    }));
+    let legacy_scoped_access = sign_claim_value(&json!({
+        "iss": "gld:hub",
+        "aud": "gld:hub",
+        "iat": now,
+        "exp": now + 3600,
+        "scope": "mcp",
+        "client_id": "chatgpt-client-test",
+        "token_use": "grant_access",
+        "grant": "legacy-g1"
+    }));
+    let legacy_scoped_refresh = sign_claim_value(&json!({
+        "iss": "gld:hub",
+        "aud": "gld:hub",
+        "iat": now,
+        "exp": now + 7200,
+        "scope": "mcp",
+        "client_id": "chatgpt-client-test",
+        "token_use": "grant_refresh",
+        "grant": "legacy-g1"
+    }));
+
+    let pre_ctx = oauth
+        .authenticate_mcp_access(&legacy_hub_access)
+        .expect("legacy hub access");
+    assert_eq!(
+        pre_ctx.id(),
+        v3_ctx.id(),
+        "升级前后同一 client_id 的 CallerId 不分裂"
+    );
+    assert!(oauth
+        .authenticate_mcp_access_at(&legacy_url_access, base)
+        .is_some());
+    assert!(oauth
+        .authenticate_mcp_access_at(&legacy_url_access, "https://other.example.com")
+        .is_none());
+
+    let scoped_ctx = oauth
+        .authenticate_mcp_access(&legacy_scoped_access)
+        .expect("legacy scoped access");
+    assert!(scoped_ctx.allows_project("ws-only"));
+    assert!(!scoped_ctx.allows_project("other-ws"));
+    assert!(!scoped_ctx.may_write_project());
+
+    // 3. 旧 refresh_token 刷新后平滑换发为 v3 McpTokenClaims，范围与身份保持不变。
+    let refreshed_hub = token_exchange(
+        &oauth,
+        &HeaderMap::new(),
+        TokenForm {
+            grant_type: "refresh_token".into(),
+            client_id: "chatgpt-client-test".into(),
+            refresh_token: legacy_hub_refresh.clone(),
+            ..TokenForm::default()
+        },
+        base,
+    );
+    assert_eq!(refreshed_hub.status(), StatusCode::OK);
+    let refreshed_hub_body = body_json(refreshed_hub);
+    let upgraded_hub_claims: McpTokenClaims = decode_claims(
+        refreshed_hub_body["access_token"].as_str().unwrap(),
+        TOKEN_SECRET,
+        "gld:hub",
+    )
+    .expect("upgraded v3 claims");
+    assert_eq!(upgraded_hub_claims.version, MCP_CLAIMS_VERSION);
+    assert_eq!(upgraded_hub_claims.grant_id, HUB_OAUTH_GRANT_ID);
+    assert_eq!(upgraded_hub_claims.credential_revision, 1);
+
+    let refreshed_scoped = token_exchange(
+        &oauth,
+        &HeaderMap::new(),
+        TokenForm {
+            grant_type: "refresh_token".into(),
+            client_id: "chatgpt-client-test".into(),
+            refresh_token: legacy_scoped_refresh.clone(),
+            ..TokenForm::default()
+        },
+        base,
+    );
+    assert_eq!(refreshed_scoped.status(), StatusCode::OK);
+    let refreshed_scoped_body = body_json(refreshed_scoped);
+    let upgraded_scoped_ctx = oauth
+        .authenticate_mcp_access(refreshed_scoped_body["access_token"].as_str().unwrap())
+        .expect("upgraded scoped access");
+    assert_eq!(upgraded_scoped_ctx.id(), scoped_ctx.id());
+    assert!(!upgraded_scoped_ctx.allows_project("other-ws"));
+
+    // 4. 用户主动更新 oauth_password 或撤销 grant 后，旧令牌与旧刷新令牌立即失效。
+    store
+        .upsert_service_oauth("user-rotated-pw", true, unix_now())
+        .unwrap();
+    assert!(oauth.authenticate_mcp_access(&legacy_hub_access).is_none());
+    let rejected_refresh = token_exchange(
+        &oauth,
+        &HeaderMap::new(),
+        TokenForm {
+            grant_type: "refresh_token".into(),
+            client_id: "chatgpt-client-test".into(),
+            refresh_token: legacy_hub_refresh,
+            ..TokenForm::default()
+        },
+        base,
+    );
+    assert_eq!(rejected_refresh.status(), StatusCode::BAD_REQUEST);
+
+    store.revoke("legacy-g1").unwrap();
+    assert!(oauth
+        .authenticate_mcp_access(&legacy_scoped_access)
+        .is_none());
+    let rejected_scoped_refresh = token_exchange(
+        &oauth,
+        &HeaderMap::new(),
+        TokenForm {
+            grant_type: "refresh_token".into(),
+            client_id: "chatgpt-client-test".into(),
+            refresh_token: legacy_scoped_refresh,
+            ..TokenForm::default()
+        },
+        base,
+    );
+    assert_eq!(rejected_scoped_refresh.status(), StatusCode::BAD_REQUEST);
 }

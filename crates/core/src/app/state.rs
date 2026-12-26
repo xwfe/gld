@@ -62,6 +62,30 @@ impl App {
     }
 
     pub(super) fn access_store(&self) -> AppResult<Arc<AccessStore>> {
+        {
+            let access = self
+                .access
+                .lock()
+                .map_err(|_| AppError::Message("authorization store lock poisoned".into()))?;
+            if let Some(store) = access.as_ref() {
+                return Ok(store.clone());
+            }
+        }
+        let (legacy_migrated, hub_oauth_password, legacy_oauth_grants) =
+            self.with_data(|data| {
+                if data.data().legacy_oauth_migrated {
+                    return Ok((true, None, Vec::new()));
+                }
+                let hub_password = data
+                    .get_app_secret(crate::hub::HUB_SCOPE, "oauth_password")
+                    .filter(|secret| !secret.trim().is_empty());
+                let legacy = data
+                    .data()
+                    .grants
+                    .extract_legacy_oauth_grants()
+                    .unwrap_or_default();
+                Ok((false, hub_password, legacy))
+            })?;
         let mut access = self
             .access
             .lock()
@@ -70,8 +94,38 @@ impl App {
             return Ok(store.clone());
         }
         let store = Arc::new(AccessStore::open()?);
+        if !legacy_migrated {
+            let now = super::grant::now_unix_secs()?;
+            if !store.snapshot()?.is_initialized() {
+                if hub_oauth_password.is_some() || !legacy_oauth_grants.is_empty() {
+                    store.import_legacy_oauth_grants(
+                        &legacy_oauth_grants,
+                        hub_oauth_password.as_deref(),
+                        now,
+                    )?;
+                }
+            } else if let Some(password) = hub_oauth_password.as_deref() {
+                store.upsert_service_oauth(password, false, now)?;
+            }
+            if !crate::data::writes_forbidden() {
+                self.with_data(|data| data.mark_legacy_oauth_migrated())?;
+            }
+        }
         *access = Some(store.clone());
         Ok(store)
+    }
+
+    pub(super) fn sync_hub_oauth_password(
+        &self,
+        password: &str,
+        reactivate_if_revoked: bool,
+    ) -> AppResult<()> {
+        let store = self.access_store()?;
+        store.upsert_service_oauth(
+            password,
+            reactivate_if_revoked,
+            super::grant::now_unix_secs()?,
+        )
     }
 
     #[cfg(test)]

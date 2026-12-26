@@ -7,7 +7,8 @@ use crate::settings::AppSettings;
 use crate::workspace::WorkspaceProfile;
 
 use super::migrate::{
-    data_file_path, load_existing, load_or_migrate, maybe_backup_legacy_files, save,
+    data_file_path, has_legacy_root_files, load_existing, load_or_migrate,
+    maybe_backup_legacy_files, save,
 };
 use super::model::AppData;
 
@@ -58,7 +59,11 @@ impl DataStore {
         let _guard = lock_data_file()?;
         let path = data_file_path()?;
         let existed_before = path.exists();
-        let data = load_or_migrate()?;
+        let had_legacy_root = !existed_before && has_legacy_root_files()?;
+        let mut data = load_or_migrate()?;
+        if !existed_before && !had_legacy_root {
+            data.legacy_oauth_migrated = true;
+        }
         let store = Self { data };
         if !existed_before {
             store.persist_unlocked()?;
@@ -67,6 +72,14 @@ impl DataStore {
             maybe_backup_legacy_files(&path)?;
         }
         Ok(store)
+    }
+
+    pub fn mark_legacy_oauth_migrated(&mut self) -> AppResult<()> {
+        if self.data.legacy_oauth_migrated {
+            return Ok(());
+        }
+        self.data.legacy_oauth_migrated = true;
+        self.save()
     }
 
     pub fn read_file<R>(f: impl FnOnce(&AppData) -> AppResult<R>) -> AppResult<R> {

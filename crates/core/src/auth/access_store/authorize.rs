@@ -185,6 +185,37 @@ impl AccessReader {
         })
     }
 
+    /// 授权页统一确认入口：既支持 `gld_oauth_v1.<id>.<secret>` 格式凭据，也支持平滑升级迁入的
+    /// 服务级 `oauth_password` 与历史限定范围 OAuth 口令。只匹配有效且用途为 OAuth 的记录。
+    pub fn confirm_oauth_secret(
+        &self,
+        submitted: &str,
+        now_unix_secs: u64,
+    ) -> AppResult<OAuthBinding> {
+        if submitted.is_empty() {
+            return Err(oauth_rejected());
+        }
+        if let Ok(credential_id) = crate::auth::parse_credential(submitted, CredentialKind::OAuth) {
+            return self.confirm_oauth(credential_id, submitted, now_unix_secs);
+        }
+        let current = self.snapshot()?;
+        let mut matched = None;
+        for record in current.records() {
+            if record.credential.kind == CredentialKind::OAuth
+                && record.grant.status == GrantStatus::Active
+                && record.credential.is_valid_at(now_unix_secs)
+                && record.credential.matches_secret(submitted)
+                && matched.is_none()
+            {
+                matched = Some(OAuthBinding {
+                    grant_id: record.grant.id.clone(),
+                    credential_revision: record.credential.revision,
+                });
+            }
+        }
+        matched.ok_or_else(oauth_rejected)
+    }
+
     /// 验证 OAuth access/refresh 里签名过的绑定是否仍是当前状态，每次调用读取最新快照。
     /// 验签、用途、受众和 token 期限由宿主先完成；这里不接受 token 或 URL 用途的 grant。
     pub fn authenticate_oauth(
@@ -873,5 +904,82 @@ mod tests {
         ] {
             assert!(!rejection.reason().is_empty());
         }
+    }
+
+    #[test]
+    fn confirm_oauth_secret_accepts_service_and_legacy_passwords_and_respects_rotation() {
+        let home = tempfile::tempdir().unwrap();
+        let store = AccessStore::open_in(home.path()).unwrap();
+        store
+            .import_legacy_oauth_grants(
+                &[crate::auth::LegacyOAuthGrant {
+                    id: "legacy-g1".into(),
+                    name: "scoped-demo".into(),
+                    workspaces: vec!["ws-1".into()],
+                    write: false,
+                    oauth_password: "scoped-password".into(),
+                }],
+                Some("service-password"),
+                100,
+            )
+            .unwrap();
+        store
+            .insert(record("token-only", "TokenOnly", "token-secret-not-oauth"))
+            .unwrap();
+
+        let reader = store.reader();
+        let hub_binding = reader
+            .confirm_oauth_secret("service-password", 100)
+            .unwrap();
+        assert_eq!(hub_binding.grant_id, crate::auth::HUB_OAUTH_GRANT_ID);
+        assert_eq!(hub_binding.credential_revision, 1);
+
+        let scoped_binding = reader.confirm_oauth_secret("scoped-password", 100).unwrap();
+        assert_eq!(scoped_binding.grant_id, "legacy-g1");
+        assert_eq!(scoped_binding.credential_revision, 1);
+        let scoped_ctx = reader
+            .authenticate_oauth("hub", &scoped_binding, "client-1", 100)
+            .unwrap();
+        assert!(scoped_ctx.allows_project("ws-1"));
+        assert!(!scoped_ctx.allows_project("ws-2"));
+        assert!(!scoped_ctx.may_write_project());
+
+        // 非 OAuth 用途凭据不能在 OAuth 授权页通过。
+        assert!(reader
+            .confirm_oauth_secret("token-secret-not-oauth", 100)
+            .is_err());
+
+        // 同口令重复同步不递增修订号，不中断既有令牌。
+        store
+            .upsert_service_oauth("service-password", false, 200)
+            .unwrap();
+        assert!(reader
+            .authenticate_oauth("hub", &hub_binding, "client-1", 200)
+            .is_ok());
+
+        // 用户主动更换口令时递增修订号，旧口令与旧绑定立即失效。
+        store
+            .upsert_service_oauth("rotated-password", true, 300)
+            .unwrap();
+        assert!(reader
+            .confirm_oauth_secret("service-password", 300)
+            .is_err());
+        assert!(reader
+            .authenticate_oauth("hub", &hub_binding, "client-1", 300)
+            .is_err());
+        let rotated_binding = reader
+            .confirm_oauth_secret("rotated-password", 300)
+            .unwrap();
+        assert_eq!(rotated_binding.grant_id, crate::auth::HUB_OAUTH_GRANT_ID);
+        assert_eq!(rotated_binding.credential_revision, 2);
+
+        // 撤销后非主动重设不会自动复活。
+        store.revoke(crate::auth::HUB_OAUTH_GRANT_ID).unwrap();
+        store
+            .upsert_service_oauth("rotated-password", false, 400)
+            .unwrap();
+        assert!(reader
+            .confirm_oauth_secret("rotated-password", 400)
+            .is_err());
     }
 }

@@ -396,7 +396,7 @@ Options:
 
   gld ls                  服务的地址、凭据（脱敏）和项目表
   gld ls api              项目 api 的配置
-  gld ls --reveal         凭据显示明文（旧服务凭据不再接入 MCP，揭示仅用于排查）
+  gld ls --reveal         凭据显示明文（OAuth 授权页填 oauth_password；API token 用 gld grant add 创建）
 
 Usage: gld list [OPTIONS] [PROJECT]
 
