@@ -2602,9 +2602,11 @@ Plan 模式下不能启动。只读 grant、URL 凭据（即使带 write）和 A
   ask 档放行前看一眼，不认得就 `deny`。
 - **撤销就停**：`gld grant rm` 把这把 grant 委派的任务一起收掉，在跑的叫停、等放行的作废，回显"停掉了它委派的 N 个 Agent 任务"。
 
+- **可执行路径与后台守护进程一致**：`action=agents` 的 `installed` 探测、`auto` 直接启动以及本机 `gld agent approve` 放行，均按「工作区 `executable-paths` → 全局 `executable-paths` → 守护进程 `PATH`」解析 Agent 与 `git`（Windows 同时按 `PATHEXT` 识别 `.cmd` / `.bat` / `.exe`），并将合成后的 `PATH` 注入委派子进程，避免 `launchd` / `systemd` / Windows 计划任务下拉起的守护进程找不到 Homebrew、`mise` 或依赖 `node` 的 Agent。
+
 **风险**见 [security.md](security.md#委派出去的-agent-是全权跑的)。
 
-**还没有的**：打回之后接着同一个会话改（现在要重新起一个，把审核意见写进提示）、中途补充指令、Windows。
+**还没有的**：打回之后接着同一个会话改（现在要重新起一个，把审核意见写进提示）、中途补充指令。
 
 ---
 

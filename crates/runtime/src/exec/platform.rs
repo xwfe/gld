@@ -78,6 +78,84 @@ fn windows_batch_token(value: &str) -> String {
     format!("\"{}\"", value.replace('"', "\"\""))
 }
 
+/// 构造同步 `std::process::Command`，统一处理 Windows `.cmd`/`.bat`/`.ps1` 包装、无窗标记、
+/// Unix 独立进程组以及合成 `PATH` 注入（供编码 Agent 委派与 git 快照子进程复用）。
+pub fn std_command_for_program(
+    program: &Path,
+    args: &[String],
+    search_path: Option<&std::ffi::OsStr>,
+    new_process_group: bool,
+) -> std::process::Command {
+    #[cfg(windows)]
+    let mut command = {
+        let raw = program.to_string_lossy();
+        let extension = program
+            .extension()
+            .and_then(|value| value.to_str())
+            .map(str::to_ascii_lowercase);
+        let flags = if new_process_group {
+            windows_hidden_creation_flags()
+        } else {
+            0x0800_0000
+        };
+        match extension.as_deref() {
+            Some("bat") | Some("cmd") => {
+                let mut cmd = std::process::Command::new("cmd.exe");
+                cmd.args(["/d", "/s", "/c"]);
+                cmd.raw_arg(windows_batch_command_line(&raw, args));
+                cmd.creation_flags(flags);
+                cmd
+            }
+            Some("ps1") => {
+                let cwd = Path::new(".");
+                let shell = super::resolve::resolve_system_program("pwsh", cwd, search_path)
+                    .or_else(|| {
+                        super::resolve::resolve_system_program("powershell", cwd, search_path)
+                    })
+                    .unwrap_or_else(|| std::path::PathBuf::from("powershell.exe"));
+                let mut cmd = std::process::Command::new(shell);
+                cmd.args([
+                    "-NoLogo",
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-File",
+                    windows_command_path(&raw).as_str(),
+                ])
+                .args(args);
+                cmd.creation_flags(flags);
+                cmd
+            }
+            _ => {
+                let mut cmd = std::process::Command::new(windows_command_path(&raw));
+                cmd.args(args);
+                cmd.creation_flags(flags);
+                cmd
+            }
+        }
+    };
+
+    #[cfg(not(windows))]
+    let mut command = {
+        let mut cmd = std::process::Command::new(program);
+        cmd.args(args);
+        #[cfg(unix)]
+        if new_process_group {
+            use std::os::unix::process::CommandExt;
+            cmd.process_group(0);
+        }
+        #[cfg(not(unix))]
+        let _ = new_process_group;
+        cmd
+    };
+
+    if let Some(path) = search_path {
+        command.env("PATH", path);
+    }
+    command
+}
+
 pub(super) fn platform_command_path(path: &Path) -> std::path::PathBuf {
     #[cfg(windows)]
     {

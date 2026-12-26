@@ -22,8 +22,9 @@ mod resolve;
 
 pub use native::native_builtin;
 use native::run_native_diagnostic;
+pub use platform::std_command_for_program;
 use process::run_command;
-pub use resolve::probe_program;
+pub use resolve::{probe_program, resolve_system_program};
 
 /// 程序解析仅需这两个应用已决定的本地入口设置。
 #[derive(Clone, Copy)]

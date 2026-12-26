@@ -107,6 +107,7 @@ impl Fixture {
             model: None,
             effort: None,
             timeout_minutes: None,
+            search_path: None,
         }
     }
 
@@ -132,6 +133,7 @@ impl Fixture {
             model,
             effort,
             timeout_minutes: None,
+            search_path: None,
         })
     }
 
@@ -605,6 +607,7 @@ fn unknown_agents_and_empty_prompts_are_refused() {
         model: None,
         effort: None,
         timeout_minutes: None,
+        search_path: None,
     })
     .expect_err("空提示");
     assert_eq!(error.code, "INVALID_ARGUMENT");
@@ -816,6 +819,7 @@ fn approval_can_change_the_agent_model_and_effort() {
             model,
             effort,
             timeout_minutes: None,
+            search_path: None,
         })
         .expect("存下")
     };
@@ -1504,5 +1508,52 @@ fn a_running_task_reports_only_a_short_output_tail() {
         tail.stdout.len() > RUNNING_TAIL_BYTES,
         "收尾后给长一点：{}",
         tail.stdout.len()
+    );
+}
+
+#[test]
+fn approve_resolves_bare_agent_from_configured_executable_paths() {
+    let f = Fixture::new();
+    let custom_bin = f.home.path().join("custom-bin");
+    std::fs::create_dir_all(&custom_bin).expect("custom-bin");
+    let agent_bin = custom_bin.join("custom-codex");
+    std::fs::write(
+        &agent_bin,
+        "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'custom-codex 2.0'; exit 0; fi\ncat >/dev/null\nprintf '%s' \"$PATH\" > seen-path.txt\necho 'recap: ok'\n",
+    )
+    .expect("write custom-codex");
+    std::fs::set_permissions(&agent_bin, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    std::fs::write(
+        agents_toml(f.data_home()),
+        "[agents.custom]\ncommand = [\"custom-codex\"]\nresult = { from = \"stdout\" }\n",
+    )
+    .expect("agents.toml");
+
+    let data_dir = f.data_home().join("data");
+    std::fs::create_dir_all(&data_dir).expect("data dir");
+    std::fs::write(
+        data_dir.join("profiles.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "global_executable_paths": custom_bin.display().to_string(),
+            "profiles": []
+        }))
+        .expect("json"),
+    )
+    .expect("profiles.json");
+
+    let waiting = f
+        .start("custom", Approval::Ask)
+        .expect("ask 档先存下等待放行");
+    assert_eq!(waiting.state, State::WaitingLocalApproval);
+
+    let running = approve(f.data_home(), &waiting.task_id)
+        .expect("approve 按配置的 executable_paths 找到裸名 Agent");
+    let done = f.finished(&running);
+    assert_eq!(done.state, State::AwaitingReview, "{done:?}");
+    assert_eq!(done.agent_version.as_deref(), Some("custom-codex 2.0"));
+    let seen_path = std::fs::read_to_string(f.root().join("seen-path.txt")).expect("seen-path.txt");
+    assert!(
+        seen_path.contains(&custom_bin.display().to_string()),
+        "子进程 PATH 应包含配置的 executable_paths：{seen_path}"
     );
 }

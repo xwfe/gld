@@ -74,3 +74,6 @@ pub(super) fn signal_process_tree(pid: u32, _signal: &str) {
         }
     }
 }
+
+#[cfg(not(any(unix, windows)))]
+pub(super) fn signal_process_tree(_pid: u32, _signal: &str) {}

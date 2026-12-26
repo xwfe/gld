@@ -185,6 +185,32 @@ fn resolve_program(
         })
 }
 
+/// 在合成 PATH 上解析程序或显式路径（兼容 Unix 可执行权限位与 Windows PATHEXT）。
+///
+/// 供编码 Agent 探测、启动及系统工具（如 git）在后台守护进程下复用项目与全局的 `executable-paths`。
+pub fn resolve_system_program(
+    program: &str,
+    cwd: &Path,
+    search_path: Option<&OsStr>,
+) -> Option<PathBuf> {
+    let trimmed = program.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let path = Path::new(trimmed);
+    if trimmed.contains(['/', '\\']) || path.is_absolute() {
+        let base = if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            cwd.join(path)
+        };
+        return executable_candidates(base)
+            .into_iter()
+            .find(|candidate| is_executable_file(candidate));
+    }
+    which_on_path(trimmed, cwd, search_path)
+}
+
 pub(super) fn which_on_path(
     program: &str,
     cwd: &Path,

@@ -154,6 +154,7 @@ fn start(
         model: args.get("model").and_then(Value::as_str),
         effort: args.get("effort").and_then(Value::as_str),
         timeout_minutes: args.get("timeout_minutes").and_then(Value::as_u64),
+        search_path: ctx.executable_path_env(),
     })
     .map_err(convert)?;
     let (dir, task) = agents::get(data_home, &task.task_id).map_err(convert)?;
@@ -173,15 +174,22 @@ fn agent_profiles(ctx: &ToolContext, data_home: &Path) -> Result<Value, Workspac
         .iter()
         .filter(|name| !profiles.contains_key(name.as_str()))
         .collect();
+    let search_path = ctx.executable_path_env();
     let rows: Vec<Value> = profiles
         .values()
         .filter(|profile| allowed(ctx, &profile.name))
         .map(|profile| {
             let program = profile.command.first().cloned().unwrap_or_default();
+            let installed = gld_runtime::exec::resolve_system_program(
+                &program,
+                ctx.workspace.root(),
+                search_path.as_deref(),
+            )
+            .is_some();
             json!({
                 "name": profile.name,
                 "program": program,
-                "installed": on_path(&program),
+                "installed": installed,
                 "result_from": profile.result.from,
                 "self_approval": profile.supports_self_approval(),
                 // 默认模型、推理强度（null 就是用这家自己配置里的），能不能在 start 时提议，强度能取哪些值。
@@ -390,17 +398,6 @@ fn tool_error(code: &'static str, message: String, category: &'static str) -> Wo
 
 fn canonical(path: &Path) -> std::path::PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
-}
-
-/// 程序在不在 PATH 上（或者给的就是一条存在的路径）。只是给 AI 看的提示，不挡着起。
-fn on_path(program: &str) -> bool {
-    let path = Path::new(program);
-    if path.components().count() > 1 {
-        return path.is_file();
-    }
-    std::env::var_os("PATH")
-        .map(|paths| std::env::split_paths(&paths).any(|dir| dir.join(program).is_file()))
-        .unwrap_or(false)
 }
 
 #[cfg(test)]
@@ -763,5 +760,74 @@ mod tests {
                 .contains("action=diff task_id=t path=gen_cases.py offset=235530"),
             "{page}"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn agent_profiles_and_delegation_resolve_configured_executable_paths() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let home = tempfile::tempdir().unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let bin_dir = home.path().join("custom-agent-bin");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        let helper = bin_dir.join("custom-node-helper");
+        std::fs::write(&helper, "#!/bin/sh\necho helper-ok\n").unwrap();
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let fake_agent = bin_dir.join("custom-codex-probe");
+        std::fs::write(
+            &fake_agent,
+            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'probe 2.0'; exit 0; fi\ncat >/dev/null\ncustom-node-helper\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake_agent, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(
+            agents::agents_toml(home.path()),
+            "[agents.probe]\ncommand = [\"custom-codex-probe\"]\nresult = { from = \"stdout\" }\n",
+        )
+        .unwrap();
+
+        let bare_ctx = ToolContext::for_test(workspace.path().into(), home.path().join("harness"))
+            .unwrap()
+            .with_agent_delegation("auto");
+        let before = agent_profiles(&bare_ctx, home.path()).unwrap();
+        let probe_before = before["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["name"] == "probe")
+            .unwrap();
+        assert_eq!(
+            probe_before["installed"], false,
+            "不在系统 PATH 时默认应为未安装"
+        );
+
+        let configured_ctx = bare_ctx.with_agent_runtime(vec![bin_dir], String::new());
+        let after = agent_profiles(&configured_ctx, home.path()).unwrap();
+        let probe_after = after["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["name"] == "probe")
+            .unwrap();
+        assert_eq!(
+            probe_after["installed"], true,
+            "配置 executable_paths 后应识别为已安装"
+        );
+
+        let caller = AuthContext::local_operator();
+        let started = start(
+            &configured_ctx,
+            &caller,
+            home.path(),
+            &json!({ "agent": "probe", "prompt": "run helper" }),
+        )
+        .unwrap();
+        let task_id = started["task_id"].as_str().unwrap();
+        let (_, finished) = agents::wait(home.path(), task_id, Duration::from_secs(5)).unwrap();
+        assert_eq!(finished.state, State::AwaitingReview);
+        assert_eq!(finished.agent_version.as_deref(), Some("probe 2.0"));
+        assert_eq!(finished.recap.as_deref(), Some("helper-ok"));
     }
 }

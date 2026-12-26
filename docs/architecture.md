@@ -176,8 +176,9 @@ Agent 继续消费同一份 owner 锁、私有文件原语和环境过滤实现�
 
 Agent 执行机制放在 `crates/agent`：`profile` 读取显式指定的档案路径并拼接参数，`store` 保存任务记录，
 `run` 持有唯一 `LIVE` 表、子进程与监视线程，负责超时、停止和运行前后的 Git 快照。
-它依赖 runtime 的已有环境过滤、脱敏和私有文件原语，不读取 GLD_HOME，也不反向查询应用层。
-Unix 进程组信号沿用原实现，仅 `run::signal` 局部允许 unsafe；Windows 委派仍按原行为返回不支持。
+它复用 runtime 的程序解析（含配置的 `executable_paths` 与 Windows `PATHEXT` / `.cmd` / `.bat` / `.ps1` 包装）、
+进程树终止、环境过滤、脱敏和私有文件原语，不读取 GLD_HOME，也不反向查询应用层。
+Unix 进程组信号沿用原实现，仅 `run::signal` 局部允许 unsafe；Windows 侧委托 runtime 的无窗进程组与进程树清理执行委派。
 
 core 的 `agents` 保留项目 ID、数据目录和 owner 锁的组合，负责提议、幂等、审批/拒绝、撤销、互斥与审核；
 `agents::results` 负责有界结果、报告和 diff 分页。工具入口继续核验主体、项目名单和 Planning；
@@ -185,8 +186,9 @@ core 的 `agents` 保留项目 ID、数据目录和 owner 锁的组合，负责�
 直接使用 agent crate 不是新的授权入口，不提供 OS 或网络沙箱。
 
 旧 `core::agents::{profile,store,run}` 类型路径通过重导出保留；直接构造 `run::Launch` 的 Rust 调用者
-需提供 `remove_env: Vec<String>`。core 显式传入 GLD_HOME，正式委派子进程无条件扣下它，即使档案
-`env_pass` 点名也不放回。版本探测和 Git 快照子进程沿用原行为，不把这条规则扩大到所有子进程。
+需提供 `remove_env: Vec<String>` 与 `search_path: Option<OsString>`。core 显式传入 GLD_HOME 与合成 `PATH`
+（`approve_with` 等无 `ToolContext` 的入口从指定 `data_home` 下的 `data/profiles.json` 读取项目与全局 `executable_paths`），
+正式委派子进程无条件扣下 `GLD_HOME`，即使档案 `env_pass` 点名也不放回；版本探测和 Git 快照子进程同样消费合成 `PATH`。
 任务 JSON、档案配置、MCP 回包、命令行帮助和 daemon 协议均不因拆分改变。
 
 ## core：内核与服务层

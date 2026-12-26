@@ -9,10 +9,11 @@
 //! - 一个监视线程：进程退出、被叫停、总时长到了、太久没输出，四种收尾。
 
 use std::collections::HashMap;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant, SystemTime};
@@ -231,6 +232,8 @@ pub struct Launch {
     pub total_timeout: Duration,
     /// 调用侧指定无条件移除的环境变量；不受档案 `env_pass` 影响。
     pub remove_env: Vec<String>,
+    /// 项目与全局 `executable_paths` 拼上系统 `PATH` 的合成搜索路径；`None` 时沿用当前进程 `PATH`。
+    pub search_path: Option<OsString>,
 }
 
 /// 起进程、起监视线程。失败时任务记成 `failed`、放开项目，返回原因。
@@ -242,13 +245,15 @@ pub fn launch(launch: Launch) -> Result<AgentTask, String> {
         prompt,
         total_timeout,
         remove_env,
+        search_path,
     } = launch;
+    let search_path_ref = search_path.as_deref();
     let (reason, gate) = match live().get(&task.task_id) {
         Some(entry) => (Arc::clone(&entry.reason), Arc::clone(&entry.gate)),
         None => return Err("内部错误：任务没有先占住项目".into()),
     };
     let root = PathBuf::from(&task.workspace_root);
-    let before = snapshot(&root, &task_dir, "before");
+    let before = snapshot(&root, &task_dir, "before", search_path_ref);
     let result_file = task_dir.join(store::RESULT_FILE);
     let _ = fs::remove_file(&result_file);
     let (argv, prompt_on_stdin) = profile.argv(
@@ -272,7 +277,7 @@ pub fn launch(launch: Launch) -> Result<AgentTask, String> {
         finish(&task_dir, &task);
         return Err(task.failure.clone().unwrap_or_default());
     }
-    task.agent_version = agent_version(&argv[0], &task_dir);
+    task.agent_version = agent_version(&argv[0], &task_dir, search_path_ref);
     task.version_unverified = !profile.verified.is_empty()
         && !task
             .agent_version
@@ -299,6 +304,7 @@ pub fn launch(launch: Launch) -> Result<AgentTask, String> {
         &profile,
         prompt_on_stdin.then_some(prompt.as_str()),
         &remove_env,
+        search_path_ref,
     );
     drop(gate_guard);
     let child = match spawned {
@@ -320,19 +326,19 @@ pub fn launch(launch: Launch) -> Result<AgentTask, String> {
         eprintln!("委派记录写不进 {}：{error}", task_dir.display());
     }
     let started = task.clone();
+    let job = WatchJob {
+        child,
+        task,
+        task_dir,
+        profile,
+        total_timeout,
+        before,
+        reason,
+        search_path,
+    };
     std::thread::Builder::new()
-        .name(format!("agent-{}", &task.task_id[..8]))
-        .spawn(move || {
-            watch(
-                child,
-                task,
-                task_dir,
-                profile,
-                total_timeout,
-                before,
-                reason,
-            )
-        })
+        .name(format!("agent-{}", &started.task_id[..8]))
+        .spawn(move || watch(job))
         .map_err(|error| format!("起不了监视线程：{error}"))?;
     Ok(started)
 }
@@ -344,70 +350,64 @@ fn spawn(
     profile: &AgentProfile,
     stdin_text: Option<&str>,
     remove_env: &[String],
+    search_path: Option<&OsStr>,
 ) -> Result<Child, String> {
-    #[cfg(not(unix))]
-    {
-        let _ = (argv, root, task_dir, profile, stdin_text, remove_env);
-        Err("Windows 上还不支持委派（RFC-0009 没验过 Windows 的进程组和信号）".into())
+    let open = |name: &str| {
+        create_private_file(&task_dir.join(name)).map_err(|error| format!("建不了 {name}：{error}"))
+    };
+    let program = gld_runtime::exec::resolve_system_program(&argv[0], root, search_path)
+        .unwrap_or_else(|| PathBuf::from(&argv[0]));
+    let mut command =
+        gld_runtime::exec::std_command_for_program(&program, &argv[1..], search_path, true);
+    command
+        .current_dir(root)
+        .stdin(Stdio::piped())
+        .stdout(open(store::STDOUT_FILE)?)
+        .stderr(open(store::STDERR_FILE)?);
+    for name in remove_env {
+        command.env_remove(name);
     }
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-
-        let open = |name: &str| {
-            create_private_file(&task_dir.join(name))
-                .map_err(|error| format!("建不了 {name}：{error}"))
-        };
-        let mut command = Command::new(&argv[0]);
-        command
-            .args(&argv[1..])
-            .current_dir(root)
-            .stdin(Stdio::piped())
-            .stdout(open(store::STDOUT_FILE)?)
-            .stderr(open(store::STDERR_FILE)?)
-            .process_group(0);
-        for name in remove_env {
+    // 和 exec_command 共用密钥过滤规则；档案可以放行 Agent 登录需要的变量。
+    for name in gld_runtime::exec::withheld_env_names() {
+        if !profile.env_pass.contains(&name) {
             command.env_remove(name);
         }
-        // 和 exec_command 共用密钥过滤规则；档案可以放行 Agent 登录需要的变量。
-        for name in gld_runtime::exec::withheld_env_names() {
-            if !profile.env_pass.contains(&name) {
-                command.env_remove(name);
-            }
-        }
-        let mut child = command.spawn().map_err(|error| error.to_string())?;
-        let mut stdin = child.stdin.take();
-        let text = stdin_text.unwrap_or_default().to_string();
-        // 另起线程写：提示很长、Agent 又不急着读的话，写满管道会卡住这里。
-        std::thread::spawn(move || {
-            if let Some(stdin) = stdin.as_mut() {
-                let _ = stdin.write_all(text.as_bytes());
-            }
-            drop(stdin);
-        });
-        Ok(child)
     }
+    let mut child = command.spawn().map_err(|error| error.to_string())?;
+    let mut stdin = child.stdin.take();
+    let text = stdin_text.unwrap_or_default().to_string();
+    // 另起线程写：提示很长、Agent 又不急着读的话，写满管道会卡住这里。
+    std::thread::spawn(move || {
+        if let Some(stdin) = stdin.as_mut() {
+            let _ = stdin.write_all(text.as_bytes());
+        }
+        drop(stdin);
+    });
+    Ok(child)
 }
 
 /// `<程序> --version` 的第一行，最多等 5 秒。拿不到就是 None，不挡着起跑。
 ///
 /// 在任务目录里问：认不得 `--version` 的程序会把它当成普通参数照常干活，写出来的东西
 /// 落在任务目录，不落在项目里或者 gld 的当前目录（测试的假脚本就这么干过）。
-fn agent_version(program: &str, task_dir: &Path) -> Option<String> {
-    let mut child = Command::new(program)
-        .arg("--version")
+fn agent_version(program: &str, task_dir: &Path, search_path: Option<&OsStr>) -> Option<String> {
+    let resolved = gld_runtime::exec::resolve_system_program(program, task_dir, search_path)?;
+    let args = vec!["--version".to_string()];
+    let mut child = gld_runtime::exec::std_command_for_program(&resolved, &args, search_path, true)
         .current_dir(task_dir)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
         .ok()?;
+    let pid = child.id();
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         match child.try_wait() {
             Ok(Some(_)) => break,
             Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
             _ => {
+                gld_runtime::session::terminate_process_tree(pid, "KILL");
                 let _ = child.kill();
                 let _ = child.wait();
                 return None;
@@ -436,20 +436,34 @@ fn stopped_state(why: u8) -> State {
     }
 }
 
-fn watch(
-    mut child: Child,
-    mut task: AgentTask,
+struct WatchJob {
+    child: Child,
+    task: AgentTask,
     task_dir: PathBuf,
     profile: AgentProfile,
     total_timeout: Duration,
     before: Option<Snapshot>,
     reason: Arc<AtomicU8>,
-) {
+    search_path: Option<OsString>,
+}
+
+fn watch(job: WatchJob) {
+    let WatchJob {
+        mut child,
+        mut task,
+        task_dir,
+        profile,
+        total_timeout,
+        before,
+        reason,
+        search_path,
+    } = job;
+    let search_path_ref = search_path.as_deref();
     let started = Instant::now();
     let idle_timeout = Duration::from_secs(profile.idle_timeout_secs.max(1));
     let mut last_size = 0u64;
     let mut last_output = Instant::now();
-    let pgid = child.id() as i32;
+    let pid = child.id();
     let ending = loop {
         match child.try_wait() {
             Ok(Some(status)) => break Ending::Exited(status.code()),
@@ -461,11 +475,11 @@ fn watch(
         }
         let why = reason.load(Ordering::SeqCst);
         if why != REASON_NONE {
-            stop_group(&mut child, pgid, profile.stop_signal);
+            stop_group(&mut child, pid, profile.stop_signal);
             break Ending::Stopped(why);
         }
         if started.elapsed() >= total_timeout {
-            stop_group(&mut child, pgid, profile.stop_signal);
+            stop_group(&mut child, pid, profile.stop_signal);
             break Ending::TimedOut(format!(
                 "总时长到了（{} 分钟）",
                 total_timeout.as_secs() / 60
@@ -476,7 +490,7 @@ fn watch(
             last_size = size;
             last_output = Instant::now();
         } else if last_output.elapsed() >= idle_timeout {
-            stop_group(&mut child, pgid, profile.stop_signal);
+            stop_group(&mut child, pid, profile.stop_signal);
             break Ending::TimedOut(format!(
                 "{} 秒没有任何输出，按卡住处理",
                 idle_timeout.as_secs()
@@ -486,7 +500,11 @@ fn watch(
     };
     // 正常退出也收一遍整组：全权跑的 Agent 留下的后台进程（dev server 之类）没人管就一直占着。
     #[cfg(unix)]
-    signal(pgid, libc::SIGTERM);
+    signal(pid as i32, libc::SIGTERM);
+    #[cfg(not(unix))]
+    if matches!(ending, Ending::Exited(_)) {
+        gld_runtime::session::terminate_process_tree(pid, "TERM");
+    }
 
     let root = PathBuf::from(&task.workspace_root);
     task.finished_at_ms = Some(now_ms());
@@ -520,22 +538,24 @@ fn watch(
             task.recap = read_result(&profile, &task_dir).ok();
         }
     }
-    let after = snapshot(&root, &task_dir, "after");
+    let after = snapshot(&root, &task_dir, "after", search_path_ref);
     task.before_tree = before.as_ref().map(|snapshot| snapshot.tree.clone());
     task.after_tree = after.as_ref().map(|snapshot| snapshot.tree.clone());
     match (&before, &after) {
-        (Some(before), Some(after)) => match task_diff(&root, &task_dir, before, after) {
-            Some((mut stats, bytes)) => {
-                task.changed_files_truncated = stats.len() > CHANGED_FILES_MAX;
-                stats.truncate(CHANGED_FILES_MAX);
-                task.changed_files = stats.iter().map(|stat| stat.path.clone()).collect();
-                task.file_stats = stats;
-                task.diff_bytes = Some(bytes);
-                // Agent 被叮嘱了别提交；提交了也照样算进 diff（树比的是工作区），只是要让审核的人知道。
-                task.head_moved = before.head != after.head;
+        (Some(before), Some(after)) => {
+            match task_diff(&root, &task_dir, before, after, search_path_ref) {
+                Some((mut stats, bytes)) => {
+                    task.changed_files_truncated = stats.len() > CHANGED_FILES_MAX;
+                    stats.truncate(CHANGED_FILES_MAX);
+                    task.changed_files = stats.iter().map(|stat| stat.path.clone()).collect();
+                    task.file_stats = stats;
+                    task.diff_bytes = Some(bytes);
+                    // Agent 被叮嘱了别提交；提交了也照样算进 diff（树比的是工作区），只是要让审核的人知道。
+                    task.head_moved = before.head != after.head;
+                }
+                None => task.changes_unknown = true,
             }
-            None => task.changes_unknown = true,
-        },
+        }
         _ => task.changes_unknown = true,
     }
     finish(&task_dir, &task);
@@ -549,10 +569,11 @@ fn output_size(task_dir: &Path) -> u64 {
         .sum()
 }
 
-/// 先发档案的信号等 5 秒，再 TERM 等 3 秒，最后 KILL。停的是整个进程组。
-fn stop_group(child: &mut Child, pgid: i32, first: StopSignal) {
+/// 先发档案的信号等 5 秒，再 TERM 等 3 秒，最后 KILL。停的是整个进程组 / 进程树。
+fn stop_group(child: &mut Child, pid: u32, first: StopSignal) {
     #[cfg(unix)]
     {
+        let pgid = pid as i32;
         let first = match first {
             StopSignal::Int => libc::SIGINT,
             StopSignal::Term => libc::SIGTERM,
@@ -574,7 +595,8 @@ fn stop_group(child: &mut Child, pgid: i32, first: StopSignal) {
     }
     #[cfg(not(unix))]
     {
-        let _ = (pgid, first);
+        let _ = first;
+        gld_runtime::session::terminate_process_tree(pid, "KILL");
         let _ = child.kill();
     }
     let _ = child.wait();
@@ -644,10 +666,18 @@ struct Snapshot {
     head: Option<String>,
 }
 
-fn git_with(root: &Path, index: Option<&Path>, args: &[&str]) -> Option<Vec<u8>> {
-    let mut command = Command::new("git");
+fn git_with(
+    root: &Path,
+    index: Option<&Path>,
+    args: &[&str],
+    search_path: Option<&OsStr>,
+) -> Option<Vec<u8>> {
+    let git = gld_runtime::exec::resolve_system_program("git", root, search_path)
+        .unwrap_or_else(|| PathBuf::from("git"));
+    let owned_args: Vec<String> = args.iter().map(|arg| (*arg).to_string()).collect();
+    let mut command =
+        gld_runtime::exec::std_command_for_program(&git, &owned_args, search_path, false);
     command
-        .args(args)
         .current_dir(root)
         .stdin(Stdio::null())
         .stderr(Stdio::null());
@@ -658,8 +688,8 @@ fn git_with(root: &Path, index: Option<&Path>, args: &[&str]) -> Option<Vec<u8>>
     output.status.success().then_some(output.stdout)
 }
 
-fn git(root: &Path, args: &[&str]) -> Option<Vec<u8>> {
-    git_with(root, None, args)
+fn git(root: &Path, args: &[&str], search_path: Option<&OsStr>) -> Option<Vec<u8>> {
+    git_with(root, None, args, search_path)
 }
 
 /// 把工作区整个写成一棵树。不是 git 仓库（或者没装 git）就是 None，改动记成"不知道"，不瞎报。
@@ -670,10 +700,15 @@ fn git(root: &Path, args: &[&str]) -> Option<Vec<u8>> {
 ///
 /// 临时 index 先从用户的 index 复制一份：`git add -A` 靠里面记的文件状态跳过没变的文件，大仓库也不用整个重读。
 /// 代价是往仓库的对象库里写了 blob 和树，没人引用，过期后 `git gc` 会清掉。
-fn snapshot(root: &Path, task_dir: &Path, label: &str) -> Option<Snapshot> {
+fn snapshot(
+    root: &Path,
+    task_dir: &Path,
+    label: &str,
+    search_path: Option<&OsStr>,
+) -> Option<Snapshot> {
     let index = task_dir.join(format!("{label}.index"));
     let _ = fs::remove_file(&index);
-    if let Some(path) = git(root, &["rev-parse", "--git-path", "index"]) {
+    if let Some(path) = git(root, &["rev-parse", "--git-path", "index"], search_path) {
         let path = PathBuf::from(String::from_utf8_lossy(&path).trim());
         let _ = fs::copy(root.join(path), &index);
     }
@@ -682,11 +717,12 @@ fn snapshot(root: &Path, task_dir: &Path, label: &str) -> Option<Snapshot> {
         root,
         Some(&index),
         &["add", "-A", "--ignore-errors", "--", "."],
+        search_path,
     )
-    .and_then(|_| git_with(root, Some(&index), &["write-tree"]));
+    .and_then(|_| git_with(root, Some(&index), &["write-tree"], search_path));
     let _ = fs::remove_file(&index);
     let tree = String::from_utf8_lossy(&tree?).trim().to_string();
-    let head = git(root, &["rev-parse", "--verify", "-q", "HEAD"])
+    let head = git(root, &["rev-parse", "--verify", "-q", "HEAD"], search_path)
         .map(|out| String::from_utf8_lossy(&out).trim().to_string());
     Some(Snapshot { tree, head })
 }
@@ -701,6 +737,7 @@ fn task_diff(
     task_dir: &Path,
     before: &Snapshot,
     after: &Snapshot,
+    search_path: Option<&OsStr>,
 ) -> Option<(Vec<store::FileStat>, u64)> {
     let numstat = git(
         root,
@@ -714,6 +751,7 @@ fn task_diff(
             &before.tree,
             &after.tree,
         ],
+        search_path,
     )?;
     let mut stats = parse_numstat(&numstat);
     let patch = git(
@@ -726,6 +764,7 @@ fn task_diff(
             &before.tree,
             &after.tree,
         ],
+        search_path,
     )?;
     // 两次 git diff 比的是同样两棵树、同样不认改名，文件一样、顺序一样。对不上就不记位置，不能把一个文件的段标到另一个头上。
     let sections = file_sections(&patch);
@@ -846,6 +885,7 @@ mod tests {
                     prompt: String::new(),
                     total_timeout: Duration::from_secs(10),
                     remove_env: Vec::new(),
+                    search_path: None,
                 })
             });
             before_spawn.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -901,6 +941,7 @@ mod tests {
                     prompt: String::new(),
                     total_timeout: Duration::from_secs(10),
                     remove_env: Vec::new(),
+                    search_path: None,
                 })
             });
             after_check.recv_timeout(Duration::from_secs(5)).unwrap();

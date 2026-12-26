@@ -12,6 +12,11 @@ pub use control::{kill_session, write_stdin};
 pub use list::list_runs;
 pub use output::read_output;
 
+/// 向以 `pid` 为根的进程组或进程树发送停止信号（Unix 发进程组信号，Windows 走 `taskkill /T` + `TerminateProcess`）。
+pub fn terminate_process_tree(pid: u32, signal: &str) {
+    process_control::signal_process_tree(pid, signal);
+}
+
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};

@@ -18,6 +18,7 @@ pub use results::{
     OUTPUT_TAIL_BYTES, RUNNING_TAIL_BYTES,
 };
 
+use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -85,6 +86,43 @@ pub struct StartRequest<'a> {
     pub model: Option<&'a str>,
     pub effort: Option<&'a str>,
     pub timeout_minutes: Option<u64>,
+    /// 项目与全局 `executable_paths` 拼上系统 `PATH` 的合成搜索路径；`None` 时按 `data_home` 下的配置补齐。
+    pub search_path: Option<OsString>,
+}
+
+/// 从指定 `data_home` 的 `data/profiles.json` 读取项目与全局 `executable_paths`，拼上当前进程 `PATH`。
+///
+/// 供 `gld agent approve` 等没有 `ToolContext` 的入口复用与 `exec_command` 完全一致的可执行文件搜索口径，
+/// 且不读取进程级 `GLD_HOME` 环境变量，避免并行测试串目录。
+pub fn executable_search_path(data_home: &Path, workspace_root: &Path) -> Option<OsString> {
+    let canonical = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let target = canonical(workspace_root);
+    let data = fs::read_to_string(data_home.join("data").join("profiles.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<crate::data::AppData>(&raw).ok());
+    let (workspace_paths, global_paths) = match data.as_ref() {
+        Some(data) => {
+            let workspace_paths = data
+                .profiles
+                .iter()
+                .find(|profile| {
+                    !profile.path.trim().is_empty() && canonical(Path::new(&profile.path)) == target
+                })
+                .map(|profile| profile.runtime.executable_paths.as_str())
+                .unwrap_or("");
+            (workspace_paths, data.global_executable_paths.as_str())
+        }
+        None => ("", ""),
+    };
+    let mut paths = crate::tools::context::merge_executable_paths(workspace_paths, global_paths);
+    if let Some(system_path) = std::env::var_os("PATH") {
+        for entry in std::env::split_paths(&system_path) {
+            if !paths.iter().any(|existing| existing == &entry) {
+                paths.push(entry);
+            }
+        }
+    }
+    std::env::join_paths(paths).ok()
 }
 
 pub fn agents_toml(data_home: &Path) -> PathBuf {
@@ -272,7 +310,19 @@ pub fn start(request: StartRequest<'_>) -> Result<AgentTask, AgentError> {
     drop(requests_lock);
     match request.approval {
         Approval::Ask => Ok(task),
-        Approval::Auto => launch(request.data_home, dir, task, profile, full_prompt),
+        Approval::Auto => {
+            let search_path = request
+                .search_path
+                .or_else(|| executable_search_path(request.data_home, &root));
+            launch(
+                request.data_home,
+                dir,
+                task,
+                profile,
+                full_prompt,
+                search_path,
+            )
+        }
     }
 }
 
@@ -354,7 +404,8 @@ pub fn approve_with(
             format!("读不了存下的提示：{error}"),
         )
     })?;
-    launch(data_home, dir, task, profile, prompt)
+    let search_path = executable_search_path(data_home, Path::new(&task.workspace_root));
+    launch(data_home, dir, task, profile, prompt, search_path)
 }
 
 /// 要"自行判断"那一档，档案里就得有 `self_command`。没有就拒，**不退回全放开**：那等于背着用户把权放大。
@@ -390,6 +441,7 @@ fn launch(
     mut task: AgentTask,
     profile: AgentProfile,
     prompt: String,
+    search_path: Option<OsString>,
 ) -> Result<AgentTask, AgentError> {
     check_approval(data_home, &profile, &task.agent_approval)?;
     let agents_root = store::root(data_home);
@@ -419,6 +471,7 @@ fn launch(
         prompt,
         total_timeout,
         remove_env: vec![crate::home::HOME_ENV.to_string()],
+        search_path,
     })
     .map_err(|message| AgentError::new("AGENT_SPAWN_FAILED", message))
 }
