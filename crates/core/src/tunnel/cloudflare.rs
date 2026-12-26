@@ -53,7 +53,12 @@ pub fn extract_trycloudflare_url(line: &str) -> Option<String> {
         };
         let end = start + suffix_rel + SUFFIX.len();
         let host = &line[start + PREFIX.len()..end - SUFFIX.len()];
-        if host.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') && !host.is_empty() {
+        // `api.trycloudflare.com` 是 cloudflared 申请临时隧道的控制面接口，
+        // 请求失败时错误日志会带 `Post "https://api.trycloudflare.com/tunnel"`，不能当成隧道公网地址。
+        if !host.is_empty()
+            && !host.eq_ignore_ascii_case("api")
+            && host.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        {
             return Some(line[start..end].trim_end_matches('/').to_string());
         }
         search_from = start + PREFIX.len();
@@ -386,18 +391,9 @@ async fn stream_cloudflare_output<R, E>(
 
     // cloudflared logs primarily to stderr; read stdout and stderr concurrently.
     let (line_tx, mut line_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
-    let stderr_line_tx = line_tx.clone();
-
-    tokio::spawn(async move {
-        let mut stdout = BufReader::new(stdout).lines();
-        while let Ok(Some(line)) = stdout.next_line().await {
-            if line_tx.send(line).is_err() {
-                break;
-            }
-        }
-    });
 
     if let Some(stderr) = stderr {
+        let stderr_line_tx = line_tx.clone();
         tokio::spawn(async move {
             let mut stderr = BufReader::new(stderr).lines();
             while let Ok(Some(line)) = stderr.next_line().await {
@@ -407,6 +403,15 @@ async fn stream_cloudflare_output<R, E>(
             }
         });
     }
+
+    tokio::spawn(async move {
+        let mut stdout = BufReader::new(stdout).lines();
+        while let Ok(Some(line)) = stdout.next_line().await {
+            if line_tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
 
     while let Some(line) = line_rx.recv().await {
         let _ = log.write_all(line.as_bytes()).await;
@@ -419,12 +424,8 @@ async fn stream_cloudflare_output<R, E>(
         }
     }
 
-    // 输出流结束（进程退了）。手上有什么就报什么，让调用方去判断。
-    if let Some(tx) = ready_tx.take() {
-        let _ = tx.send(TunnelSignal::Ready {
-            public_url: state.public_url,
-        });
-    }
+    // 输出流结束时尚未看到 `Registered tunnel connection` 说明 cloudflared 已提前退出；
+    // 直接释放 `ready_tx`，由 `try_spawn` 按未连上处理，避免把已退出进程残留在日志里的地址当成就绪隧道写回配置。
 }
 
 /// 逐行读 cloudflared 输出时攒下来的状态。
@@ -570,5 +571,43 @@ mod tests {
     fn ignores_invalid_hosts() {
         let line = "https://bad_host.trycloudflare.com";
         assert!(extract_trycloudflare_url(line).is_none());
+    }
+
+    #[test]
+    fn ignores_trycloudflare_provisioning_api_endpoint() {
+        let err_line = r#"ERR failed to request quick Tunnel: Post "https://api.trycloudflare.com/tunnel": context deadline exceeded"#;
+        assert!(extract_trycloudflare_url(err_line).is_none());
+
+        let mixed =
+            "from https://API.trycloudflare.com/tunnel got https://abc-def.trycloudflare.com/";
+        assert_eq!(
+            extract_trycloudflare_url(mixed).as_deref(),
+            Some("https://abc-def.trycloudflare.com")
+        );
+    }
+
+    #[tokio::test]
+    async fn premature_eof_before_registration_does_not_report_ready() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let log_path = dir.path().join("cloudflared.log");
+        let stdout =
+            std::io::Cursor::new(b"INF |  https://abc-def.trycloudflare.com  |\n".to_vec());
+        let stderr: Option<std::io::Cursor<Vec<u8>>> = None;
+        let (tx, rx) = oneshot::channel();
+
+        stream_cloudflare_output(
+            stdout,
+            stderr,
+            &log_path,
+            true,
+            "https://named.example.com".into(),
+            tx,
+        )
+        .await;
+
+        assert!(
+            rx.await.is_err(),
+            "未注册连接前子进程退出不应发送 Ready 信号"
+        );
     }
 }

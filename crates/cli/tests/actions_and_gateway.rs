@@ -611,7 +611,10 @@ fn actions_and_the_local_cli_do_not_see_each_others_runs() {
 /// 换地址前签发的 access token 仍继续有效（受众按 workspace_id 绑定，与 URL 无关）。
 #[test]
 fn actions_oauth_discovery_follows_current_config_without_restart() {
-    let env = Env::new();
+    #[allow(unused_mut)]
+    let mut env = Env::new();
+    #[cfg(unix)]
+    env.fake_binary("cloudflared", "#!/bin/sh\nexit 1\n");
     env.write("note.txt", "actions-oauth-refresh\n");
     let gateway_port = free_port();
     let actions_port = free_port();
@@ -823,7 +826,10 @@ fn actions_oauth_token(actions_port: u16, password: &str) -> (String, String) {
 /// `api_key` 模式不出现 OAuth scheme，`servers` 同样跟随变化，`/health` 的 `tools_loaded` 不受影响。
 #[test]
 fn actions_openapi_follows_current_config_without_restart() {
-    let env = Env::new();
+    #[allow(unused_mut)]
+    let mut env = Env::new();
+    #[cfg(unix)]
+    env.fake_binary("cloudflared", "#!/bin/sh\nexit 1\n");
     let gateway_port = free_port();
     let oauth_port = free_port();
     let api_key_port = free_port();
