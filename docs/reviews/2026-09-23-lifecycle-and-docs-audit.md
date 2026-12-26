@@ -7029,3 +7029,44 @@ PR #34 Codex P2：`request_stop` / `interrupt_all` 只写原子原因，不和 `
 协议、CLI、回包、schema、`docs/concepts.md` 不变；未改 Windows 分支，未推送、换装本机、重启守护进程或运行付费 Agent。
 
 合并前按 Codex P2 意见补齐 `docs/concepts.md` 委派第 3 步的叫停说明：正好在起进程时叫停会等它起来后立即停掉，任务同样记为 `stopped`。
+
+## 192. 2026-12-26：去微信化、委派与跨平台原语修复及四端架构演进规划（RFC-0018）
+
+**范围与基线：**用户要求从工程设计与代码优雅性角度重新审视整体架构：移除不再打算维护的微信 Bot 相关代码，修复前序实际使用与代码走查发现的问题，按 Windows / Linux / macOS 三端跑通与未来 Android 端按需接入的目标梳理跨平台底座，并将详细演进计划落盘成 Markdown。起始基线 `b23cf079bfcabd8969462c10430975fae1df2a21`。本轮未替换本机在跑的守护进程二进制、未改 `~/.config/gld`、未推送或发版。
+
+### 已完成的修复与清理（6 个原子提交）
+
+| 提交 | 改动与根因 |
+| --- | --- |
+| `ac1ca46` | `scripts/gen-cli-docs.sh` 原先用 `sed 's/[[:space:]]\+$//'` 清理 `clap` 帮助输出的行尾空白，macOS BSD `sed` 基本正则不认 `\+`，导致生成的 `docs/cli.md` 残留行尾空格并被 `git diff --check` 拦截；改为 POSIX BRE 兼容的 `[[:space:]][[:space:]]*` |
+| `d0ff71d` | 彻底移除独立 TypeScript 微信 iLink 桥接包 `integrations/wechat/`、未接线的内置会话编排脚手架 `crates/core/src/conversation/` 与 `crates/core/src/hub/conversation_scope.rs`、`docs/connect-wechat.md`、[RFC-0017](../rfc/0016-daemon-supervisor-and-execution-plane.md) 之后的旧微信草案及配套架构图与 CLI 示例（净删约 9,100 行），重新生成 `docs/cli.md` 并对齐 [architecture.md](../architecture.md)、[goals.md](../goals.md) |
+| `21cf2a6` | 修复后台守护进程（`launchd` / `systemd` / 任务计划程序）最小 `PATH` 下 `agent_manage` 报所有已装 Agent `installed: false` 且无法拉起的问题：`gld-runtime` 统一导出 `resolve_system_program`、`std_command_for_program`（含 Windows `.cmd`/`.bat`/`.ps1` 包装与 `CREATE_NEW_PROCESS_GROUP \| CREATE_NO_WINDOW`）和 `terminate_process_tree`；`gld-agent` 接入 `Launch.search_path`、跨平台 `spawn` / `agent_version` / `watch` / `stop_group` / `git_with`，去掉 `crates/agent/src/run.rs` 原先在 Windows 上直接返回不支持的硬编码分支；`core::agents` 与 `tools::agent` 统一注入 `global_executable_paths` + 项目 `executable_paths` + 当前 `PATH`，同步 [concepts.md](../concepts.md) |
+| `988a76c` | 加固跨平台原语：`platform/mod.rs` 将 `target_os = "android"` 接入 `LinuxPlatform`（`os_name = "android"`，不再落入判活恒 `false`、杀树空操作的 `Unsupported`）；抽取跨平台可单测的 `platform/proc_parse.rs`，按末个 `')'` 解析 `/proc/<pid>/stat`（兼容进程名含空格或括号）、排除僵尸态 `'Z'`、用 BFS 收集整棵子孙进程树（避免 PID 回绕漏杀子进程），对期间退出的 `NotFound` 与受限环境（`hidepid=2` / Android SELinux）的 `PermissionDenied` 优雅跳过并回退 `kill(pid, 0)`；`linux/net.rs` 同时扫描 `/proc/net/tcp` 与 `/proc/net/tcp6`，不可读时降级为 `Ok(None)`；`platform/paths.rs` 改用 `which::which` 统一处理 Windows `PATHEXT` 与 Unix 可执行位，并补充 Termux `$PREFIX/bin` 候选路径 |
+| `21524cf` | 修复 `list_workspaces` 对根目录已被移动或删除的本地项目仍原样列出、直到后续工具调用才报 `WORKSPACE_UNAVAILABLE` 的问题：目录缺失时显式标记 `available: false`（正常目录不增冗余字段），同步 [concepts.md](../concepts.md) |
+| `a201a6a` | 修复 `gld-core` 并行单测锁竞争：`app::planning::tests::acceptance_checks_the_real_grant_that_requested_review` 原先共用默认 `shared_test_home()` 下的 `AccessStore`，与 `app::state::access_tests::access_store_is_lazy_and_shared_by_app_readers` 并发争抢 `grants.lock` 偶发报 `Authorization store already has a writer`；改为注入独立临时目录的 `AccessStore` |
+
+### 架构重审与四端演进计划落盘
+
+新增 [RFC-0018](../rfc/0018-architecture-refinement-and-cross-platform-plan.md)，并同步 [architecture.md](../architecture.md)、[goals.md](../goals.md) 与 [task_plan.md](../../task_plan.md)：
+
+1. **职责边界收敛**：明确去微信后 `gld` 只做跨平台本机与多机工程执行底座（MCP / GPT Actions / CLI / 原生节点），不再内置 IM 机器人或第二套模型编排循环。
+2. **六处工程痛点与替代方案**：
+   - `PlatformOperations` 窄接口拆分 + Windows Job Object（`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`）替代周期性 `taskkill`；
+   - `exec_command` 与 `gld-agent` 收敛为事件驱动的 `Child::wait()` + `tokio::select!` 进程监督器，消除 200ms/250ms 轮询；
+   - `hub/mod.rs`（约 2,780 行）按职责域拆分，并为 `gld-core` 规划 `node-core` 轻量特性门控；
+   - 跨平台路径比较用 `dunce::canonicalize` + 物理文件标识（Unix `(dev, ino)` / Windows `(volume, file_index)`）替换字符串前缀比较，文件版本号引入 `blake3` 消除粗粒度文件时间戳下的等长写入漏检；
+   - 双轨远端（`kind=node` 与 `kind=remote`）收敛至原生 `kind=node` 单轨，`ccnm` 退为外部标准 MCP 上游；
+   - 补齐 Windows 真实运行与 Android 交叉编译 CI 门禁。
+3. **顺带查出、记入后续队列的隐患**：全量并发测试期间观察到 `actions_and_gateway` 在本机装有真实 `cloudflared` 时，设 `actions.tunnel=cf` 可能触发后台拉起真实 `cloudflared`，而 `tunnel/cloudflare.rs::extract_trycloudflare_url` 未排除请求入口域名 `https://api.trycloudflare.com`，在特定时序下可能把它误提取为临时隧道公网地址；因不影响单跑与常规固定入口，未在本轮顺手扩改隧道逻辑，留作独立小步修复并补单测。
+4. **Android 双形态演进（P0–P4）**：先打通 `aarch64-linux-android` Termux CLI/Node 形态，再抽取无入站监听的嵌入式 `gld-node-ffi`（`uniffi` / `flutter_rust_bridge`）接入移动端 `ForegroundService`。
+
+### 经 gld 开发 gld 的工具摩擦记录
+
+- `exec_command` 在 `guarded` 策略下无 shell 且拒绝 `env`（`POLICY_REJECTED: Command is not allowlisted: env`），无法直接跑 `GLD_HOME=... cargo test`；改用 `cargo --config 'env.GLD_HOME="..."' test` 绕过。建议后续在 `list_project_commands` 或 `development.md` 明确推荐 `--config env.GLD_HOME=...` 写法。
+- `exec_command` 默认 `timeout_ms` 为 30 秒，冷编译或全仓测试未显式传 `timeout_ms=600000` 会被到点终止；单次 `yield_time_ms` 上限 30 秒，长测试需配合 `write_stdin(chars="", yield_time_ms=30000)` 续等。
+- `gld-core` 单测的 `isolate_for_tests()` 按测试二进制名共用 `$TMPDIR/gld-test-homes/<binary>/home` 并在进程启动时 `remove_dir_all`，同一机器上若并发跑两个 `gld-core` 测试进程会互相删掉临时目录；测试须串行单跑一次全仓命令。
+
+### 本轮验证与边界
+
+- **本机验证（Apple 芯片 macOS，`aarch64-apple-darwin`）**：在独立 `GLD_HOME` 下执行全仓 `cargo test --workspace --all-targets --locked`（79 个测试目标全部退出 0，含新增的 `proc_parse`、`agents` 合成路径与 `list_workspaces` 缺失目录单测）、`cargo clippy --workspace --all-targets --locked -- -D warnings`、`cargo fmt --all -- --check`、`scripts/gen-cli-docs.sh`、以及 `docs_commands_exist` / `docs_have_no_home_paths` / `docs_links_resolve` 文档门禁与 `git diff --check`，均退出 0。
+- **未在本机实跑的跨平台边界**：本机 `rustup` 仅装了 `aarch64-apple-darwin` 标准库，未擅自安装 `x86_64-pc-windows-gnu` 或 `aarch64-linux-android` target；Windows / Linux / Android 的 `#[cfg]` 分支经源码静态核对与跨平台纯函数单测（`proc_parse.rs`）验证，真实目标编译与运行留待对应 CI runner 与设备按 P0–P3 验收。

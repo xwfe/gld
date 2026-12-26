@@ -246,14 +246,15 @@ git diff --check
 | D13 新协议、动态工具通知 | 明确目标客户端 + 兼容用例 | 不因版本日期新就迁移 |
 | grant 原地调范围、服务端审批 | 明确场景 | 不扩建角色系统或旧授权转换 |
 | Harness 锁等待上限、断电耐久、清理配额 | 长时阻塞/恢复/磁盘需求 | 缺口见审查 §7，不宣称已有保证 |
-| Linux 文件版本号毫秒内等长改动 | 真遇到漏检或脚本高频改文件 | 与 ccnm 一起把 inode 加进版本号，两边 `version_of` 一字不差；要不要做用户定 |
+| Linux 文件版本号毫秒内等长改动 | 真遇到漏检或脚本高频改文件 | 与 ccnm 一起把 inode 或内容哈希加进版本号，两边 `version_of` 一字不差；要不要做用户定 |
 | 语义导航、CI/PR 写操作 | 真实用例和授权 | 分别接入；managed worktree 已在 D20-A2 |
+| 架构瘦身与 Android 端节点（[RFC-0018](rfc/0018-architecture-refinement-and-cross-platform-plan.md)） | 按需推进跨平台底座收敛、Windows Job Object、`hub` 拆分或接入 Android 设备 | 按 RFC-0018 的 P1–P4 分步认领（Android 区分 Termux 独立节点与宿主 App 内嵌 `node-core` 轻量节点），每步独立留存真机或平台门禁证据 |
 
 ### G. 明确不做 / 暂停
 
 - `exec_command` 收 `env` 环境变量、`migrate` 角色：用户定了不做。
 - 内建真实 PTY：D19-T 先验证已有 provider，有可复现缺口再单独定范围。
-- 另起单项目 MCP 主服务、第二套 Goal/Plan/Task、完整 IDE/部署平台、Android/iOS：不纳入。
+- 另起单项目 MCP 主服务、第二套 Goal/Plan/Task、完整 IDE/部署平台、微信等内置聊天机器人桥接、iOS 本机自动化：不纳入。
 - D10-C0 旧 Cua 路线：默认路线暂停，probe 保留，不作为前置。
 - D10-C2/W2 托管浏览器：按实际需要，沿用 Playwright，不排在桌面与原生多机之前。
 - 为补齐旧路线 L0–L6 所有格子而无限扩展产品：不做。

@@ -33,7 +33,7 @@
 `core::auth` 重导出 `gld-policy` 的主体与授权类型；`core::tools::caller/write_class` 和
 `core::bridge::peer/session` 保留类型重导出，OAuth HTTP 入口归 `gld_host::auth`。
 crate 拆分保留的 Rust 导入路径不代表旧授权兼容；D18-A 已移除旧 grant 模型与明文凭据 DTO，协议版本见下文。
-Agent 和宿主的归属与迁移顺序见 [RFC-0014](rfc/0014-trust-boundary-crates.md)，状态只看 [task_plan.md](../task_plan.md)。
+Agent 和宿主的归属与迁移顺序见 [RFC-0014](rfc/0014-trust-boundary-crates.md)；去微信化后的架构重审、模块瘦身与四端跨平台（Windows / Linux / macOS / Android）按需演进计划见 [RFC-0018](rfc/0018-architecture-refinement-and-cross-platform-plan.md)，状态只看 [task_plan.md](../task_plan.md)。
 
 core 不负责 clap 命令行解析，
 但仍包含应用编排、节点客户端、隧道工具和本机 MCP 子进程管理。Agent 进程归 agent，工作区命令执行归 runtime；

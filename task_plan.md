@@ -1,6 +1,6 @@
 # gld 当前任务与后续规划
 
-更新日期：2026-11-30。**本文件是当前排队与认领入口**；每个待办的目标、要求和验收标准在
+更新日期：2026-12-26。**本文件是当前排队与认领入口**；每个待办的目标、要求和验收标准在
 [goals.md](docs/goals.md)，审查与验收过程保留在
 [生命周期审查](docs/reviews/2026-09-23-lifecycle-and-docs-audit.md)，用户用法见
 [项目开发生命周期](docs/project-lifecycle.md)。已完成项怎么做、怎么验的在审查和 git 历史里，这里不再留勾选清单。
@@ -179,7 +179,7 @@ ccnm 的 remote_* 接法继续兼容，浏览器继续复用 Playwright。OpenAI
 | D10-L1 基础输入与远端桌面 | 排在 L0 之后；未实施 | Enigo 输入、按需剪贴板；中文/换行/快捷键、DPI/显示变化、两任务争用、停止/断线负测；不做录像或长动作队列 |
 | D10-C0 旧 Cua 路线 | 默认路线暂停；既有 probe 保留 | 已有协议预检9项回归、全仓1142项通过的事实保留，见审查 §82；不再继续默认安装或扩建，不作为 L0/M0 前置，不回滚 W0/W1 |
 | D10-C2 / W2 托管浏览器 | 后续按实际需要，沿用 Playwright | 任务级 profile、下载/截图、产物与资源回收；不影响旧 browser 转发，不排在基础桌面与原生多机之前 |
-| D10-C6 Android/iOS | 不在当前三桌面平台交付范围 | 有明确移动端需求再单独立项，不提前安装 Appium 或开发设备/签名管理 |
+| D10-C6 Android 按需演进 | P0 平台原语已加固（审查 §192）；Termux 节点与宿主 App 内嵌 SDK 按需触发 | 设计与 P1–P4 分步计划见 [RFC-0018](docs/rfc/0018-architecture-refinement-and-cross-platform-plan.md)；不引入 Appium，排在桌面三端 M2/M3 之后按需认领；iOS 本机自动化不纳入 |
 | 补丁失败的原因分布 | 10-24 又数了一次（审查 §72），维持逐字比对 | 10-18 之后 287 次补丁失败 10 次（3.5%），诊断里 `anchor_not_found` 12、`context_not_found` 5、`context_ambiguous` 3、`context_drifted` 1，缩进、行尾空白、标点 0；10-18 那次 30 个原因里缩进 2 个。再攒一阵，`indentation` 等明显变多再议 |
 | 用户规则送到 ChatGPT | 已部署（2026-10-18，审查 §32） | `gld context -w gld` 里全局规则和仓库 `AGENTS.md` 都打 ✓。看 ChatGPT 下一轮经 gld 开发：提交说明有没有类型前缀和正文、文档有没有照规则写、撞到 gld 的毛病有没有写出来。没改善再考虑工具层提醒（比如回包里报未提交改动量）。见审查 §26。10-24 复核（§72）：这一周 ChatGPT 没在 gld 仓库里开发，没法验；别的仓库里 9 个提交 2 个带正文 |
 | 零中断升级（RFC-0008） | 稳定宿主基础与工作区交接代码已部署；工作区交接尚未进入正式发布包，仍非零中断 | §107 的隔离换代、读写和交互命令测试已过；真实连接器跨执行代、在线 `gld daemon upgrade`、Linux/Windows 仍缺证据。先补现有能力的实际验收，再考虑宿主更替；`host_handoff=false`、`zero_interruption=false` 的边界保留 |
@@ -200,7 +200,7 @@ ccnm 的 remote_* 接法继续兼容，浏览器继续复用 Playwright。OpenAI
 本节是唯一状态入口；RFC 不再维护完成清单。最初研究、独立审查与文档验证记录见审查 §150；
 各模块已实施范围以下表为准，shun 的实现状态仍由其自身任务文件维护。
 
-2026-12-26 用户决定停止微信接入并移除微信 ClawBot / iLink 桥接（原 D21）与未接线的内置主控 Bot 会话存储（原 D20-B `conversation` 模块及 RFC-0017）；`list_workspaces` 返回的 `caller` 身份元数据与 D20-A 确定性完成证据／委派恢复契约保留。
+2026-12-26 用户决定停止微信接入并移除微信 ClawBot / iLink 桥接（原 D21）与未接线的内置主控 Bot 会话存储（原 D20-B `conversation` 模块及 RFC-0017）；`list_workspaces` 返回的 `caller` 身份元数据与 D20-A 确定性完成证据／委派恢复契约保留。同轮完成编码 Agent 委派合成 `executable_paths` 与 Windows 进程树接线、Linux/Android 平台原语加固、`list_workspaces` 缺失目录 `available=false` 标记，并落盘四端跨平台架构演进计划 [RFC-0018](docs/rfc/0018-architecture-refinement-and-cross-platform-plan.md)（审查 §192）。
 
 2026-11-30 已用 Archify 交付[架构图集](docs/architecture-atlas.md)；2026-12-26 已删除已退役视图并更新 `runtime.json`、`records.json`（已同步到 A1.3/A1.4），对应 `runtime.svg`、`records.svg` 待下一次本机 Archify 导出刷新。
 
