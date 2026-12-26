@@ -12,7 +12,11 @@ pub struct LinuxPlatform;
 
 impl Platform for LinuxPlatform {
     fn os_name(&self) -> &'static str {
-        "linux"
+        if cfg!(target_os = "android") {
+            "android"
+        } else {
+            "linux"
+        }
     }
 
     fn find_pid_listening_on_port(&self, port: u16) -> AppResult<Option<u32>> {

@@ -1,40 +1,54 @@
+use std::collections::HashSet;
 use std::fs;
+use std::io::ErrorKind;
 use std::path::Path;
 
 use crate::error::{AppError, AppResult};
+use crate::platform::proc_parse::listening_inodes_for_port;
 
 pub fn find_pid_listening_on_port(port: u16) -> AppResult<Option<u32>> {
-    let port_hex = format!("{:04X}", port);
-    let content = fs::read_to_string("/proc/net/tcp")
-        .map_err(|err| AppError::Message(format!("read /proc/net/tcp failed: {err}")))?;
-
-    for line in content.lines().skip(1) {
-        let parts: Vec<&str> = line.split_whitespace().collect();
-        if parts.len() < 10 {
-            continue;
-        }
-        let local = parts[1];
-        let state = parts[3];
-        if state != "0A" {
-            continue;
-        }
-        let Some((_, port_part)) = local.split_once(':') else {
-            continue;
-        };
-        if port_part.eq_ignore_ascii_case(&port_hex) {
-            let inode = parts[9];
-            if let Some(pid) = pid_for_socket_inode(inode)? {
-                return Ok(Some(pid));
+    let mut inodes = HashSet::new();
+    for table in ["/proc/net/tcp", "/proc/net/tcp6"] {
+        match fs::read_to_string(table) {
+            Ok(content) => {
+                for inode in listening_inodes_for_port(&content, port) {
+                    inodes.insert(inode);
+                }
+            }
+            // Android 10+ 应用沙箱或无 IPv6 容器可能无 `/proc/net/tcp*` 或无读取权限，按“无法探测到占用 PID”降级。
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    ErrorKind::NotFound | ErrorKind::PermissionDenied
+                ) =>
+            {
+                continue;
+            }
+            Err(err) => {
+                return Err(AppError::Message(format!("read {table} failed: {err}")));
             }
         }
     }
-    Ok(None)
+    if inodes.is_empty() {
+        return Ok(None);
+    }
+    pid_for_socket_inodes(&inodes)
 }
 
-fn pid_for_socket_inode(inode: &str) -> AppResult<Option<u32>> {
+fn pid_for_socket_inodes(inodes: &HashSet<String>) -> AppResult<Option<u32>> {
     let proc = Path::new("/proc");
-    let entries =
-        fs::read_dir(proc).map_err(|err| AppError::Message(format!("read /proc failed: {err}")))?;
+    let entries = match fs::read_dir(proc) {
+        Ok(entries) => entries,
+        Err(err)
+            if matches!(
+                err.kind(),
+                ErrorKind::NotFound | ErrorKind::PermissionDenied
+            ) =>
+        {
+            return Ok(None);
+        }
+        Err(err) => return Err(AppError::Message(format!("read /proc failed: {err}"))),
+    };
 
     for entry in entries.flatten() {
         let file_name = entry.file_name();
@@ -56,9 +70,11 @@ fn pid_for_socket_inode(inode: &str) -> AppResult<Option<u32>> {
                 continue;
             };
             let link_str = link.to_string_lossy();
-            if link_str.starts_with("socket:[") && link_str.ends_with(']') {
-                let link_inode = &link_str[8..link_str.len() - 1];
-                if link_inode == inode {
+            if let Some(link_inode) = link_str
+                .strip_prefix("socket:[")
+                .and_then(|rest| rest.strip_suffix(']'))
+            {
+                if inodes.contains(link_inode) {
                     return Ok(Some(pid));
                 }
             }

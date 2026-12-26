@@ -2,9 +2,25 @@ use std::fs;
 use std::path::Path;
 
 use crate::error::{AppError, AppResult};
+use crate::platform::proc_parse::{descendants_bfs, parse_proc_stat};
 
 pub fn is_process_alive(pid: u32) -> bool {
-    Path::new("/proc").join(pid.to_string()).is_dir()
+    let proc_dir = Path::new("/proc").join(pid.to_string());
+    if let Ok(stat) = fs::read_to_string(proc_dir.join("stat")) {
+        if let Some((state, _)) = parse_proc_stat(&stat) {
+            return !matches!(state, 'Z' | 'X');
+        }
+        return true;
+    }
+    if proc_dir.is_dir() {
+        return true;
+    }
+    // `hidepid=2` 或 Android 应用沙箱下 `/proc/<pid>` 可能不可见，回退到 POSIX signal 0 探活。
+    let Ok(raw_pid) = libc::pid_t::try_from(pid) else {
+        return false;
+    };
+    let rc = unsafe { libc::kill(raw_pid, 0) };
+    rc == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
 }
 
 pub fn process_image_path(pid: u32) -> AppResult<Option<String>> {
@@ -16,9 +32,9 @@ pub fn process_image_path(pid: u32) -> AppResult<Option<String>> {
 }
 
 pub fn terminate_process_tree(root_pid: u32) -> AppResult<()> {
-    let children = collect_child_pids(root_pid)?;
+    let children = collect_child_pids(root_pid);
     for pid in children.iter().copied().rev() {
-        signal_pid(pid, libc::SIGTERM)?;
+        let _ = signal_pid(pid, libc::SIGTERM);
     }
     signal_pid(root_pid, libc::SIGTERM)?;
     std::thread::sleep(std::time::Duration::from_millis(200));
@@ -33,16 +49,13 @@ pub fn terminate_process_tree(root_pid: u32) -> AppResult<()> {
     Ok(())
 }
 
-fn collect_child_pids(root_pid: u32) -> AppResult<Vec<u32>> {
-    let mut pending = vec![root_pid];
-    let mut seen = std::collections::HashSet::from([root_pid]);
-    let mut ordered = Vec::new();
-    let proc = Path::new("/proc");
-
-    for entry in fs::read_dir(proc)
-        .map_err(|err| AppError::Message(format!("read /proc failed: {err}")))?
-        .flatten()
-    {
+/// 枚举 `/proc` 收集全部后代进程；忽略遍历途中已退出（ENOENT）或无权读取（EACCES / Android SELinux）的进程。
+fn collect_child_pids(root_pid: u32) -> Vec<u32> {
+    let Ok(entries) = fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    let mut pairs = Vec::new();
+    for entry in entries.flatten() {
         let file_name = entry.file_name();
         let Some(pid_str) = file_name.to_str() else {
             continue;
@@ -53,29 +66,23 @@ fn collect_child_pids(root_pid: u32) -> AppResult<Vec<u32>> {
         let Ok(pid) = pid_str.parse::<u32>() else {
             continue;
         };
-        let stat = fs::read_to_string(entry.path().join("stat"))
-            .map_err(|err| AppError::Message(format!("read stat failed: {err}")))?;
-        let Some(parent) = parent_pid_from_stat(&stat) else {
+        let Ok(stat) = fs::read_to_string(entry.path().join("stat")) else {
             continue;
         };
-        if pending.contains(&parent) && seen.insert(pid) {
-            ordered.push(pid);
-            pending.push(pid);
-        }
+        let Some((_, parent)) = parse_proc_stat(&stat) else {
+            continue;
+        };
+        pairs.push((pid, parent));
     }
-    Ok(ordered)
-}
-
-fn parent_pid_from_stat(stat: &str) -> Option<u32> {
-    let end = stat.rfind(')')?;
-    let rest = stat.get(end + 2..)?;
-    let parent = rest.split_whitespace().nth(1)?;
-    parent.parse().ok()
+    descendants_bfs(root_pid, &pairs)
 }
 
 fn signal_pid(pid: u32, signal: i32) -> AppResult<()> {
-    let result = unsafe { libc::kill(pid as i32, signal) };
-    if result == 0 || std::io::Error::last_os_error().kind() == std::io::ErrorKind::NotFound {
+    let Ok(raw_pid) = libc::pid_t::try_from(pid) else {
+        return Ok(());
+    };
+    let result = unsafe { libc::kill(raw_pid, signal) };
+    if result == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
         return Ok(());
     }
     Err(AppError::Message(format!(

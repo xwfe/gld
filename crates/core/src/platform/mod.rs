@@ -1,6 +1,6 @@
 //! 操作系统相关原语：端口占用查询、进程存活 / 终止、可执行文件查找。
 //!
-//! Windows 走 `windows-rs`，macOS / Linux 各有独立实现。上层代码只通过
+//! Windows 走 `windows-rs`，macOS / Linux（含 Android）各有独立实现。上层代码只通过
 //! [`platform()`] 拿到当前平台的实现，不直接依赖任何平台模块。
 
 use std::path::{Path, PathBuf};
@@ -38,16 +38,18 @@ pub trait Platform: Send + Sync {
     fn frpc_candidates(&self) -> Vec<PathBuf>;
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(any(target_os = "linux", target_os = "android", test))]
+mod proc_parse;
 #[cfg(target_os = "windows")]
 pub(crate) mod windows;
 
 mod paths;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 pub use linux::LinuxPlatform;
 #[cfg(target_os = "macos")]
 pub use macos::MacPlatform;
@@ -81,11 +83,16 @@ fn create_platform() -> Box<dyn Platform> {
     {
         Box::new(MacPlatform)
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     {
         Box::new(LinuxPlatform)
     }
-    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+    #[cfg(not(any(
+        target_os = "windows",
+        target_os = "macos",
+        target_os = "linux",
+        target_os = "android"
+    )))]
     {
         struct Unsupported;
         impl Platform for Unsupported {
