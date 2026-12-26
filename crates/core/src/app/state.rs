@@ -74,6 +74,11 @@ impl App {
         Ok(store)
     }
 
+    #[cfg(test)]
+    pub(super) fn set_access_store_for_test(&self, store: Arc<AccessStore>) {
+        *self.access.lock().unwrap() = Some(store);
+    }
+
     pub(super) fn with_tool_contexts<R>(
         &self,
         f: impl FnOnce(&mut HashMap<String, Arc<ToolContext>>) -> AppResult<R>,

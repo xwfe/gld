@@ -223,8 +223,12 @@ mod tests {
     #[test]
     fn acceptance_checks_the_real_grant_that_requested_review() {
         crate::home::isolate_for_tests();
+        let access_home = tempfile::tempdir().expect("access home");
         let project = tempfile::tempdir().expect("project");
         let app = App::load().expect("load app");
+        app.set_access_store_for_test(std::sync::Arc::new(
+            crate::auth::AccessStore::open_in(access_home.path()).expect("access store"),
+        ));
         let id = app
             .create_workspace(project.path(), WorkspaceCreateOptions::default())
             .expect("create workspace")
