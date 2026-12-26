@@ -16,6 +16,7 @@ pub mod image_tool;
 pub mod notebook;
 pub mod patch;
 mod patch_diag;
+pub mod path_clean;
 pub mod redaction;
 pub mod runs;
 pub mod service;

@@ -55,7 +55,7 @@ pub(super) fn command_for_program(program: &str, args: &[String]) -> Command {
         }
     }
 
-    let mut command = Command::new(program);
+    let mut command = Command::new(platform_program_arg(program));
     command.args(args);
     #[cfg(windows)]
     command.creation_flags(windows_hidden_creation_flags());
@@ -63,6 +63,16 @@ pub(super) fn command_for_program(program: &str, args: &[String]) -> Command {
 }
 
 #[cfg(windows)]
+fn platform_program_arg(program: &str) -> String {
+    windows_command_path(program)
+}
+
+#[cfg(not(windows))]
+fn platform_program_arg(program: &str) -> &str {
+    program
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
 fn windows_batch_command_line(program: &str, args: &[String]) -> String {
     let mut command_line = String::from("call ");
     command_line.push_str(&windows_batch_token(&windows_command_path(program)));
@@ -73,7 +83,7 @@ fn windows_batch_command_line(program: &str, args: &[String]) -> String {
     command_line
 }
 
-#[cfg(windows)]
+#[cfg_attr(not(windows), allow(dead_code))]
 fn windows_batch_token(value: &str) -> String {
     format!("\"{}\"", value.replace('"', "\"\""))
 }
@@ -165,9 +175,32 @@ pub(super) fn platform_command_path(path: &Path) -> std::path::PathBuf {
     path.to_path_buf()
 }
 
-#[cfg(windows)]
+#[cfg_attr(not(windows), allow(dead_code))]
 fn windows_command_path(path: &str) -> String {
-    path.strip_prefix("\\\\?\\").unwrap_or(path).to_string()
+    crate::path_clean::strip_windows_verbatim(path).into_owned()
+}
+
+#[cfg(test)]
+mod cross_platform_tests {
+    use super::*;
+
+    #[test]
+    fn windows_batch_command_line_cleans_drive_and_unc_verbatim_paths() {
+        assert_eq!(
+            windows_batch_command_line(
+                r"\\?\C:\workspace\Life Brain\run & tooling.cmd",
+                &["argument & value".to_string()]
+            ),
+            r#"call "C:\workspace\Life Brain\run & tooling.cmd" "argument & value""#
+        );
+        assert_eq!(
+            windows_batch_command_line(
+                r"\\?\UNC\buildsrv\ci\bootstrap.bat",
+                &[r#"quote"arg"#.to_string()]
+            ),
+            r#"call "\\buildsrv\ci\bootstrap.bat" "quote""arg""#
+        );
+    }
 }
 
 #[cfg(all(test, windows))]

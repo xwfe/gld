@@ -290,9 +290,8 @@ fn same_process_image(left: &Path, right: &Path) -> bool {
     let right = std::fs::canonicalize(right).unwrap_or_else(|_| right.to_path_buf());
     #[cfg(windows)]
     {
-        left.to_string_lossy()
-            .trim_start_matches("\\\\?\\")
-            .eq_ignore_ascii_case(right.to_string_lossy().trim_start_matches("\\\\?\\"))
+        gld_runtime::path_clean::display_plain_path(&left)
+            .eq_ignore_ascii_case(&gld_runtime::path_clean::display_plain_path(&right))
     }
     #[cfg(not(windows))]
     {

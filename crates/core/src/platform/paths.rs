@@ -1,8 +1,8 @@
 use std::path::{Path, PathBuf};
 
-/// 从当前进程 `PATH` 解析可执行文件（统一复用 `which`，兼容 Windows `PATHEXT` 与 Unix 可执行权限位）。
+/// 从当前进程 `PATH` 解析可执行文件（统一收口到 `gld_runtime::exec::resolve_system_program`）。
 pub fn resolve_from_path(name: &str) -> Option<PathBuf> {
-    which::which(name).ok()
+    gld_runtime::exec::resolve_system_program(name, Path::new("."), None)
 }
 
 pub fn append_if_exists(paths: &mut Vec<PathBuf>, candidate: impl AsRef<Path>) {

@@ -102,10 +102,7 @@ fn normalize_image_path(path: &Path) -> String {
     // QueryFullProcessImageNameW may return either a DOS path or an NT path
     // with the `\\?\\` prefix. Treat both forms as the same executable so a
     // stale frpc from a previous application instance cannot escape cleanup.
-    normalized
-        .strip_prefix("\\\\?\\")
-        .unwrap_or(&normalized)
-        .to_string()
+    gld_runtime::path_clean::strip_windows_verbatim(&normalized).into_owned()
 }
 
 fn process_ids() -> AppResult<Vec<u32>> {

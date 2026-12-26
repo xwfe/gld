@@ -149,11 +149,7 @@ fn spec_for(config_path: &Path) -> Result<Spec, String> {
 
 /// Windows 的 canonicalize 给出 `\\?\C:\…`，别的程序未必认，写进任务定义要还原成普通路径。
 fn without_verbatim_prefix(path: PathBuf) -> PathBuf {
-    let text = path.display().to_string();
-    match text.strip_prefix(r"\\?\") {
-        Some(plain) if plain.as_bytes().get(1) == Some(&b':') => PathBuf::from(plain),
-        _ => path,
-    }
+    gld_runtime::path_clean::plain_path_buf(&path)
 }
 
 /// 把这份配置交给服务管理器并启动。已配过的先停掉再换，重跑就是升级后的重启。

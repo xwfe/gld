@@ -198,7 +198,7 @@ impl Workspace {
     }
 
     pub fn root_display(&self) -> String {
-        self.root.to_string_lossy().into_owned()
+        crate::path_clean::display_plain_path(&self.root)
     }
 
     pub fn reject_unsafe_text(&self, raw_path: &str) -> WorkspaceResult<()> {

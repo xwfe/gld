@@ -70,8 +70,11 @@ fn verbatim_windows_paths_become_ordinary_ones() {
             .to_string()
     };
     assert_eq!(plain(r"\\?\C:\Users\me\gld.exe"), r"C:\Users\me\gld.exe");
-    // UNC 那种还原要改写法，留着不动。
-    assert_eq!(plain(r"\\?\UNC\host\share"), r"\\?\UNC\host\share");
+    assert_eq!(plain(r"\\?\UNC\host\share"), r"\\host\share");
+    assert_eq!(
+        plain(r"\\?\Volume{01234567-89ab-cdef-0123-456789abcdef}\gld.exe"),
+        r"\\?\Volume{01234567-89ab-cdef-0123-456789abcdef}\gld.exe"
+    );
     assert_eq!(plain("/usr/bin/gld"), "/usr/bin/gld");
 }
 
