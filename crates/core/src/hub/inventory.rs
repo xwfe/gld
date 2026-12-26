@@ -247,6 +247,14 @@ pub(super) fn workspace_required(tool: &str, members: &[Member]) -> Value {
 }
 
 pub(super) fn list_workspaces(members: &[Member], can_code: impl Fn(&CcnmMember) -> bool) -> Value {
+    let has_remote = members
+        .iter()
+        .any(|member| matches!(member, Member::Remote(_)));
+    let usage = if has_remote {
+        "Pass one of these ids or names as `workspace` on every other tool call. A workspace with kind=node uses the normal workspace tools and its exact id, including when its machine is offline. A workspace with kind=remote uses only the remote_* tools it lists."
+    } else {
+        "Pass one of these ids or names as `workspace` on every other tool call. A workspace with kind=node uses the normal workspace tools and its exact id, including when its machine is offline."
+    };
     tool_ok(json!({
         "workspaces": members
             .iter()
@@ -284,7 +292,7 @@ pub(super) fn list_workspaces(members: &[Member], can_code: impl Fn(&CcnmMember)
             })
             .collect::<Vec<_>>(),
         "count": members.len(),
-        "usage": "Pass one of these ids or names as `workspace` on every other tool call. A workspace with kind=node uses the normal workspace tools and its exact id, including when its machine is offline. A workspace with kind=remote uses only the remote_* tools it lists."
+        "usage": usage
     }))
 }
 

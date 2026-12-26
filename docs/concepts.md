@@ -621,7 +621,7 @@ gld remote add prod
 前提：本机装了 `ccnm`，并且它能连到那台机器。gld 起的是公开命令
 `ccnm mcp bridge`，SSH 连接、凭据和对面的目录全由 ccnm 自己管，gld 不碰。
 
-**远端项目的工具是另一套，名字带 `remote_` 前缀。**只读的七个，任何远端项目都有：
+**远端项目的工具是另一套，名字带 `remote_` 前缀**（只有当前连接至少能看见一个 `kind: "remote"` 项目时，服务才会在工具表、`initialize` 说明和 `list_workspaces` 提示里列出它们；纯本地与原生节点连接不暴露这套双轨说明）。只读的七个，任何远端项目都有：
 
 ```text
 remote_workspace_info  workspace=prod                     对面项目的名字、git 状态、平台

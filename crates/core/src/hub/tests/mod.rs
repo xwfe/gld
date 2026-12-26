@@ -2935,3 +2935,44 @@ fn list_workspaces_marks_local_workspaces_whose_directory_is_missing() {
         "缺失目录应标记 available=false：{web}"
     );
 }
+
+#[test]
+fn remote_instructions_and_usage_appear_only_when_remote_member_is_visible() {
+    let only_local = fixture();
+    let (local_init, _) = only_local.hub.handle_request(
+        &caller(),
+        &json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize" }),
+    );
+    let local_instructions = local_init["result"]["instructions"]
+        .as_str()
+        .expect("local instructions");
+    assert!(
+        !local_instructions.contains("kind=remote") && !local_instructions.contains("ccnm"),
+        "无远端成员时不应注入 ccnm 双轨说明：{local_instructions}"
+    );
+    let local_listed = call(&only_local.hub, LIST_WORKSPACES, json!({}));
+    let local_usage = local_listed["usage"].as_str().expect("local usage");
+    assert!(
+        !local_usage.contains("kind=remote") && !local_usage.contains("remote_*"),
+        "无远端成员时 list_workspaces usage 不应提及 remote_*：{local_usage}"
+    );
+
+    let with_remote = remote_fixture(RemoteSpy::new());
+    let (remote_init, _) = with_remote.hub.handle_request(
+        &caller(),
+        &json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize" }),
+    );
+    let remote_instructions = remote_init["result"]["instructions"]
+        .as_str()
+        .expect("remote instructions");
+    assert!(
+        remote_instructions.contains("kind=remote") && remote_instructions.contains("remote_*"),
+        "存在可见远端成员时应保留 kind=remote 路由说明：{remote_instructions}"
+    );
+    let remote_listed = call(&with_remote.hub, LIST_WORKSPACES, json!({}));
+    let remote_usage = remote_listed["usage"].as_str().expect("remote usage");
+    assert!(
+        remote_usage.contains("kind=remote") && remote_usage.contains("remote_*"),
+        "存在可见远端成员时 list_workspaces usage 应说明 remote_*：{remote_usage}"
+    );
+}

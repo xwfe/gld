@@ -5,7 +5,11 @@ use super::*;
 /// 经 hub 不暴露的工具：它们改的是所有对话共享的服务端状态，见模块说明第 1 条。
 pub(super) const HIDDEN_TOOLS: &[&str] = &["set_default_cwd", "get_default_cwd"];
 
-pub(super) const INSTRUCTIONS: &str = "This server is a gld hub: one connection to several workspaces. Every workspace tool call must include `workspace` (a project id or name returned by list_workspaces, or the exact managed ID returned by work_session). Listing projects, work_session start/list and machine MCP relay calls do not need a workspace. The server keeps no current workspace, so pass it again on every workspace call and never rely on the workspace of an earlier call. Workspaces are isolated from each other: paths are relative to the selected workspace root, command sessions and output_ref values only exist in the workspace that created them, and planning mode, permissions and tool sets are enforced per workspace. Before working in a workspace for the first time in a conversation, call workspace_context for it and follow only that workspace's instructions; never apply one workspace's instructions or skills to another. Planning mode is controlled exclusively by the gld CLI, and only the human operator can accept Goal or Plan reviews. If an operation returns DANGEROUS_OPERATION_REQUIRES_CONFIRMATION, retry the same tool with confirm=true only when the user's request already clearly authorizes it; otherwise ask the user. A workspace listed with kind=node is on a native gld machine: use its exact hub workspace id with the normal tools; offline nodes never fall back to this machine. A workspace listed with kind=remote is managed by ccnm and is reached only through the tools named remote_*, which it lists; the hub's own tools do not work on it and the remote_* tools do not work on a local workspace. The two sets are different contracts even where the names look alike, so never substitute one for the other, and read a remote workspace only through its own tools rather than assuming anything about it from a local one.";
+pub(super) const INSTRUCTIONS_BASE: &str = "This server is a gld hub: one connection to several workspaces. Every workspace tool call must include `workspace` (a project id or name returned by list_workspaces, or the exact managed ID returned by work_session). Listing projects, work_session start/list and machine MCP relay calls do not need a workspace. The server keeps no current workspace, so pass it again on every workspace call and never rely on the workspace of an earlier call. Workspaces are isolated from each other: paths are relative to the selected workspace root, command sessions and output_ref values only exist in the workspace that created them, and planning mode, permissions and tool sets are enforced per workspace. Before working in a workspace for the first time in a conversation, call workspace_context for it and follow only that workspace's instructions; never apply one workspace's instructions or skills to another. Planning mode is controlled exclusively by the gld CLI, and only the human operator can accept Goal or Plan reviews. If an operation returns DANGEROUS_OPERATION_REQUIRES_CONFIRMATION, retry the same tool with confirm=true only when the user's request already clearly authorizes it; otherwise ask the user. A workspace listed with kind=node is on a native gld machine: use its exact hub workspace id with the normal tools; offline nodes never fall back to this machine.";
+
+/// 仅在当前连接可见至少一个 `kind=remote`（ccnm）成员时追加，和 `list_tools_for`
+/// 按需暴露 `remote_*` 工具保持同一口径，避免纯本机/原生节点连接浪费上下文解释不存在的双轨工具。
+pub(super) const INSTRUCTIONS_REMOTE: &str = " A workspace listed with kind=remote is managed by ccnm and is reached only through the tools named remote_*, which it lists; the hub's own tools do not work on it and the remote_* tools do not work on a local workspace. The two sets are different contracts even where the names look alike, so never substitute one for the other, and read a remote workspace only through its own tools rather than assuming anything about it from a local one.";
 
 impl Hub {
     pub(super) fn installed_mcp(&self) -> Installed {
@@ -31,12 +35,17 @@ impl Hub {
     }
 
     pub(super) fn initialize_result(&self, auth: &AuthContext) -> Value {
-        let catalog = match self
+        let snapshot = self
             .snapshot()
-            .map(|(members, settings)| (visible_for(members, auth, &self.tool_profile), settings))
-        {
+            .map(|(members, settings)| (visible_for(members, auth, &self.tool_profile), settings));
+        let has_remote = snapshot.as_ref().is_ok_and(|(members, _)| {
+            members
+                .iter()
+                .any(|member| matches!(member, Member::Remote(_)))
+        });
+        let catalog = match &snapshot {
             Ok((members, settings)) if members.is_empty() => {
-                if self.work_sessions_offered(&settings, auth) {
+                if self.work_sessions_offered(settings, auth) {
                     "No user projects are registered. For a non-project task use work_session action=start; no gld add or Git repository is needed.".into()
                 } else {
                     "No workspaces are in this hub yet; the operator adds them from the gld CLI."
@@ -69,14 +78,19 @@ impl Hub {
             }
             Err(error) => format!("The workspace list is unavailable right now: {error}"),
         };
-        let relayed = match self.snapshot() {
-            Ok((_, settings)) if auth.may_use_machine_mcp() && !self.relay_definitions(&settings).is_empty() => format!(
+        let relayed = match &snapshot {
+            Ok((_, settings))
+                if auth.may_use_machine_mcp() && !self.relay_definitions(settings).is_empty() =>
+            {
+                format!(
                 "\n\nMCP servers installed on this machine are relayed too, outside any workspace: {} lists them and their tools, {} calls one.",
                 machine_mcp::relay::LIST,
                 machine_mcp::relay::CALL
-            ),
+                )
+            }
             _ => String::new(),
         };
+        let remote_note = if has_remote { INSTRUCTIONS_REMOTE } else { "" };
         json!({
             "protocolVersion": "2025-06-18",
             "capabilities": {
@@ -88,7 +102,7 @@ impl Hub {
                 "title": "hub · gld",
                 "version": env!("CARGO_PKG_VERSION")
             },
-            "instructions": format!("{INSTRUCTIONS}\n\n{catalog}{relayed}")
+            "instructions": format!("{INSTRUCTIONS_BASE}{remote_note}\n\n{catalog}{relayed}")
         })
     }
 
