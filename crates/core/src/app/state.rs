@@ -570,15 +570,13 @@ mod access_tests {
             // open_in 建立私有父目录；写入明确的空 schema，区分缺文件与合法空文件。
             drop(AccessStore::open_in(home.path()).unwrap());
             let path = home.path().join("access/v1/grants.json");
-            std::fs::write(
-                &path,
-                br#"{"schema_version":1,"records":[],"tunnel_bindings":[]}"#,
-            )
-            .unwrap();
-            #[cfg(unix)]
             {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+                use std::io::Write;
+                let mut private = crate::nodes::local_config::create_private_file(&path).unwrap();
+                private
+                    .write_all(br#"{"schema_version":1,"records":[],"tunnel_bindings":[]}"#)
+                    .unwrap();
+                private.sync_all().unwrap();
             }
             let store = Arc::new(AccessStore::open_in(home.path()).unwrap());
             assert!(store.snapshot().unwrap().is_initialized());

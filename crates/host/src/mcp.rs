@@ -2292,6 +2292,11 @@ mod tests {
                 files_under(&gld_core::home::data_home().unwrap(), &mut files);
                 let mut log = String::new();
                 for file in &files {
+                    if file.extension().and_then(|e| e.to_str()) == Some("lock")
+                        || file.file_name().and_then(|n| n.to_str()) == Some(".lock")
+                    {
+                        continue;
+                    }
                     let text = String::from_utf8_lossy(&std::fs::read(file).unwrap()).into_owned();
                     for secret in [TUNNEL_KEY, "another-tunnel-key", &token_secret, &new_secret] {
                         assert!(!text.contains(secret), "secret in {}", file.display());

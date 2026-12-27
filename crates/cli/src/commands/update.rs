@@ -664,7 +664,8 @@ mod tests {
         std::fs::write(&exe, "").unwrap();
         let (install, new_exe) = install_paths(&exe.canonicalize().unwrap()).unwrap();
         assert_eq!(install, exe.canonicalize().unwrap().parent().unwrap());
-        assert_eq!(new_exe.file_name().unwrap(), "gld");
+        let expected = if cfg!(windows) { "gld.exe" } else { "gld" };
+        assert_eq!(new_exe.file_name().unwrap(), expected);
     }
 
     #[test]

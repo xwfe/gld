@@ -187,25 +187,41 @@ fn a_duplicated_descriptor_cannot_extend_the_writer_lifetime() {
 #[test]
 fn failed_writes_and_rename_keep_the_old_snapshot_and_allow_retry() {
     let home = tempfile::tempdir().unwrap();
-    let store = AccessStore::open_in(home.path()).unwrap();
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut store = AccessStore::open_in(home.path()).unwrap();
     store.insert(record("one", "Client", "old-secret")).unwrap();
     let original = fs::read(&store.path).unwrap();
     let before = store.snapshot().unwrap();
     let reader = store.reader();
-    let parent = store.path.parent().unwrap();
-    let held_directory = parent.with_file_name("held-v1");
+    let parent = store.path.parent().unwrap().to_path_buf();
 
     // 用非目录阻止临时文件创建；不依赖测试是否以管理员身份运行。
-    fs::rename(parent, &held_directory).unwrap();
-    fs::write(parent, "blocked").unwrap();
-    assert!(store.insert(record("two", "New", "new-secret")).is_err());
-    assert!(Arc::ptr_eq(&before, &reader.snapshot().unwrap()));
-    assert_eq!(
-        fs::read(held_directory.join("grants.json")).unwrap(),
-        original
-    );
-    fs::remove_file(parent).unwrap();
-    fs::rename(&held_directory, parent).unwrap();
+    #[cfg(unix)]
+    {
+        let held_directory = parent.with_file_name("held-v1");
+        fs::rename(&parent, &held_directory).unwrap();
+        fs::write(&parent, "blocked").unwrap();
+        assert!(store.insert(record("two", "New", "new-secret")).is_err());
+        assert!(Arc::ptr_eq(&before, &reader.snapshot().unwrap()));
+        assert_eq!(
+            fs::read(held_directory.join("grants.json")).unwrap(),
+            original
+        );
+        fs::remove_file(&parent).unwrap();
+        fs::rename(&held_directory, &parent).unwrap();
+    }
+    #[cfg(windows)]
+    {
+        // Windows 上 .lock 句柄保持打开期间父目录不可重命名，改为将目标父级指向普通文件触发创建失败。
+        let blocked_parent = parent.join("blocked-parent");
+        fs::write(&blocked_parent, "blocked").unwrap();
+        let real_path = std::mem::replace(&mut store.path, blocked_parent.join("grants.json"));
+        assert!(store.insert(record("two", "New", "new-secret")).is_err());
+        store.path = real_path;
+        assert!(Arc::ptr_eq(&before, &reader.snapshot().unwrap()));
+        assert_eq!(fs::read(&store.path).unwrap(), original);
+        fs::remove_file(&blocked_parent).unwrap();
+    }
 
     // 目标目录使真实 rename 失败，原文件先保留到旁边，恢复后应能继续写。
     let held_file = store.path.with_extension("held");
@@ -214,7 +230,7 @@ fn failed_writes_and_rename_keep_the_old_snapshot_and_allow_retry() {
     assert!(store.revoke("one").is_err());
     assert!(Arc::ptr_eq(&before, &reader.snapshot().unwrap()));
     assert_eq!(fs::read(&held_file).unwrap(), original);
-    assert!(!fs::read_dir(parent).unwrap().any(|entry| {
+    assert!(!fs::read_dir(&parent).unwrap().any(|entry| {
         entry
             .unwrap()
             .file_name()

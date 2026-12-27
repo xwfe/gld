@@ -364,6 +364,8 @@ mod tests {
     #[test]
     fn workspace_secret_roundtrip() {
         crate::home::isolate_for_tests();
+        // 单元测试共享同一 GLD_HOME/data/profiles.json；整段读-改-删持锁，避免用旧快照冲掉并行测试写入的工作区。
+        let _guard = lock_data_file().expect("lock");
         let id = uuid::Uuid::new_v4().to_string().replace('-', "");
         let mut store = DataStore::load().expect("load");
         store

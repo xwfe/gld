@@ -512,7 +512,8 @@ mod tests {
                     .strip_prefix(home)
                     .unwrap()
                     .display()
-                    .to_string();
+                    .to_string()
+                    .replace('\\', "/");
                 (rel, leftover.project.clone())
             })
             .collect();
