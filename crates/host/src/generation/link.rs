@@ -297,9 +297,14 @@ fn answer_host_call(router: &Router, op: &str) -> Result<Value, String> {
             args,
         } => {
             if !matches!(&auth, WireAuth::Mcp { .. }) {
-                return Err("Native forwarding requires a grant-bound MCP identity".into());
+                return Ok(gld_core::hub::node_auth_required(
+                    "Native forwarding requires a grant-bound MCP identity",
+                ));
             }
-            let auth = auth_from_wire(auth)?;
+            let auth = match auth_from_wire(auth) {
+                Ok(auth) => auth,
+                Err(message) => return Ok(gld_core::hub::node_auth_required(&message)),
+            };
             Ok(router.node_call(&auth, member.into(), &tool, args))
         }
     }

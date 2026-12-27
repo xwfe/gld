@@ -573,6 +573,9 @@ gld node run --config node.json
 | --- | --- |
 | `NODE_PROTOCOL_UNSUPPORTED`（HTTP 426） | 节点授权版本缺失或不匹配；使用相互支持的版本，不降级重试 |
 | `NODE_TOOL_NOT_ALLOWED` | 该项目或调用方无权使用这个操作，或它不是协议支持的文件工具 |
+| `NODE_AUTH_REQUIRED` | 调用方缺少有效项目 grant，或节点登记代次已变更；本次未发送 |
+| `NODE_TARGET_MISMATCH` | 节点项目句柄与目标机器/项目不一致；本次未发送 |
+| `NODE_REGISTRY_UNAVAILABLE` | Hub 节点服务未启动、登记表或授权快照暂时不可读，或宿主转发管道在发送前不可用；本次未发送，恢复后可重试 |
 | `MACHINE_ALREADY_CONNECTED`（HTTP 409） | 这台机器已有连接，先关闭原节点；不会把原连接挤掉 |
 | `MACHINE_OFFLINE` | 没有可用连接，本次未发送；不会改用 Hub 本机或另一个同名项目 |
 | `MACHINE_REVOKED` | 该机器的专用凭据已撤销，本次未发送；须由操作员轮换为新凭据后恢复 |
@@ -580,9 +583,9 @@ gld node run --config node.json
 | `NODE_CARGO_PROJECT_REQUIRED` | 共享项目根缺少可访问的 `Cargo.toml` 或 `Cargo.lock`；没有启动命令 |
 | `MACHINE_BUSY` | 这台机器的连接忙了 5 秒还没空出来，本次未发送；稍后显式再调 |
 | `NODE_REQUEST_TOO_LARGE` | 请求超出节点消息上限，在写入网络前拒绝 |
+| `NODE_REQUEST_REJECTED` | 节点拒绝了本次 JSON-RPC 请求；按错误提示修正参数或状态 |
 | `NODE_RESPONSE_TOO_LARGE` | 读结果超过 8 MiB，连接保留；减小读取范围再试 |
-| `NODE_OUTCOME_UNKNOWN` | 已进入发送/等待阶段，但未收到有效回复；本次结果未知，不自动补发 |
-| `NODE_RESULT_UNKNOWN` | Hub 经节点桥没有拿到结果（如服务没在跑）；调用可能已在节点上执行过，不自动重发 |
+| `NODE_OUTCOME_UNKNOWN` | 已进入宿主转发或节点发送/等待阶段，但未收到有效回复；本次结果未知，不自动补发 |
 | `NODE_TOOL_UNSUPPORTED` | 这个节点不提供该工具；未发送 |
 | `NODE_ARGUMENT_UNSUPPORTED` | 节点不接受所给的某个参数；未发送 |
 | `NODE_PROJECT_READ_ONLY` | 该节点项目只读（目标机只读共享或 grant 没有 write）；补丁未执行 |

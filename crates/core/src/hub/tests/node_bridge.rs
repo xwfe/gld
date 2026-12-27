@@ -72,6 +72,33 @@ fn application_hubs_share_the_injected_bridge_without_owning_its_lifetime() {
 }
 
 #[test]
+fn hub_without_node_bridge_reports_registry_unavailable_and_retryable() {
+    let hub = Hub::fixed(
+        &HubConfig::default(),
+        Fixed {
+            profiles: Vec::new(),
+            remotes: Vec::new(),
+            settings: AppSettings::default(),
+        },
+    );
+    let member = NativeMember {
+        id: crate::nodes::workspace_handle("machine", "project"),
+        name: "machine/project".into(),
+        machine_id: "machine".into(),
+        remote_workspace_id: "project".into(),
+        online: false,
+        revoked: false,
+        tool_profile: "read-only".into(),
+    };
+    let result = hub.node_call(&oauth_client("client"), &member, "read_file", json!({}));
+    assert_eq!(
+        result["structuredContent"]["error"]["code"],
+        "NODE_REGISTRY_UNAVAILABLE"
+    );
+    assert_eq!(result["structuredContent"]["error"]["retryable"], true);
+}
+
+#[test]
 fn host_node_cleanup_stays_between_workspace_connections_and_machine_mcp() {
     let (mut hub, opened, _dir) = relay_hub(&["context7"], "compact");
     let spy = RemoteSpy::new();

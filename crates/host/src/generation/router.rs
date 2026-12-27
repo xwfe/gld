@@ -16,7 +16,7 @@ use crate::nodes::registry::Nodes;
 use gld_core::auth::AuthContext;
 use gld_core::generation::wire::{auth_to_wire, Op, WireNative};
 use gld_core::generation::{current_build_identity, CallError, McpReply};
-use gld_core::hub::{known_owner_keys, node_bridge_failure};
+use gld_core::hub::{known_owner_keys, node_registry_unavailable};
 use gld_core::nodes::NativeMember;
 use gld_core::settings::HubConfig;
 use gld_protocol::generation::{ExecutionRoute, GENERATION_PROTOCOL, STATE_FORMAT};
@@ -512,7 +512,7 @@ impl Router {
     ) -> Value {
         match self.nodes() {
             Some(nodes) => nodes.call(auth, &member, tool, args),
-            None => node_bridge_failure("服务没在跑"),
+            None => node_registry_unavailable("服务没在跑"),
         }
     }
 

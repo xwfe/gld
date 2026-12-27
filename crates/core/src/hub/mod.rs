@@ -247,12 +247,34 @@ pub trait NodeBridge: Send + Sync {
 
 pub use gld_protocol::generation::ExecutionRoute;
 
-/// 经宿主问节点失败时给模型的回包。等不到回复时节点可能已经执行了，所以不能叫它直接重试。
-pub fn node_bridge_failure(message: &str) -> Value {
+/// 节点服务未运行、登记表不可读或宿主管道在发送前就已不可用：请求确定未发出，可稍后重试。
+pub fn node_registry_unavailable(message: &str) -> Value {
     plain_result(tool_err(WorkspaceError::Tool {
-        code: "NODE_RESULT_UNKNOWN",
+        code: "NODE_REGISTRY_UNAVAILABLE",
+        message: format!("The native node service is unavailable; nothing was sent: {message}"),
+        category: "runtime",
+        retryable: true,
+    }))
+}
+
+/// 调用方身份缺失节点转发授权或授权不再有效：请求未发出，重试无益。
+pub fn node_auth_required(message: &str) -> Value {
+    plain_result(tool_err(WorkspaceError::Tool {
+        code: "NODE_AUTH_REQUIRED",
         message: format!(
-            "Did not get a result from the node; the call may already have run there: {message}"
+            "No grant authority for this project operation; nothing was sent: {message}"
+        ),
+        category: "runtime",
+        retryable: false,
+    }))
+}
+
+/// 请求已进入宿主转发或节点等待阶段但未拿到有效回复：调用可能已在节点执行，不自动重发。
+pub fn node_outcome_unknown(message: &str) -> Value {
+    plain_result(tool_err(WorkspaceError::Tool {
+        code: "NODE_OUTCOME_UNKNOWN",
+        message: format!(
+            "The connection failed before a valid reply arrived. The outcome is unknown; the request was not replayed: {message}"
         ),
         category: "runtime",
         retryable: false,
@@ -349,7 +371,7 @@ impl Hub {
     ) -> Value {
         match &self.node_bridge {
             Some(bridge) => bridge.call(auth, member, tool, args),
-            None => node_bridge_failure("服务没在跑"),
+            None => node_registry_unavailable("服务没在跑"),
         }
     }
 

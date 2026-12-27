@@ -704,27 +704,88 @@ impl ContextKind {
 }
 
 /// 节点连接在宿主手里，要用就经管道问。
-struct HostBridge {
-    writer: Writer,
+struct HostBridge<W = File> {
+    writer: Arc<FrameWriter<W>>,
     pending: Mutex<HashMap<u64, Sender<Result<Value, String>>>>,
     next: AtomicU64,
 }
 
-impl HostBridge {
-    fn ask(&self, op: HostOp, timeout: Duration) -> Result<Value, String> {
+enum HostAskError {
+    /// 帧尚未写入宿主管道，节点侧绝无执行可能。
+    NotSent(String),
+    /// 帧已写入宿主管道，随后超时、断管或收到异常回包，结果未知。
+    OutcomeUnknown(String),
+}
+
+impl HostAskError {
+    fn into_message(self) -> String {
+        match self {
+            Self::NotSent(message) | Self::OutcomeUnknown(message) => message,
+        }
+    }
+}
+
+impl<W: io::Write> HostBridge<W> {
+    fn ask_classified(&self, op: HostOp, timeout: Duration) -> Result<Value, HostAskError> {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let (reply, wait) = mpsc::channel();
         self.lock_pending().insert(id, reply);
-        let op = serde_json::to_string(&op).map_err(|error| error.to_string())?;
+        let op = match serde_json::to_string(&op) {
+            Ok(encoded) => encoded,
+            Err(error) => {
+                self.lock_pending().remove(&id);
+                return Err(HostAskError::NotSent(error.to_string()));
+            }
+        };
         if let Err(error) = self.writer.send(&GenerationFrame::HostCall { id, op }) {
             self.lock_pending().remove(&id);
-            return Err(format!("问宿主失败：{error}"));
+            return Err(HostAskError::NotSent(format!("问宿主失败：{error}")));
         }
         let answer = wait.recv_timeout(timeout);
         self.lock_pending().remove(&id);
-        answer.unwrap_or_else(|_| Err("等宿主回复超时".to_string()))
+        match answer {
+            Ok(Ok(value)) => Ok(value),
+            Ok(Err(message)) => Err(HostAskError::OutcomeUnknown(message)),
+            Err(_) => Err(HostAskError::OutcomeUnknown("等宿主回复超时".to_string())),
+        }
     }
 
+    fn ask(&self, op: HostOp, timeout: Duration) -> Result<Value, String> {
+        self.ask_classified(op, timeout)
+            .map_err(HostAskError::into_message)
+    }
+
+    fn call_with_timeout(
+        &self,
+        auth: &AuthContext,
+        member: &NativeMember,
+        tool: &str,
+        args: Value,
+        timeout: Duration,
+    ) -> Value {
+        let auth = match auth_to_wire(auth) {
+            Ok(auth) => auth,
+            Err(message) => return crate::hub::node_auth_required(&message),
+        };
+        match self.ask_classified(
+            HostOp::NodeCall {
+                auth,
+                member: WireNative::from(member),
+                tool: tool.to_string(),
+                args,
+            },
+            timeout,
+        ) {
+            Ok(value) => value,
+            Err(HostAskError::NotSent(message)) => crate::hub::node_registry_unavailable(&message),
+            Err(HostAskError::OutcomeUnknown(message)) => {
+                crate::hub::node_outcome_unknown(&message)
+            }
+        }
+    }
+}
+
+impl<W> HostBridge<W> {
     fn settle(&self, id: u64, ok: bool, value: String) {
         if let Some(reply) = self.lock_pending().remove(&id) {
             let _ = reply.send(if ok {
@@ -744,7 +805,7 @@ impl HostBridge {
     }
 }
 
-impl NodeBridge for HostBridge {
+impl<W: io::Write + Send + Sync> NodeBridge for HostBridge<W> {
     fn members(&self) -> Result<Vec<NativeMember>, String> {
         let value = self.ask(HostOp::NodeMembers, NODE_MEMBERS_TIMEOUT)?;
         let members: Vec<WireNative> =
@@ -753,19 +814,117 @@ impl NodeBridge for HostBridge {
     }
 
     fn call(&self, auth: &AuthContext, member: &NativeMember, tool: &str, args: Value) -> Value {
-        let auth = match auth_to_wire(auth) {
-            Ok(auth) => auth,
-            Err(message) => return crate::hub::node_bridge_failure(&message),
-        };
-        let asked = self.ask(
-            HostOp::NodeCall {
-                auth,
-                member: WireNative::from(member),
-                tool: tool.to_string(),
-                args,
+        self.call_with_timeout(auth, member, tool, args, NODE_CALL_TIMEOUT)
+    }
+}
+
+#[cfg(test)]
+mod host_bridge_tests {
+    use super::*;
+    use gld_policy::{
+        CredentialKind, Grant, GrantPermissions, GrantStatus, McpSubject, ProjectScope,
+    };
+
+    struct BrokenPipe;
+
+    impl io::Write for BrokenPipe {
+        fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
+            Err(io::Error::new(io::ErrorKind::BrokenPipe, "pipe closed"))
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn fixture_member() -> NativeMember {
+        NativeMember {
+            id: crate::nodes::workspace_handle("machine", "project"),
+            name: "machine/project".into(),
+            machine_id: "machine".into(),
+            remote_workspace_id: "project".into(),
+            online: true,
+            revoked: false,
+            tool_profile: "read-only".into(),
+        }
+    }
+
+    fn mcp_auth() -> AuthContext {
+        AuthContext::verified_mcp(
+            "hub",
+            Grant {
+                id: "grant-1".into(),
+                name: "reader".into(),
+                scope: ProjectScope::AllProjects,
+                permissions: GrantPermissions::default(),
+                status: GrantStatus::Active,
             },
-            NODE_CALL_TIMEOUT,
+            CredentialKind::Token,
+            McpSubject::Token,
+        )
+        .expect("verified mcp auth")
+    }
+
+    #[test]
+    fn host_bridge_distinguishes_unforwarded_errors_from_in_flight_unknown_outcomes() {
+        let member = fixture_member();
+        let bridge_unwritable = HostBridge {
+            writer: Arc::new(FrameWriter::new(BrokenPipe)),
+            pending: Mutex::default(),
+            next: AtomicU64::new(1),
+        };
+
+        // 本地操作员身份不走节点 wire：未写出任何帧，报 NODE_AUTH_REQUIRED 且不可重试。
+        let unauthenticated = bridge_unwritable.call_with_timeout(
+            &AuthContext::local_operator(),
+            &member,
+            "read_file",
+            json!({"path": "README.md"}),
+            Duration::from_millis(20),
         );
-        asked.unwrap_or_else(|message| crate::hub::node_bridge_failure(&message))
+        assert_eq!(
+            unauthenticated["structuredContent"]["error"]["code"],
+            "NODE_AUTH_REQUIRED"
+        );
+        assert_eq!(
+            unauthenticated["structuredContent"]["error"]["retryable"],
+            false
+        );
+
+        // 写宿主管道前已断管：未发出请求，报 NODE_REGISTRY_UNAVAILABLE 且允许重试。
+        let not_sent = bridge_unwritable.call_with_timeout(
+            &mcp_auth(),
+            &member,
+            "read_file",
+            json!({"path": "README.md"}),
+            Duration::from_millis(20),
+        );
+        assert_eq!(
+            not_sent["structuredContent"]["error"]["code"],
+            "NODE_REGISTRY_UNAVAILABLE"
+        );
+        assert_eq!(not_sent["structuredContent"]["error"]["retryable"], true);
+
+        // 帧已写进管道但宿主迟迟未回包：调用可能已在节点执行，报 NODE_OUTCOME_UNKNOWN 且不可自动重试。
+        let bridge_sent = HostBridge {
+            writer: Arc::new(FrameWriter::new(Vec::<u8>::new())),
+            pending: Mutex::default(),
+            next: AtomicU64::new(1),
+        };
+        let outcome_unknown = bridge_sent.call_with_timeout(
+            &mcp_auth(),
+            &member,
+            "read_file",
+            json!({"path": "README.md"}),
+            Duration::from_millis(15),
+        );
+        assert_eq!(
+            outcome_unknown["structuredContent"]["error"]["code"],
+            "NODE_OUTCOME_UNKNOWN"
+        );
+        assert_eq!(
+            outcome_unknown["structuredContent"]["error"]["retryable"],
+            false
+        );
     }
 }
