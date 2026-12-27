@@ -173,13 +173,6 @@ async fn check_json_field(client: &reqwest::Client, url: &str, field: &str) -> (
     }
 }
 
-fn well_known_url(base: &str, path: &str) -> String {
-    if base.is_empty() {
-        return String::new();
-    }
-    format!("{}/{}", base.trim_end_matches('/'), path)
-}
-
 /// 只探测目标服务，不让未启用的 Actions 或 OAuth 项影响隧道启动判断。
 /// 边缘刚注册时路由可能尚未生效；最多三次，每次四秒、间隔一秒。
 pub async fn check_public_endpoint(
@@ -338,14 +331,14 @@ pub async fn run_health_checks(profile: &WorkspaceProfile) -> Vec<HealthItem> {
     let mcp_public_url = profile.public_endpoint();
     let (mcp_public_ok, mcp_public_detail) =
         check_mcp_public_url(clients.for_url(&mcp_public_url), &mcp_public_url).await;
-    let mcp_oauth_url = well_known_url(&mcp_public, ".well-known/oauth-authorization-server");
+    let mcp_oauth_url = crate::auth::discovery::authorization_server_metadata_url(&mcp_public);
     let (mcp_oauth_ok, mcp_oauth_detail) = check_json_field(
         clients.for_url(&mcp_oauth_url),
         &mcp_oauth_url,
         "token_endpoint_auth_methods_supported",
     )
     .await;
-    let mcp_protected_url = well_known_url(&mcp_public, ".well-known/oauth-protected-resource");
+    let mcp_protected_url = crate::auth::discovery::protected_resource_metadata_url(&mcp_public);
     let (mcp_protected_ok, mcp_protected_detail) = check_json_field(
         clients.for_url(&mcp_protected_url),
         &mcp_protected_url,
@@ -369,10 +362,8 @@ pub async fn run_health_checks(profile: &WorkspaceProfile) -> Vec<HealthItem> {
         &actions_openapi_public,
     )
     .await;
-    let actions_oauth_url = well_known_url(
-        &actions_oauth_base,
-        ".well-known/oauth-authorization-server",
-    );
+    let actions_oauth_url =
+        crate::auth::discovery::authorization_server_metadata_url(&actions_oauth_base);
     let (actions_oauth_ok, actions_oauth_detail) = check_json_field(
         clients.for_url(&actions_oauth_url),
         &actions_oauth_url,
@@ -397,13 +388,13 @@ pub async fn run_health_checks(profile: &WorkspaceProfile) -> Vec<HealthItem> {
             "MCP OAuth 授权元数据",
             mcp_oauth_ok,
             mcp_oauth_detail,
-            "MCP 认证需设为 OAuth，且公网地址可访问。",
+            "公网地址要能访问；自建反代要把根级 /.well-known/oauth-authorization-server/ 转过来，地址带路径时 well-known 在路径之前。",
         ),
         health_item(
             "MCP OAuth 受保护资源",
             mcp_protected_ok,
             mcp_protected_detail,
-            "确认公网 MCP 根地址与 OAuth 配置一致。",
+            "确认公网 MCP 根地址配置正确；自建反代要把根级 /.well-known/oauth-protected-resource/ 转过来，地址带路径时 well-known 在路径之前。",
         ),
         health_item(
             "本地 Actions /health",
@@ -427,7 +418,7 @@ pub async fn run_health_checks(profile: &WorkspaceProfile) -> Vec<HealthItem> {
             "Actions OAuth 授权元数据",
             actions_oauth_ok,
             actions_oauth_detail,
-            "Actions 认证需设为 OAuth，公网地址需可达。",
+            "Actions 认证需设为 OAuth 且公网地址可达；地址带路径时自建反代要转发根级 /.well-known/oauth-authorization-server/。",
         ),
     ]
 }
@@ -654,6 +645,48 @@ mod tests {
                 .iter()
                 .any(|path| path.starts_with("/hub/.well-known")),
             "不该探测 /hub/ 前缀下的别名：{paths:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn workspace_health_probes_root_well_known_discovery_urls_for_gateway_paths() {
+        let (server, seen) = server_recording_paths(
+            r#"{"token_endpoint_auth_methods_supported":["none"]}"#,
+            r#"{"authorization_servers":["http://127.0.0.1"]}"#,
+        );
+        let port: u16 = server
+            .rsplit(':')
+            .next()
+            .and_then(|value| value.parse().ok())
+            .expect("server port");
+        let mut profile = WorkspaceProfile::new(".".into(), None);
+        profile.id = "ws1".into();
+        profile.runtime.local_port = port;
+        profile.actions.local_port = port;
+        profile.tunnel.public_url = format!("{server}/w/ws1");
+        profile.actions.public_url = format!("{server}/w/ws1/actions");
+
+        let items = run_health_checks(&profile).await;
+        assert!(
+            items.iter().all(|item| item.ok),
+            "网关路径下的工作区健康检查应全部通过：{items:?}"
+        );
+        let paths = seen.lock().expect("seen mutex");
+        for expected in [
+            "/.well-known/oauth-authorization-server/w/ws1",
+            "/.well-known/oauth-protected-resource/w/ws1/mcp",
+            "/.well-known/oauth-authorization-server/w/ws1/actions",
+        ] {
+            assert!(
+                paths.iter().any(|path| path == expected),
+                "应探测根级发现路径 {expected}，实际：{paths:?}"
+            );
+        }
+        assert!(
+            !paths
+                .iter()
+                .any(|path| path.starts_with("/w/ws1/.well-known")),
+            "不该探测路径前缀下的 .well-known 别名：{paths:?}"
         );
     }
 
