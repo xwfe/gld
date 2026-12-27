@@ -43,9 +43,9 @@ D17（[RFC-0014](0014-trust-boundary-crates.md)）已经打下了 `policy → pr
   - `crates/runtime/src/session/process_control.rs` 在 Windows 上靠启动 `taskkill /T /F /PID` 清理子进程树：每次停止都要额外派生系统外部进程，且一旦 `gld` 守护进程自身崩溃或被强杀，子进程树就会彻底失联成孤儿进程（例如残留 `node.exe`、开发服务器或编译器锁住工作区目录导致无法删除文件）。
   - `crates/agent/src/run.rs` 的 `watch` 线程每 `200ms` 睡眠轮询一次 `child.try_wait()` 和磁盘文件 `metadata().len()`；`crates/core/src/app/grant.rs` 撤销授权后直接 `std::thread::spawn` 睡 35 秒再清一次，守护进程在窗口期内重启就会丢失第二次清理。
 - **优雅重构方案**：
-  - **Windows 引入原生 Win32 Job Object**（复用现有 `windows` crate 的 `Win32_System_JobObjects`，无需新增第三方重依赖）：
+  - **Windows 引入原生 Win32 Job Object**（已在 `707a775` 复用现有 `windows` crate 的 `Win32_System_JobObjects` 与 `Win32_System_Diagnostics_ToolHelp` 落地，零新增第三方重依赖）：
     - 为每个 `exec_command` 会话与 `gld-agent` 委派子进程创建匿名 Job Object，开启 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK`。
-    - 主动停止时调用 `TerminateJobObject` 原子终止整棵进程树；`gld` 意外崩溃时由 Windows 内核在句柄关闭瞬间自动清场，彻底淘汰 `taskkill.exe` 调用。
+    - 主动停止时调用 `TerminateJobObject` 原子终止整棵进程树（附加无句柄场景的纯 Win32 Toolhelp32 BFS 自底向上清理兜底）；`gld` 意外崩溃时由 Windows 内核在句柄关闭瞬间自动清场，彻底淘汰外部 `taskkill.exe` 调用。
   - **事件驱动替代轮询与裸延时线程**：
     - `gld-agent` 受 `crate_boundaries` 约束不引入 Tokio，其子进程退出与叫停通知由每任务的 `Condvar` + 专用 `child.wait()` 收割线程 + 全局 `LIVE_CHANGED` 条件变量驱动（已在 `f0cf87c` / `9ced177` 落地）：`request_stop` 与子进程退出均毫秒级即时唤醒，无输出超时按截止时刻精确等待，彻底移除 `200ms` / `50ms` 固定睡眠轮询（对笔记本与未来的 Android 端尤为关键）。
     - 已撤销 grant 的委派任务持久对账已在 `c42e196` 落地：`Generation::configure_hub(..., sweep=true)` 启动接管时通过无锁快照 `AccessStore::read_snapshot_in` 执行 `agents::sweep_revoked_grants` 清扫遗留非终态委派任务，且 `agents::approve_with` 在本机拍板启动前复核 grant 仍为 `Active` 且具备写权限，无需额外落盘游标文件即可堵住 35 秒复查窗口内重启或竞态放行的缺口。
@@ -57,7 +57,7 @@ D17（[RFC-0014](0014-trust-boundary-crates.md)）已经打下了 `policy → pr
   - 这导致哪怕只想在远端 Linux 容器或 Android 设备上编译一个只负责“连回 Hub、读写本地工作区”的轻量节点，也必须把 `image`、`yaml-rust2`、`toexec-mcp`、隧道管理等全部依赖一起编进去。
 - **优雅重构方案**：
   1. **先行模块内拆分（零对外 API 破坏，已在 `dbfd2ca` 落地）**：已将 4863 行的 `crates/core/src/hub/mod.rs` 按边界拆分为 `hub/schema.rs`（MCP 握手指令与授权工具表合成）、`hub/inventory.rs`（成员快照、归属路由、可见性过滤、选择器解析与 `list_workspaces`）、`hub/local.rs`（本地工作区 `ToolContext` 缓存与分发）、`hub/remote.rs`（CCNM 远端转发与写会话句柄）和 `hub/tests/mod.rs`，`hub/mod.rs` 收敛至 760 余行入口与生命周期胶水。
-  2. **按运行角色划分 Cargo Feature**：在 `gld-core` 建立最小 `node-core` 特性集（仅保留原生节点上行连接、Ed25519 验签、文件/补丁/受控命令适配），将 `machine-mcp`、`tunnels`、`ccnm-bridge`、`image-preview` 拆为默认开启的可选特性。桌面/服务器发行版开全特性；轻量节点与 Android 嵌入版只开 `node-core`。
+  2. **按运行角色划分 Cargo Feature（已在 `f5d08ed` 落地）**：已在 `gld-core` 建立最小 `node-core` 特性集（仅保留原生节点上行连接、Ed25519 验签、文件/补丁/受控命令适配），将 `app-facade`、`machine-mcp`、`tunnels`、`ccnm-bridge`、`image-preview`（联动 `gld-runtime/image-preview`）与 `ci-workflows` 拆为 `full` 默认开启的可选特性，并由 `crate_boundaries::node_core_feature_excludes_heavy_optional_dependencies` 锁定最小依赖树。桌面/服务器发行版开全特性；轻量节点与 Android 嵌入版只开 `node-core`。
 
 ### 2.4 跨平台路径规范化与文件乐观锁版本号存在平台盲区
 
@@ -89,7 +89,7 @@ D17（[RFC-0014](0014-trust-boundary-crates.md)）已经打下了 `policy → pr
 
 | 架构维度 | macOS | Linux（桌面 / 云机） | Windows | Android（未来按需接入） |
 | --- | --- | --- | --- | --- |
-| **目标三元组** | `aarch64-apple-darwin`、`x86_64-apple-darwin` | `x86_64-unknown-linux-gnu/musl`、`aarch64-unknown-linux-gnu/musl` | `x86_64-pc-windows-msvc`、`aarch64-pc-windows-msvc`（开发机用 `-gnu` 交叉检查） | `aarch64-linux-android`、`x86_64-linux-android`（模拟器验证） |
+| **目标三元组** | `aarch64-apple-darwin`、`x86_64-apple-darwin` | `x86_64-unknown-linux-gnu/musl`、`aarch64-unknown-linux-gnu/musl` | `x86_64-pc-windows-msvc`、`aarch64-pc-windows-msvc`（开发机已跑通 `-msvc` 全仓 `clippy -D warnings` 交叉检查） | `aarch64-linux-android`、`x86_64-linux-android`（模拟器验证） |
 | **配置与状态目录** | `~/.config/gld`（或 `GLD_HOME`），私有文件 `0600` | `~/.config/gld`（或 `GLD_HOME`），私有文件 `0600` | `~/.config/gld`（兼容 `GLD_HOME`），目录与私钥走当前用户 DACL | Termux 形态：`~/.config/gld`；App 内嵌形态：`Context.filesDir/gld`（系统级应用 UID 沙箱隔离） |
 | **本机 IPC 与锁** | Unix Domain Socket + `fs2`（`flock`） | Unix Domain Socket + `fs2`（`flock`） | Named Pipe + `fs2`（`LockFileEx`） | Termux 形态：私有目录 UDS + `flock`；App 内嵌形态：**进程内直调 `InProcessChannel`**，不暴露跨 App 本地端口 |
 | **可执行文件查找** | `executable_paths` + 系统 `PATH`，`which` 校验 `0o111` | `executable_paths` + 系统 `PATH`，`which` 校验 `0o111` | `executable_paths` + 系统 `PATH`，`which` 按 `PATHEXT` 解析 `.exe/.cmd/.bat`，`.ps1` 走 PowerShell 包装 | Termux 形态：含 `$PREFIX/bin`；App 内嵌形态：**受 SELinux W^X（`noexec`）约束，默认关闭任意外部进程启动** |
@@ -161,10 +161,10 @@ flowchart TB
 
 - **触发时机**：推进 Windows 真机 M2/M3 验收或下一轮 `gld-runtime` 维护时。
 - **可验收交付项**：
-  1. **P1.1 Windows Job Object 进程树托管**：在 `gld-runtime` 为 Windows 实现 `JobObject` RAII 封装（`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK`），替换 `process_control.rs` 中的 `taskkill.exe` 调用，并用父子孙三层进程集成测试在 Windows 环境验证强杀与退出自动回收。
-  2. **P1.2 跨平台路径规范化与同目录互斥验证**：[x] 已在 `94bcdbf` 新增 `gld_runtime::path_clean` 统一还原 Windows `\\?\` 盘符与 `\\?\UNC\` 路径前缀并保留 `WorkspaceRuntime` 基于 canonical `PathBuf` 防目录重建分裂的既有设计；[ ] 待 Windows 真机补齐 8.3 短路径与大小写变体同目录互斥单测。
-  3. **P1.3 收敛可执行文件与端口探测接口**：[x] 已在 `94bcdbf` 将 `core::platform::paths::resolve_from_path` 收口至 `gld_runtime::exec::resolve_system_program`；[ ] 待 Windows 环境同步验证 `find_pid_listening_on_port` 覆盖 IPv6（`GetExtendedTcpTable` `AF_INET6`）。
-  4. **P1.4 交叉编译检查门禁**：在开发机与 CI 固定验证 `x86_64-pc-windows-gnu`（或 MSVC）与 `aarch64-linux-android` 的 `cargo check --locked -D warnings`，防止 `#[cfg]` 分支出现死代码或未导入符号。
+  1. **P1.1 Windows Job Object 进程树托管**：[x] 已在 `707a775` 为 `gld-runtime`（`ExecSession`）与 `gld-agent`（`WatchJob`）实现 Win32 `ProcessJob` RAII 封装（`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK`）及纯 Win32 Toolhelp32 BFS 兜底，彻底替换外部 `taskkill.exe` 调用，并编写父子孙三层进程树终止与 `Drop` 自动回收单测（已通过 `x86_64-pc-windows-msvc` 全仓 `clippy --all-targets -D warnings`）；[ ] 待在 Windows 11 测试机直接执行该真机测试留证。
+  2. **P1.2 跨平台路径规范化与同目录互斥验证**：[x] 已在 `94bcdbf` 新增 `gld_runtime::path_clean` 统一还原 Windows `\\?\` 盘符与 `\\?\UNC\` 路径前缀，并在 `707a775` 补齐 `GetShortPathNameW` 8.3 短路径与大小写变体共享同一单写者 `WorkspaceRuntime` 的单元测试（已通过 `x86_64-pc-windows-msvc` 全仓 `clippy --all-targets -D warnings`）；[ ] 待在 Windows 11 测试机直接跑通真机单测留证。
+  3. **P1.3 收敛可执行文件与端口探测接口**：[x] 已在 `94bcdbf` 将 `core::platform::paths::resolve_from_path` 收口至 `gld_runtime::exec::resolve_system_program`，并在 `707a775` 为 `crates/core/src/platform/windows/net.rs` 补齐 `GetExtendedTcpTable` `AF_INET` + `AF_INET6`（`MIB_TCP6TABLE_OWNER_PID`）双栈查询、有界扩容重试及 IPv4/IPv6 回环监听单测，同时将 `windows/process.rs` 切换为 `proc_parse::descendants_bfs`（已通过 `x86_64-pc-windows-msvc` 全仓 `clippy --all-targets -D warnings`）；[ ] 待在 Windows 11 测试机直接跑通真机单测留证。
+  4. **P1.4 交叉编译检查门禁**：[x] 已在 macOS 开发机跑通 `cargo clippy --target x86_64-pc-windows-msvc --workspace --all-targets --locked -- -D warnings`（全仓 9 个 crate 零警告，捕获并修复 `platform/mod.rs` 模块遮蔽与 `daemon/lifecycle.rs` Windows 分支告警）；[ ] 待安装 Android 目标标准库与 NDK 后补齐 `aarch64-linux-android` 交叉检查并固化进 CI。
 
 ### P2：内核解耦、事件驱动化与文件版本哈希升级（架构优雅化）
 
@@ -172,7 +172,7 @@ flowchart TB
 - **可验收交付项**：
   1. **P2.1 拆分 `crates/core/src/hub/mod.rs`**（已在 `dbfd2ca` 完成）：按 `schema`、`inventory`、`local`、`remote` 与 `tests/mod.rs` 拆成独立子模块，所有对外行为与 Hub 单元测试 100% 保持一致。
   2. **P2.2 事件驱动进程监督与持久撤销复查**（已完成）：[x] 已在 `f0cf87c` / `9ced177` 用每任务 `Condvar` + `child.wait()` 收割线程 + `LIVE_CHANGED` 替换 `gld-agent::run` 的 `200ms` / `50ms` 固定睡眠轮询（保持 `gld-agent` 零 Tokio 依赖边界）；[x] 已在 `c42e196` 补齐执行代启动时的 `agents::sweep_revoked_grants` 持久清扫与 `agents::approve_with` 放行前活跃/写权限复核。
-  3. **P2.3 `gld-core` Feature 模块化与 CCNM 按需隐藏**：[x] 已在 `74c0303` 实现无可见 CCNM 成员时按需隐藏 `initialize` 与 `list_workspaces` 中的 `kind=remote` / `remote_*` 说明；[ ] 待裁剪轻量节点或移动端 SDK 时抽出 `node-core` 最小特性集并将 `machine-mcp`、`tunnels`、`ccnm-bridge`、`image-preview` 设为可选 feature。
+  3. **P2.3 `gld-core` Feature 模块化与 CCNM 按需隐藏**（已完成）：[x] 已在 `74c0303` 实现无可见 CCNM 成员时按需隐藏 `initialize` 与 `list_workspaces` 中的 `kind=remote` / `remote_*` 说明；[x] 已在 `f5d08ed` 抽出 `gld-core` `node-core` 最小特性集并将 `app-facade`、`machine-mcp`、`tunnels`、`ccnm-bridge`、`image-preview`（联动 `gld-runtime/image-preview`）与 `ci-workflows` 设为可选 feature，由 `crate_boundaries` 测试强制校验最小依赖树不含 `toexec-mcp`、`image` 与 `yaml-rust2`。
   4. **P2.4（按需）`blake3` 文件版本指纹**：在需要与跨机协议同步升级时，为 `Workspace::version_of` 引入快速内容摘要，消除毫秒级等长写入漏检。
 
 ### P3：桌面三平台（Windows / Linux / macOS）授权收口与真机闭环

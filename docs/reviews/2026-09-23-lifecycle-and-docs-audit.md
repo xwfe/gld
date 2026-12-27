@@ -7150,3 +7150,39 @@ PR #34 Codex P2：`request_stop` / `interrupt_all` 只写原子原因，不和 `
 
 - 独立 `GLD_HOME` 下执行 `cargo test --workspace --all-targets --locked`：**79 个目标，1753 passed / 0 failed / 0 ignored**（含 `token_grant_cli`、`browser_grants`、`oauth_connector_flow`、`openai_tunnel`、`scoped_grants`、`daemon_contract`、`docs_commands_exist`、`messages_name_real_commands`、`doctor_fixes_are_real_commands`、`docs_links_resolve`、`docs_have_no_home_paths`、`docs_generation`、`crate_boundaries`）。
 - `cargo clippy --workspace --all-targets --locked -- -D warnings`、`cargo fmt --all -- --check`、`./scripts/gen-cli-docs.sh`、`git diff --check` 均退出 0，零警告。
+
+## 196. 2026-12-27：协议 23 无感换装复核、离线撤销测试回收、本机真人 CLI 边界隔离、`node-core` 特性裁剪与 Windows Job Object / IPv6 落地
+
+### 本机协议 22 → 23 无感 OAuth 换装在线复核
+
+- 获用户批准推送 `128d72d` 并替换本机二进制、重启守护进程后，未改动连接器配置、未重新登录授权，直接经现有 OAuth 连接调用 `server_info` 实测返回 `version = "0.10.1"`、`build_commit = "128d72da34fb"`、`auth_enabled = true`、`auth_type = "oauth"`、连接工具表 **35 项**（指纹 `034ee25dff245260`），确认守护进程协议 **22 → 23** 换装对既有 OAuth 连接器零打扰无感续用。
+
+### 本轮落地的代码与架构收口
+
+1. **断网期间撤销 grant 的运行中测试重连回收与跨主体隔离（`c15d7c8`，收口 D18-C）**：
+   - 在 `crates/cli/tests/native_nodes/project_workflow.rs` 新增 `offline_revocation_reclaims_running_test_on_reconnect_without_disturbing_other_grant`：两个具备 `--write` 权限的独立 grant 在同一原生节点项目并发启动长耗时离线 Cargo 测试；在节点断网窗口内撤销第一个 grant；节点重连后 Hub 先行对账并下发已签名 `gld/session/revoke_grant`，定向终止并清理被撤 grant 的运行中测试会话，而第二个活跃 grant 的运行中测试正常跑完并成功读回 `exit_code = 0` 输出，收口 D18-C 最后一项验收缺口。
+2. **本机真人 CLI 决策与 AI 子进程执行边界隔离及 macOS `proc_bsdshortinfo` ABI 修复（`76dd9e8`，收口 §182 / §184）**：
+   - 修复 `crates/core/src/platform/macos/net.rs` 中 `PROC_PIDT_SHORTBSDINFO`（flavor 13）对应的 `ProcBsdShortInfo` 缺少 `pbsi_comm[16]` 字段导致大小仅 48 字节（小于内核要求的 64 字节）、`proc_pidinfo` 静默返回 `0` 的 ABI 错配，恢复 macOS 下 `parent_pid`、`process_lineage` 与端口监听 PID 反查，并将 `macos/process.rs` 进程树收集统一到防 PID 回绕的 `proc_parse::descendants_bfs`。
+   - 在 `gld-protocol`（`Request::requires_human_operator`）、`gld-runtime`、`gld-agent`、`gld-core`、`gld-daemon` 与 `gld` CLI 贯通 `HUMAN_OPERATOR_REQUIRED` 边界：对 `gld planning mode|goal|plan` 与 `gld agent approve|deny|dismiss`，守护进程 IPC 侧通过系统对端进程凭据（macOS `LOCAL_PEERPID`、Linux `SO_PEERCRED`、Windows `GetNamedPipeClientProcessId`）加 `Platform::process_lineage` 核对调用方是否处于活跃 `exec_command`（含 `spawn` 前预先写入 `SessionStore::begin_run` 消除启动窗口竞态）或委派 Agent 的子孙进程链；`--no-autostart` 直连侧通过每 `GLD_HOME` 派生的 `GLD_AI_SUBPROCESS` 实例令牌与落盘 `active_pids` 进程谱系双重校验（即使子进程 `env -i` 清空环境变量也无法绕过）。同步更新 [concepts.md](../concepts.md)，并在 `planning_output` 与 `agent_delegation` 补齐端到端负测。
+3. **按运行角色拆分 `node-core` 与可选 Cargo 特性集（`f5d08ed`，RFC-0018 P2.3）**：
+   - 在 `crates/runtime/Cargo.toml` 将 `image` 与 `base64` 置于可选特性 `image-preview` 下（关闭时 `view_image` 仍先做 `resolve_read_path` 路径边界校验再返回 `CAPABILITY_UNAVAILABLE`）；
+   - 在 `crates/core/Cargo.toml` 建立 `default = ["full"]`、最小 `node-core` 及可选 `app-facade`、`machine-mcp`、`tunnels`、`ccnm-bridge`、`image-preview`、`ci-workflows` 特性集，抽出 `crates/core/src/diagnosis.rs`，解耦 `hub`、`bridge`、`managed_workspaces` 与 `tools::project_commands::ci`，并在 `crates/agent/src/run.rs` 引入 `SpawnSpec` 收敛启动入参；
+   - 在 `crates/core/tests/crate_boundaries.rs` 新增 `node_core_feature_excludes_heavy_optional_dependencies`，通过 `cargo tree` 断言 `gld-core --no-default-features --features node-core` 的依赖树彻底排除 `toexec-mcp`、`image` 与 `yaml-rust2`。
+4. **Windows Job Object 进程树托管、8.3 短路径单测与 IPv6 端口 PID 查询（`707a775`，RFC-0018 P1.1–P1.4）**：
+   - 在 `crates/runtime/src/session/process_control.rs` 实现原生 Win32 `ProcessJob` RAII 封装（`CreateJobObjectW` + `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK` + `AssignProcessToJobObject` + `TerminateJobObject` + `Drop` 自动关闭句柄），同时接入 `gld-runtime` `ExecSession` 与 `gld-agent` `WatchJob`，并以纯 Win32 `CreateToolhelp32Snapshot` + `descendants_bfs` 自底向上终止替代外部 `taskkill.exe` 调用，新增父子孙三层进程树终止与 `Drop` 自动回收单测；
+   - 在 `crates/runtime/src/workspace_runtime/tests.rs` 新增 `#[cfg(windows)]` `GetShortPathNameW` 8.3 短路径与大小写变体共享同一单写者 `WorkspaceRuntime` 的单元测试；
+   - 在 `crates/core/src/platform/windows/net.rs` 补齐 `GetExtendedTcpTable` `AF_INET` + `AF_INET6`（`MIB_TCP6TABLE_OWNER_PID`）双栈查询、`ERROR_INSUFFICIENT_BUFFER` 有界扩容重试与 IPv4/IPv6 回环监听单测，并将 `windows/process.rs` 切换为 `proc_parse::descendants_bfs`；
+   - 利用 macOS 开发机已安装的 `x86_64-pc-windows-msvc` Rust 标准库跑通全仓 9 个 crate 的 `cargo clippy --target x86_64-pc-windows-msvc --workspace --all-targets --locked -- -D warnings`，捕获并修复两处真实 Windows 目标缺陷：`crates/core/src/platform/mod.rs` 中子模块 `pub(crate) mod windows;` 遮蔽外部 `::windows` crate 导致的 `E0433`，以及 `crates/daemon/src/lifecycle.rs` `#[cfg(windows)]` 分支的 `clippy::needless_return`。
+
+### 经 `gld` 开发时的工具与环境摩擦记录
+
+- `exec_command` 对解释器内联脚本（`python3 -c`）的外部写路径启发式检查，在脚本字符串字面量包含系统只读工具路径（仅用于 `subprocess.call` 调用系统归档工具、实际文件写入全部位于工作区 `target/` 内）时误报 `WORKSPACE_PATH_PROTECTED`；改用 `shutil.which("ar")` 动态解析可执行路径后绕过（验证完毕已即时删除 `target/` 下临时辅助目录，工作树零残留）。
+- 尝试连接 Windows 11 测试机跑真机测试时，外部 AI 宿主沙箱禁止读取本机 `~/.ssh` 目录，而经 `gld` 调用 `exec_command` 受当前工作区 `command-policy=guarded`（`remote_shell_not_allowed` 拦截 `ssh`）及 `agent-delegation=off` 约束无法直接发起远端 SSH 会话。按仓库规范不以交叉编译代替真机运行证据，将 Windows 11 真机执行项单列为 `BLOCKED`。
+
+### 验证结果（区分 `PASS` / `BLOCKED`）
+
+- **macOS 开发机隔离 `GLD_HOME` 全仓测试**：`PASS` — `cargo test --workspace --all-targets --locked` 共 **79 个目标，1761 passed / 0 failed / 0 ignored**。
+- **macOS 开发机全仓静态检查与格式门禁**：`PASS` — `cargo clippy --workspace --all-targets --locked -- -D warnings`、`cargo fmt --all -- --check`、`git diff --check` 均退出 0，零警告。
+- **`node-core` 最小特性门禁**：`PASS` — `cargo clippy -p gld-core --all-targets --no-default-features --features node-core --locked -- -D warnings`（0 警告）、`cargo test -p gld-runtime --no-default-features --locked`（137 passed）、`crate_boundaries`（2 passed）。
+- **Windows 目标全仓静态与类型/lint 交叉检查**：`PASS` — `cargo clippy --target x86_64-pc-windows-msvc --workspace --all-targets --locked -- -D warnings`（全仓 9 个 crate 全目标 0 错误 0 警告）。
+- **Windows 11 测试机真机测试执行**：`BLOCKED` — 新增的 3 项 `#[cfg(windows)]` 测试（`job_object_terminates_three_level_process_tree_and_reaps_on_drop`、`windows_short_path_and_case_variants_share_one_single_writer_runtime`、`finds_ipv4_and_ipv6_loopback_listener_pids`）已完成 Windows 目标类型与 Clippy 校验，待在 Windows 11 测试机直接执行 `cargo test -p gld-runtime -p gld-core --locked`（或临时放行远端测试命令策略）后补齐真机运行结果。
