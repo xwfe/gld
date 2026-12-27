@@ -246,16 +246,18 @@ pub enum Command {
     /// 让目标机退出 Hub：删除本机节点配置和凭据，不碰项目文件；Hub 上的登记由操作员撤销
     Leave(LeaveArgs),
 
-    /// 专用 API token：默认动态全部项目、只读，可指定范围并随时轮换或撤销
+    /// 客户端访问授权（API token / OAuth / URL）：默认动态全部项目、只读，可随时轮换或撤销
     ///
-    ///   gld grant add mobile                  当前及以后登记的全部项目，只读
-    ///   gld grant add client api --write      只开 api，可写；先运行 gld start 以当前目录解析项目
-    ///   gld grant rotate mobile --ttl 30d     立即替换秘密，保持 grant 和会话身份
-    ///   gld grant ls                          范围、权限和期限，不显示秘密
-    ///   gld grant rm alice                    立即作废，并停掉它起的命令和委派的 Agent
+    ///   gld grant add mobile                      默认 API token，当前及以后登记的全部项目，只读
+    ///   gld grant add chatgpt --via oauth --write 浏览器 OAuth 确认口令，可写（不覆盖既有 oauth_password）
+    ///   gld grant add ext --via url               网页扩展专用地址（默认放行 Chrome 商店版 SuperAssistant）
+    ///   gld grant rotate mobile --ttl 30d         立即替换秘密，保持 grant 和会话身份
+    ///   gld grant bind-tunnel mobile              将 OpenAI 隧道绑定到一条有效的 token grant
+    ///   gld grant ls                              范围、权限和期限，不显示秘密
+    ///   gld grant rm alice                        立即作废，并停掉它起的命令和委派的 Agent
     ///
-    /// 创建和轮换成功时只输出一次 token；客户端在标准 /mcp 地址使用 Bearer token。
-    /// OAuth/URL 的创建命令尚未接通。--write 仍受项目配置限制，不是操作系统沙箱。
+    /// 创建和轮换成功时只输出一次秘密（token / OAuth 确认口令走标准 /mcp，URL 走 /mcp/connect/<秘密>）。
+    /// 用户级 Prompt、本机 MCP 转发与托管工作区需额外显式传入 --service-access。
     ///
     /// 写入和命令以服务账号执行，项目范围不是操作系统沙箱；项目工具、命令策略和
     /// Agent 委派配置仍然生效。只给可信客户端显式开启 --write。
