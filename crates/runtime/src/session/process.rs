@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 use super::output::command_ok;
 use super::process_control::signal_process_tree;
-use super::{ExecSession, SESSION_BUFFER_BYTES};
+use super::{ExecSession, ProcessJob, SESSION_BUFFER_BYTES};
 
 impl ExecSession {
     /// 测试用：没有命令文本，也不跟任何工作区的落盘计数。
@@ -48,6 +48,7 @@ impl ExecSession {
         let stdin_open = stdin.is_some();
         let writes_at_start = workspace_writes.load(Ordering::Acquire);
         let pid = child.id();
+        let job = ProcessJob::attach_tokio_child(&child);
         if let Some(writer) = &run {
             writer.attach_pid(pid);
         }
@@ -55,6 +56,7 @@ impl ExecSession {
             session_id,
             command,
             pid,
+            job,
             service_port: None,
             run,
             child: AsyncMutex::new(child),
@@ -171,14 +173,23 @@ impl ExecSession {
     pub async fn kill_and_wait(&self) {
         let status = {
             let mut child = self.child.lock().await;
-            if let Some(pid) = child.id() {
-                signal_process_tree(pid, "KILL");
-            }
+            self.terminate_tree(child.id(), "KILL");
             let _ = child.start_kill();
             child.wait().await.ok()
         };
         if let Some(status) = status {
             self.record_exit_status(status);
+        }
+    }
+
+    pub(super) fn terminate_tree(&self, pid: Option<u32>, signal: &str) {
+        if let Some(job) = &self.job {
+            if job.terminate() {
+                return;
+            }
+        }
+        if let Some(pid) = pid {
+            signal_process_tree(pid, signal);
         }
     }
 

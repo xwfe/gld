@@ -391,6 +391,7 @@ pub fn launch(launch: Launch) -> Result<AgentTask, String> {
     };
     #[cfg(all(unix, any(test, feature = "test-hooks")))]
     dispatch_test_hook::after_spawn(&root);
+    let process_job = gld_runtime::session::ProcessJob::attach_std_child(&child);
     task.pid = Some(child.id());
     task.state = State::Running;
     task.started_at_ms = Some(now_ms());
@@ -400,6 +401,7 @@ pub fn launch(launch: Launch) -> Result<AgentTask, String> {
     let started = task.clone();
     let job = WatchJob {
         child,
+        process_job,
         task,
         task_dir,
         profile,
@@ -526,6 +528,7 @@ fn stopped_state(why: u8) -> State {
 
 struct WatchJob {
     child: Child,
+    process_job: Option<gld_runtime::session::ProcessJob>,
     task: AgentTask,
     task_dir: PathBuf,
     profile: AgentProfile,
@@ -539,6 +542,7 @@ struct WatchJob {
 fn watch(job: WatchJob) {
     let WatchJob {
         mut child,
+        process_job,
         mut task,
         task_dir,
         profile,
@@ -566,7 +570,9 @@ fn watch(job: WatchJob) {
             reaper_wake.record_exit(outcome);
         })
     {
-        gld_runtime::session::terminate_process_tree(pid, "KILL");
+        if !process_job.as_ref().is_some_and(|job| job.terminate()) {
+            gld_runtime::session::terminate_process_tree(pid, "KILL");
+        }
         task.state = State::Failed;
         task.failure = Some(format!("起不了进程等待线程：{error}"));
         task.finished_at_ms = Some(now_ms());
@@ -595,13 +601,13 @@ fn watch(job: WatchJob) {
         let why = reason.load(Ordering::SeqCst);
         if why != REASON_NONE {
             drop(exited);
-            stop_group(pid, profile.stop_signal, &wake);
+            stop_group(pid, process_job.as_ref(), profile.stop_signal, &wake);
             break Ending::Stopped(why);
         }
         let elapsed_total = started.elapsed();
         if elapsed_total >= total_timeout {
             drop(exited);
-            stop_group(pid, profile.stop_signal, &wake);
+            stop_group(pid, process_job.as_ref(), profile.stop_signal, &wake);
             break Ending::TimedOut(format!(
                 "总时长到了（{} 分钟）",
                 total_timeout.as_secs() / 60
@@ -610,7 +616,7 @@ fn watch(job: WatchJob) {
         let elapsed_idle = last_output.elapsed();
         if elapsed_idle >= idle_timeout {
             drop(exited);
-            stop_group(pid, profile.stop_signal, &wake);
+            stop_group(pid, process_job.as_ref(), profile.stop_signal, &wake);
             break Ending::TimedOut(format!(
                 "{} 秒没有任何输出，按卡住处理",
                 idle_timeout.as_secs()
@@ -629,7 +635,9 @@ fn watch(job: WatchJob) {
     #[cfg(unix)]
     signal(pid as i32, libc::SIGTERM);
     #[cfg(not(unix))]
-    if matches!(ending, Ending::Exited(_)) {
+    if matches!(ending, Ending::Exited(_))
+        && !process_job.as_ref().is_some_and(|job| job.terminate())
+    {
         gld_runtime::session::terminate_process_tree(pid, "TERM");
     }
 
@@ -697,9 +705,15 @@ fn output_size(task_dir: &Path) -> u64 {
 }
 
 /// 先发档案的信号等 5 秒，再 TERM 等 3 秒，最后 KILL。停的是整个进程组 / 进程树。
-fn stop_group(pid: u32, first: StopSignal, wake: &TaskWake) {
+fn stop_group(
+    pid: u32,
+    process_job: Option<&gld_runtime::session::ProcessJob>,
+    first: StopSignal,
+    wake: &TaskWake,
+) {
     #[cfg(unix)]
     {
+        let _ = process_job;
         let pgid = pid as i32;
         let first = match first {
             StopSignal::Int => libc::SIGINT,
@@ -719,7 +733,9 @@ fn stop_group(pid: u32, first: StopSignal, wake: &TaskWake) {
     #[cfg(not(unix))]
     {
         let _ = first;
-        gld_runtime::session::terminate_process_tree(pid, "KILL");
+        if !process_job.is_some_and(|job| job.terminate()) {
+            gld_runtime::session::terminate_process_tree(pid, "KILL");
+        }
     }
     let _ = wake.wait_exit_until(Instant::now() + Duration::from_secs(5));
 }

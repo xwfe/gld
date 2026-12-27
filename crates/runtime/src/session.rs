@@ -11,8 +11,9 @@ mod process_control;
 pub use control::{kill_session, write_stdin};
 pub use list::list_runs;
 pub use output::read_output;
+pub use process_control::ProcessJob;
 
-/// 向以 `pid` 为根的进程组或进程树发送停止信号（Unix 发进程组信号，Windows 走 `taskkill /T` + `TerminateProcess`）。
+/// 向以 `pid` 为根的进程组或进程树发送停止信号（Unix 发进程组信号，Windows 走 Toolhelp32 BFS + `TerminateProcess`）。
 pub fn terminate_process_tree(pid: u32, signal: &str) {
     process_control::signal_process_tree(pid, signal);
 }
@@ -492,6 +493,8 @@ pub struct ExecSession {
     pub command: String,
     /// 起来时的 pid，进运行记录。
     pid: Option<u32>,
+    /// Windows Job Object 进程树句柄（其他平台为 `None`）。
+    job: Option<ProcessJob>,
     /// 服务模式声明的端口（`exec_command` 的 `service_port`），快照里据此现查它答不答话。
     service_port: Option<u16>,
     /// 运行记录的写入端。会话表建着运行记录时由 [`SessionStore::insert`] 装上。

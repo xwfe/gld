@@ -9,7 +9,6 @@ use crate::runs::RunRecord;
 use crate::workspace::{tool_ok, WorkspaceError};
 
 use super::output::recorded_snapshot;
-use super::process_control::signal_process_tree;
 use super::{ExecSession, Found, SessionStore};
 
 /// 一次 `write_stdin` 最多等多久。
@@ -216,8 +215,8 @@ pub(super) fn stop_session(
             let child = session.child.lock().await;
             child.id()
         };
-        if let Some(pid) = pid {
-            signal_process_tree(pid, signal);
+        if pid.is_some() || session.job.is_some() {
+            session.terminate_tree(pid, signal);
         } else {
             let mut child = session.child.lock().await;
             let _ = child.start_kill();

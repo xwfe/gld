@@ -62,7 +62,7 @@ impl DaemonPaths {
 fn socket_path(home: &Path) -> PathBuf {
     #[cfg(windows)]
     {
-        return PathBuf::from(format!(r"\\.\pipe\gld-{}", short_hash(home)));
+        PathBuf::from(format!(r"\\.\pipe\gld-{}", short_hash(home)))
     }
     #[cfg(not(windows))]
     {

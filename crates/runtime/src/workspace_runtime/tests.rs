@@ -58,6 +58,75 @@ fn a_different_spelling_of_the_same_directory_is_not_a_second_writer() {
     );
 }
 
+/// Windows 专项：长路径、大小写变体与（卷启用 8.3 短文件名时的）`PROGRA~1` 式短路径
+/// 必须映射到同一个 `Arc<WorkspaceRuntime>` 并共享同一把跨进程写锁（RFC-0018 P1.2）。
+#[cfg(windows)]
+#[allow(unsafe_code)]
+#[test]
+fn windows_short_path_and_case_variants_share_one_single_writer_runtime() {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use windows::core::PCWSTR;
+    use windows::Win32::Storage::FileSystem::GetShortPathNameW;
+
+    let dir = tempdir().expect("tempdir");
+    let root = dir.path().canonicalize().expect("canonical");
+    let long_dir = root.join("long_workspace_directory_for_short_path_check");
+    std::fs::create_dir(&long_dir).expect("create long dir");
+
+    let upper_dir = root.join("LONG_WORKSPACE_DIRECTORY_FOR_SHORT_PATH_CHECK");
+    let primary = runtime_for(&long_dir);
+    let upper_rt = runtime_for(&upper_dir);
+    assert!(
+        Arc::ptr_eq(&primary, &upper_rt),
+        "Windows 大小写变体路径必须命中同一 WorkspaceRuntime"
+    );
+
+    let wide: Vec<u16> = long_dir
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    // SAFETY: wide 以 NUL 结尾，第一次传空缓冲区探测长度，第二次写入精确分配的 UTF-16 缓冲区。
+    let short_dir = unsafe {
+        let needed = GetShortPathNameW(PCWSTR(wide.as_ptr()), None);
+        if needed > 0 {
+            let mut buf = vec![0u16; needed as usize];
+            let copied = GetShortPathNameW(PCWSTR(wide.as_ptr()), Some(&mut buf));
+            if copied > 0 && (copied as usize) < buf.len() {
+                Some(PathBuf::from(std::ffi::OsString::from_wide(
+                    &buf[..copied as usize],
+                )))
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    };
+
+    if let Some(short_dir) = short_dir.filter(|path| path.is_dir()) {
+        let short_rt = runtime_for(&short_dir);
+        assert!(
+            Arc::ptr_eq(&primary, &short_rt),
+            "Windows 8.3 短路径 ({}) 与长路径 ({}) 必须命中同一 WorkspaceRuntime",
+            short_dir.display(),
+            long_dir.display()
+        );
+        let lock_path = short_rt.lock_file_path().expect("lock file").to_path_buf();
+        let held = primary.lock_commits();
+        let other = File::options()
+            .read(true)
+            .write(true)
+            .open(&lock_path)
+            .expect("open lock file");
+        assert!(
+            FileExt::try_lock_exclusive(&other).is_err(),
+            "长路径持有写锁时，经 8.3 短路径定位的锁文件必须同样处于互斥占用态"
+        );
+        drop(held);
+    }
+}
+
 /// 跨进程那一层：拿着写权的时候，别人打开同一个锁文件就该被挡在外面。
 ///
 /// 这里用第二个 `File` 句柄冒充另一个进程——`flock` 认的是打开的文件本身

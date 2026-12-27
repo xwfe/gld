@@ -47,7 +47,6 @@ pub trait Platform: Send + Sync {
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
-#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos", test))]
 mod proc_parse;
 #[cfg(target_os = "windows")]
 pub(crate) mod windows;
@@ -118,8 +117,8 @@ pub fn unix_socket_peer_pid(raw_fd: std::os::fd::RawFd) -> Option<u32> {
 /// 从已连接的 Windows 命名管道服务端句柄向内核查询对端客户端 PID。
 #[cfg(windows)]
 pub fn named_pipe_peer_pid(raw_handle: *mut std::ffi::c_void) -> Option<u32> {
-    use windows::Win32::Foundation::HANDLE;
-    use windows::Win32::System::Pipes::GetNamedPipeClientProcessId;
+    use ::windows::Win32::Foundation::HANDLE;
+    use ::windows::Win32::System::Pipes::GetNamedPipeClientProcessId;
 
     if raw_handle.is_null() {
         return None;
