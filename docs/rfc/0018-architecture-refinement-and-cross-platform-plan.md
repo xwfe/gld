@@ -1,6 +1,6 @@
 # RFC-0018：整体架构重审、代码优雅化与四端跨平台演进计划（Windows / Linux / macOS / Android）
 
-日期：2026-12-26。
+日期：2026-12-27。
 
 本文记录去微信化之后对 `gld` 整体工程架构的系统审视、现有代码的结构性问题诊断、更优雅的解耦方案，以及面向 **Windows、Linux、macOS 与未来 Android 端** 的分阶段按需开发计划。本文不替代唯一的排队状态入口 [task_plan.md](../../task_plan.md)；已上线工具契约仍以 [concepts.md](../concepts.md) 为准，当前模块职责见 [architecture.md](../architecture.md)。
 
@@ -48,7 +48,7 @@ D17（[RFC-0014](0014-trust-boundary-crates.md)）已经打下了 `policy → pr
     - 主动停止时调用 `TerminateJobObject` 原子终止整棵进程树；`gld` 意外崩溃时由 Windows 内核在句柄关闭瞬间自动清场，彻底淘汰 `taskkill.exe` 调用。
   - **事件驱动替代轮询与裸延时线程**：
     - `gld-agent` 受 `crate_boundaries` 约束不引入 Tokio，其子进程退出与叫停通知由每任务的 `Condvar` + 专用 `child.wait()` 收割线程 + 全局 `LIVE_CHANGED` 条件变量驱动（已在 `f0cf87c` / `9ced177` 落地）：`request_stop` 与子进程退出均毫秒级即时唤醒，无输出超时按截止时刻精确等待，彻底移除 `200ms` / `50ms` 固定睡眠轮询（对笔记本与未来的 Android 端尤为关键）。
-    - 授权撤销的延迟复查改为在 `access/v1/` 记录一条带到期时间戳的待复查游标，由宿主单一定时任务驱动，重启后未到期的复查自动续接。
+    - 已撤销 grant 的委派任务持久对账已在 `c42e196` 落地：`Generation::configure_hub(..., sweep=true)` 启动接管时通过无锁快照 `AccessStore::read_snapshot_in` 执行 `agents::sweep_revoked_grants` 清扫遗留非终态委派任务，且 `agents::approve_with` 在本机拍板启动前复核 grant 仍为 `Active` 且具备写权限，无需额外落盘游标文件即可堵住 35 秒复查窗口内重启或竞态放行的缺口。
 
 ### 2.3 `gld-core` 承担过多正交子域，`hub/mod.rs` 单文件近五千行，阻碍轻量节点与移动端裁剪
 
@@ -171,7 +171,7 @@ flowchart TB
 - **触发时机**：修改 `hub/mod.rs` 路由/工具表、优化长时运行功耗，或准备裁剪轻量节点体积时。
 - **可验收交付项**：
   1. **P2.1 拆分 `crates/core/src/hub/mod.rs`**（已在 `dbfd2ca` 完成）：按 `schema`、`inventory`、`local`、`remote` 与 `tests/mod.rs` 拆成独立子模块，所有对外行为与 Hub 单元测试 100% 保持一致。
-  2. **P2.2 事件驱动进程监督与持久撤销复查**：[x] 已在 `f0cf87c` / `9ced177` 用每任务 `Condvar` + `child.wait()` 收割线程 + `LIVE_CHANGED` 替换 `gld-agent::run` 的 `200ms` / `50ms` 固定睡眠轮询（保持 `gld-agent` 零 Tokio 依赖边界）；[ ] 待按需将 `app/grant.rs` 的 35 秒裸线程替换为持久化待复查游标。
+  2. **P2.2 事件驱动进程监督与持久撤销复查**（已完成）：[x] 已在 `f0cf87c` / `9ced177` 用每任务 `Condvar` + `child.wait()` 收割线程 + `LIVE_CHANGED` 替换 `gld-agent::run` 的 `200ms` / `50ms` 固定睡眠轮询（保持 `gld-agent` 零 Tokio 依赖边界）；[x] 已在 `c42e196` 补齐执行代启动时的 `agents::sweep_revoked_grants` 持久清扫与 `agents::approve_with` 放行前活跃/写权限复核。
   3. **P2.3 `gld-core` Feature 模块化与 CCNM 按需隐藏**：[x] 已在 `74c0303` 实现无可见 CCNM 成员时按需隐藏 `initialize` 与 `list_workspaces` 中的 `kind=remote` / `remote_*` 说明；[ ] 待裁剪轻量节点或移动端 SDK 时抽出 `node-core` 最小特性集并将 `machine-mcp`、`tunnels`、`ccnm-bridge`、`image-preview` 设为可选 feature。
   4. **P2.4（按需）`blake3` 文件版本指纹**：在需要与跨机协议同步升级时，为 `Workspace::version_of` 引入快速内容摘要，消除毫秒级等长写入漏检。
 
@@ -179,7 +179,7 @@ flowchart TB
 
 - **触发时机**：延续当前 `task_plan.md` 主线队列（D18-D/E → D16-M2/M3 → D10-L0/L1）。
 - **可验收交付项**：
-  1. 完成 D18-D 统一 `gld grant add/ls/rotate/rm` CLI 与 D18-E 三类真实客户端切换演练（[RFC-0015](0015-unified-client-access.md)）。
+  1. [x] 已在 `8d32c04` 完成 D18-D 统一 `gld grant add/ls/rotate/rm` 与 `bind-tunnel`/`unbind-tunnel` CLI（守护进程协议 23）及本机 OAuth 连接器无感升级在线核验；[ ] 待推进 D18-E 其余真实客户端工具往返留证（[RFC-0015](0015-unified-client-access.md)）。
   2. 在 P1 的 Windows Job Object 与路径规范化底座上，完成 Windows 普通账号 M2 全链路、干净 macOS / Linux 重启回连，以及同一 HTTPS/WSS 入口的三平台 M3 矩阵验收。
   3. 按 [RFC-0016](0016-modular-node-capabilities-and-shun.md) 落地同用户 GUI helper（L0 观察/截图/打开 → L1 受租约保护的输入与剪贴板）。
 

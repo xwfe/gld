@@ -1,6 +1,6 @@
 # gld 当前任务与后续规划
 
-更新日期：2026-12-26。**本文件是当前排队与认领入口**；每个待办的目标、要求和验收标准在
+更新日期：2026-12-27。**本文件是当前排队与认领入口**；每个待办的目标、要求和验收标准在
 [goals.md](docs/goals.md)，审查与验收过程保留在
 [生命周期审查](docs/reviews/2026-09-23-lifecycle-and-docs-audit.md)，用户用法见
 [项目开发生命周期](docs/project-lifecycle.md)。已完成项怎么做、怎么验的在审查和 git 历史里，这里不再留勾选清单。
@@ -8,14 +8,14 @@
 
 ## 当前基线
 
-11 月 29 日验证了源码和隔离 HTTP/WSS 的原生文件补丁，CCNM 管道的验收见 §156–§158。正式发布、运行服务、工具表和项目数量沿用此前的核对记录。
+2026-12-27 在线核验了本机无感 OAuth 平滑升级运行基线，并在源码与隔离 HTTP 环境完成统一 `gld grant` CLI（D18-D）、节点转发错误契约收口（D18-C）、工作区健康检查发现地址对齐及已撤销 grant 委派重启清扫（§195）。
 
 | 对象 | 本轮核对结果 |
 | --- | --- |
-| 源码 | 在线节点按发行方回收会话（§161）；支持会话控制的节点重连也先核对离线期间的撤销，再上线（§163）。原生文件协议仍为 2，daemon 协议为 **20**（专用 token 创建／轮换）；原生测试仍限定为已协商的离线 Cargo 测试 |
+| 源码 | 在线节点按发行方回收会话（§161），重连先核对离线撤销（§163），节点桥接与宿主转发错误码统一收口至 `NODE_*`（§195）；原生文件协议仍为 2，daemon 协议升至 **23**（统一 `gld grant` CLI 与在线隧道绑定，§195）；原生测试仍限定为已协商的离线 Cargo 测试 |
 | 正式发布 | `v0.10.1` = `15a7bb1`，守护进程协议 **17**，见审查 §106 和[发布说明](docs/releases/v0.10.1.md) |
-| 本机运行 | `server_info` 实测 **0.10.1 / `1717aaf41685`**；这是源码构建，守护进程协议 **18**，与正式 0.10.1 包不是同一制品；换装记录见 §113 |
-| 连接工具表 | 实测 **35 项**，指纹 `6022dd56440b0ea9`；记录时连接器可用 |
+| 本机运行 | `server_info` 2026-12-27 实测 **0.10.1 / `ede28a49d868`**（源码构建，守护进程协议 **22**，已在线验证升级重启后既有 OAuth 连接器零重授权无感续用，§194–§195）；当前仓库源码 `HEAD` 协议为 **23**（待按需换装） |
+| 连接工具表 | 实测 **35 项**，指纹 `034ee25dff245260`；记录时 OAuth 连接器直接可用 |
 | 项目与节点 | §124 核对为 **25 个项目，全部为 local**，没有 node 成员；历史 M3 临时节点已清理（§106），本轮未变动项目或节点配置，也未重跑三平台节点验收 |
 
 0.9.0 已发布稳定宿主基础及 M0/M1（§100），0.10.0 已发布安装接入能力（§102）。
@@ -40,8 +40,7 @@
 **2026-11-22 auth/host 集成：**在 `devin/1795314717-integrate-auth-host-refactor` 上以 merge commit `2797f65` 合并 `origin/main` 与 `origin/local/auth-host-refactor`，保留重构分支原有 25 个提交。隔离 GLD_HOME 全仓测试为 75 个目标、1502 passed；严格 Clippy、格式检查通过，CLI 文档生成成功，详见审查 §147。按用户要求不创建 PR，推送后不等待或监看 CI。
 
 **2026-11-12 用户新增 D17：按信任边界逐片拆分 crate。** 已完成纯授权模型、通信机制、协议/配置 DTO、工作区文件/命令/会话执行，以及 Agent 适配与进程生命周期边界；后续仍按下面的依赖顺序推进；产品主线继续保持日用稳定与场景验收。
-D17 纯拆分的升级照[安装 · 升级](docs/install.md#升级)做，保留连接器 client_id、授权和地址；
-D18 按用户新决定进行破坏性授权切换，旧凭据需重建或重新授权，具体边界见 [RFC-0015](docs/rfc/0015-unified-client-access.md)。
+D17 纯拆分与 D18 OAuth 升级均遵循[安装 · 升级](docs/install.md#升级)的无痛无感知原则：保留既有连接器 `client_id`、`oauth_password`（自动迁入 `hub-oauth`）、历史限定范围 OAuth grant、已签发 OAuth 令牌和标准服务地址（§194–§195）；仅无前缀静态 `bearer_token`、`noauth` 与旧 `/mcp/browser/…` 地址停用并改走统一 `gld grant`，具体边界见 [RFC-0015](docs/rfc/0015-unified-client-access.md)。
 
 ## 已交付，不重新立项
 
@@ -62,7 +61,7 @@ D18 按用户新决定进行破坏性授权切换，旧凭据需重建或重新�
 
 ## 当前待办队列
 
-**D17-F、D18-A 与 B1 逐请求 token 读取端已完成；执行代握手补漏见 §140，范围与归属验证见 §141。B3.3 OAuth access/refresh 签发与修订检查已完成（§148），B3.4 URL 入口的秘密与 Origin 逐请求核对已完成（§149），B3.5 隧道显式绑定已完成（§152；绑定命令属 D）。D18-C 的 CCNM 写会话归属、撤销和 Selected / All 网络写入已验证（§156–§158）。原生节点已能在无 CCNM 的环境下读文件、预检和提交补丁（§159–§160）。支持在线撤销与重连核对（§161、§163）。项目测试已接入 `--run`：可经原生连接启动离线 Cargo 测试、读输出和按 grant 停止（§164）。已在无 CCNM 的环境跑通“读文件 → 按版本改补丁 → 跑测试”：断网期间测试完成，重连后原会话取回结果，未重复启动（§165）。启动成功回包丢失时，客户端未拿到会话 ID，得到不可自动重试的“结果未知”；重连后只启动一次（§166）。下一步用真实运行中的测试核对断网期间撤销 grant 的回收与隔离。D 的专用 token 创建／轮换已接通，OAuth/URL、服务能力与隧道命令仍待实施。**
+**D17-F、D18-A、D18-B 与 D18-D 统一 CLI 已完成源码实现与隔离 HTTP 验收（§139–§153、§169、§194–§195）。D18-C 的 CCNM 写会话归属/撤销/网络写入（§156–§158）、原生节点无 CCNM 读写补丁与在线撤销/重连核对（§159–§161、§163）、离线 Cargo 测试启动/断网恢复/回包丢失防重放（§164–§166）以及节点桥接与宿主转发的 `NODE_*` 错误契约收口（§195）均已验证。下一步用真实运行中的测试核对断网期间撤销 grant 的回收与隔离，并推进 D18-E 真实客户端工具往返留证。**
 依据 [RFC-0014](docs/rfc/0014-trust-boundary-crates.md)；当前结构见 [架构](docs/architecture.md)，F4 证据见审查 §133–§137，F3 见 §131–§132，F2 见 §130，F1 见 §128，E 见 §127，D2 见 §126，D1 见 §124–§125，A/B 与 C 分别见 §122、§123。
 执行机制已分别归入 `gld-runtime` 与 `gld-agent`；core 显式传入存储、项目 ID、环境和执行参数，保留授权、审批、任务账本与换代组合。
 本机回归与依赖检查通过；远端 CI、真实部署及跨平台运行仍按各自证据判断。
@@ -94,14 +93,11 @@ D17 源码拆分收口，应用编排和现有凭据存储继续留 core；线�
 默认 API token、动态包含 Hub 当前及以后登记的全部项目；点名项目才固定范围。
 写权限与服务级能力分别显式授予，全部项目不附赠管理员身份，也不包含其他主体的托管空间。
 
-不保留 grant browser/reveal 别名、MCP 全局 OAuth/bearer/noauth 模式、旧 grant/令牌/caller 格式转换或旧协议适配。
+不保留 `grant browser` / `grant ls --reveal` 别名、无前缀静态 `bearer_token`、`noauth` 或旧 `/mcp/browser/…` 入口。
 所有外部 MCP 入口，包括专用隧道和单工作区监听，都必须绑定明确 grant；可信本机操作员单独建模。
-用户级 Prompt、本机 MCP、托管工作区通过显式 service-access 保留；三种创建凭据统一轮换，OAuth 轮换使旧 access/refresh 失效。
-旧授权切换后需重建，客户端需重新授权；未改变格式的 OAuth 注册、client_id、标准服务地址和项目文件可复用，不自动删除旧数据。
-设计修订依据见审查 §138，A 实现与验证见 §139；本轮未操作真实凭据，也未执行部署。
-当前源码已允许有效的新 API token、OAuth access 和 URL 地址经 HTTP MCP 访问授权范围；未绑定隧道仍拒绝；旧创建/reveal 报停用；
-B1/B2、B3.2 的 token、B3.3 的 OAuth、B3.4 的 URL 与 B3.5 的隧道绑定逐请求认证已验证；CCNM 已能按项目授权写入；原生节点的文件与 Cargo 测试会话见下表 C；D 的专用 token CLI 已接通，其他接入方式仍待分片完成；
-局部正向测试不代表已可配置真实客户端。
+用户级 Prompt、本机 MCP、托管工作区通过显式 `--service-access` 保留；三种创建凭据统一轮换，OAuth 轮换使旧 access/refresh 失效。
+既有 OAuth 连接器（`oauth_password` / `hub-oauth`、历史 OAuth grant 及升级前已签发 OAuth access/refresh 令牌）升级后自动摘要迁入并无感续用（已在 2026-12-27 本机在线验证，§194–§195）；无前缀静态 Bearer 与旧浏览器 URL 凭据按统一 `gld grant` 重建。
+当前源码与 CLI 已打通 `token`、`oauth`、`url` 三类凭据签发、运行中在线轮换、`--service-access`、`--origin`（URL 默认放行 Chrome 商店版 SuperAssistant）以及 `bind-tunnel` / `unbind-tunnel` 在线绑定（守护进程协议 **23**，§195）；已撤销 grant 的委派任务在重启接管与本机放行前均执行持久复核（§195）。
 
 **代码顺序：D18-A → B → C → D → E；D17-F 源码前置已完成。**
 D18 源码开发不等待线上部署或 D16-M2/M3 的长线真机收尾，真实客户端与切换演练在 E 分别留证。
@@ -109,22 +105,20 @@ D18 源码开发不等待线上部署或 D16-M2/M3 的长线真机收尾，真�
 
 | 阶段 | 状态 / 依赖 | 完成标准 |
 | --- | --- | --- |
-| D18-A 模型与新存储 | 已完成；§139；双向握手补漏 §140 | AllProjects / Selected、稳定 CallerId（含 Actions 工作区）、显式服务能力；单一新 schema 与单写者；先保存后发布；旧数据不透明保留且不导入；无缺省全权；严格 wire 与版本拒绝 |
-| D18-B 认证与生命周期 | B1 读取端完成（§141）；B2 创建/轮换完成（§143–144）；B3.1 来源分类完成（§145），B3.2 token HTTP 接线已验证（§146），B3.3 OAuth access/refresh 已验证（§148），B3.4 URL 秘密与 Origin 已验证（§149），B3.5 隧道显式绑定已验证（§152）；绑定命令待 D | OAuth/token/URL 同服务共存；隧道和单项目入口纳入统一授权；三类凭据签发/轮换/撤销与用途隔离；删除旧 MCP 模式和验证旁路 |
-| D18-C 动态范围与远端 | 本机范围已验证（§141）；CCNM 唯一写槽、成员配置收回、按 GrantId 撤销和 Selected / All 网络写入已验（§156–§158）。原生节点的签名身份、读取、文件补丁、版本冲突与旧协议拒绝已验（§159–§160）；在线回收、主体隔离及重连核对已验（§161、§163）；Cargo 测试启动、输出、停止及跨 grant 隔离已验（§164）；已取得会话 ID 的测试可在断网期间完成并用原 ID 取回（§165）；启动回包丢失时报告结果未知，重连不重放（§166） | 新增、删除、重加成员按当前策略生效；CCNM 按 CallerId 隔离唯一写槽，Selected/All 使用同一写权限；节点转发保留身份与权限上限，版本不支持明确拒绝；远端验证完成再切换 |
-| D18-D 命令与接入文档 | 专用 token 创建／轮换、真实 HTTP 验收、帮助生成与全仓门禁通过（§169）；OAuth/URL、service-access、隧道绑定及旧 DTO 清理仍待实施 | 统一 grant add/ls/rotate/rm；默认 token/All，service-access 显式；删除旧命令/参数/DTO，含 `--auth`、Bearer Token/oauth_password 交互提示与旧密钥生成；文本/JSON 输出、帮助和破坏性切换说明一致 |
-| D18-E 集成与切换准备 | 历史隔离演练已验（§142）；完整切换待 A–D | 新权限、会话、撤销、格式与版本拒绝矩阵及全仓检查通过；三类真实客户端完成工具往返；隔离切换演练保留原件，未实测项据实列出 |
+| D18-A 模型与新存储 | 已完成；§139；双向握手补漏 §140；OAuth 平滑迁入 §194 | AllProjects / Selected、稳定 CallerId（含 Actions 工作区）、显式服务能力；单一新 schema 与单写者；先保存后发布；既有 OAuth 一次性摘要迁入、全新安装保持零授权；严格 wire 与版本拒绝 |
+| D18-B 认证与生命周期 | 已完成（§141–§152、§194–§195） | OAuth/token/URL 同服务共存；隧道和单项目入口纳入统一授权；三类凭据签发/轮换/撤销与用途隔离；支持升级前 OAuth 令牌无感续用与刷新换发 v3 |
+| D18-C 动态范围与远端 | 本机范围已验（§141）；CCNM 写槽/撤销已验（§156–§158）；原生节点读写补丁、在线回收/重连核对、离线 Cargo 测试断网恢复与防重放已验（§159–§166）；节点桥接与宿主转发错误契约已统一收口（§195）。剩断网期间运行中测试撤销回收核对 | 新增、删除、重加成员按当前策略生效；CCNM 按 CallerId 隔离唯一写槽，Selected/All 使用同一写权限；节点转发保留身份与权限上限，错误码统一为 `NODE_*` / `MACHINE_*`，版本不支持明确拒绝 |
+| D18-D 命令与接入文档 | 已完成源码、文档同步与真实 daemon HTTP 集成验收（§169、§194–§195） | 统一 `gld grant add/ls/rotate/rm` 与 `bind-tunnel`/`unbind-tunnel`（支持 `--via token|oauth|url`、`--service-access`、`--origin`）；删除 `grant browser`、`grant ls --reveal` 及旧创建 IPC DTO（协议 23）；保留 `gld secret` 维护 `oauth_password` 无痛兼容；`docs/cli.md` 与用户接入文档一致 |
+| D18-E 集成与切换准备 | 本机 OAuth 连接器无感升级已在线验证（§195），历史隔离演练已验（§142）；待补 token/URL/隧道真实客户端工具往返留证 | 新权限、会话、撤销、格式与版本拒绝矩阵及全仓检查通过；三类真实客户端完成工具往返；隔离切换演练保留原件，未实测项据实列出 |
 
-B 按下面的小步推进，不把内核验证算作客户端接通：
+B / C / D 已落地关键边界：
 
-1. **B1 已完成：**core 每请求验证 token 的当前材料、状态和期限；All/Selected 的本机成员变化、权限收紧及持久归属已经实际调用验证。
-2. **B2 已完成：**三种材料共用用途/期限与原子提交；创建默认 token/All/只读/无服务能力，Selected 共用 Hub 解析稳定 ID 并校验读取限制；秘密仅成功交付，旧授权不导入，缺新存储时明确提示重建（§143–144）。
-3. **B3 入口接线已完成，真实客户端留给 E：**B3.1 已实现来源冲突分类（§145）；B3.2 从同一 App 向 Hub／单工作区监听器注入共享 AccessReader，有效 API token 逐请求核对摘要、期限和当前 grant，单工作区另查稳定 ID 范围与 confine-reads，读到撤销或轮换立即拒绝。B3.3 让授权页只收 OAuth grant 的确认口令，access/refresh 绑定 GrantId、client_id 和凭据修订号，签发、refresh 与 `/mcp` 每次都经同一 AccessReader 对照当前 grant，轮换或撤销后立即拒绝且不回落到其他凭据（§148）；运行中轮换未经真实 daemon 验证（入口属 D），refresh 同一修订号内可重复使用。匿名动态注册先落 pending，授权码兑换校验通过后才落盘 authorized，pending 最多 10 个、24 小时淘汰。B3.4 接通 `/mcp/connect/<secret>`：先核对秘密、期限和 grant（401），再按创建时的名单逐字符核对 Origin（403），CORS 只回显通过核对的 Origin，预检同样核对（§149）；默认 SuperAssistant Origin 和创建命令属 D，真实扩展验收属 E。B3.5 隧道显式绑定：隧道密钥只证明来源（错钥 401），隧道须绑定到 token 类型 grant 和绑定时的修订号，逐请求对照当前 grant，未绑定、轮换、撤销、到期都是 403 `TUNNEL_NOT_BOUND`，权限完全跟随所绑 grant（§152）；绑定只有 core API，命令属 D，在那之前真实用户无法建立绑定，运行中绑定与轮换未经真实 daemon 验证，真实 tunnel-client 与 ChatGPT 验收属 E。全部入口与 RFC-0015 §7.1 正向客户端仍待验收。D 负责统一 CLI 与一次性输出。
-4. **已完成（§153）：**Hub 和工作区 MCP 监听器的 OAuth 发现地址改为每次请求按当前配置重算，`gld gateway start` 换地址或停用入口后不用重启服务，401 挑战、well-known、授权页和 token 端点都指向当前地址（PR #12 Devin Review 提出，§148）。
-5. **剩余限制（留给 D 的撤销/清理命令）：**已授权客户端仍最多 50 个且不回收，占满后注册继续 503；需要有效确认口令才能到达，不是匿名注册能触发。
-6. **已完成（§189）：**Actions 监听器的 OAuth 发现地址和 OpenAPI `servers` / OAuth 端点改为每次请求按当前配置重算，换入口地址、停用全局入口或临时隧道写回新地址后不用重启监听器（`crates/host/src/actions/listener.rs`、`crates/host/src/actions/auth.rs`、`crates/host/src/actions/openapi.rs`）。
-7. **待办（D18-C）：**重定义节点错误契约。现在 Hub 经节点桥拿不到结果统一回 `NODE_RESULT_UNKNOWN`（core/src/hub/mod.rs），节点侧已有一组 `NODE_*` / `MACHINE_*` 具体码（concepts.md 错误表）；两者要并成一份对外契约，未定属 C 的收口项。
-8. **待办（D/E 定）：**D18 之后单工作区 MCP 监听器没有 CLI 启动入口（原 `gld start` 只起 Hub 入口，审查 §153 注记）；是否补、补成什么形状留给 D/E 决定。
+1. **B1–B2 已完成：**core 每请求验证凭据当前材料、状态和期限；三种材料共用用途/期限与原子提交，创建默认 `token`/All/只读/无服务能力，Selected 共用 Hub 解析稳定 ID 并校验读取限制，秘密仅在签发/轮换时单次交付（§141–§144）。
+2. **B3 与 D18-D CLI 已闭环（§145–§152、§169、§194–§195）：**运行中 daemon 下通过 `gld grant add/rotate` 与 `gld grant bind-tunnel/unbind-tunnel` 在线创建、轮换与绑定三类凭据及隧道均已由 CLI 真实 HTTP 集成测试覆盖（`token_grant_cli`、`oauth_connector_flow`、`browser_grants`、`openai_tunnel`）；服务级 `hub-oauth` 在 `gld grant rotate` 下明确引导走 `gld secret regen oauth_password`，避免 `profiles.json` 与 `grants.json` 分叉。
+3. **已完成（§153、§189、§195）：**Hub、工作区 MCP 与 Actions 监听器的 OAuth 发现地址及 OpenAPI `servers` 均按当前配置实时重算；`run_health_checks` 已改用 `auth::discovery` 探测根路径 `/.well-known/…` 客户端发现地址（收口 §178）。
+4. **剩余限制（按需处理）：**同一 OAuth 监听器已授权动态客户端上限仍为 50 个（需有效确认口令才能注册落盘，匿名 pending 独立限额 10 个且 24 小时自动淘汰）；真遇到占满场景再补客户端列表清理命令。
+5. **已完成（D18-C，§195）：**重定义节点错误契约。`crates/core/src/{hub/mod.rs,generation/child.rs}` 与 `crates/host/src/generation/{router,link}.rs` 已移除笼统的 `NODE_RESULT_UNKNOWN`，与 `Nodes::call` 及 `docs/concepts.md` 统一：请求发出前认证拒绝报 `NODE_AUTH_REQUIRED`（`retryable: false`），桥接未就绪或写管道前断开报 `NODE_REGISTRY_UNAVAILABLE`（`retryable: true`），请求发出后管道超时/EOF 报 `NODE_OUTCOME_UNKNOWN`（`retryable: false`）。
+6. **待办（D/E 定）：**D18 之后单工作区 MCP 监听器没有 CLI 启动入口（原 `gld start` 只起 Hub 入口，审查 §153 注记）；是否补、补成什么形状留给 D/E 决定。
 
 ### 产品功能与真实场景验收
 
@@ -252,7 +246,6 @@ managed worktree 已进入 D20-A2；不再作为无归属的远期待办。普�
 | 单项目监听器的内部代码 | 删之前先确认 GPT Actions 等没有别的消费者（RFC-0004） |
 | 代码签名、公证/平台信任体验 | 面向普通用户分发、取得账号与证书后；构建来源证明已完成，不和代码签名混成"未做" |
 | frp 假客户端测试偶发失败 | 审查 §175 记录：全量跑时 `tunnel::frp::client::tests::an_frpc_older_than_the_toml_format_is_rejected_with_the_reason` 失败过一次（假 frpc 返回 Ok），单独重跑 5/5 通过、原因未查；再出现时查并发下假 frpc 的状态残留 |
-| 工作区健康检查的探测地址 | 审查 §178：`run_health_checks` 仍用 `well_known_url` 拼接、与客户端发现地址不一致（单项目监听器已列入 RFC-0004 退役且 issuer 形状不同，不在 §178 范围）；随单项目监听器退役一并处理，或在退役前补齐 |
 | D13 新一代协议、动态工具变更通知 | 有明确目标客户端需要且已有兼容用例时；不因版本日期新就迁移 |
 | grant 原地调整范围、服务端审批 | 三种凭据的期限/轮换、统一入口与动态项目范围已进入 D18；在线调整范围、服务端审批仍等明确场景，不扩建角色系统或旧授权转换机制 |
 | Harness 锁等待上限、断电耐久性、记录清理/配额可配置 | 出现长时阻塞、恢复或磁盘需求时；当前缺口见审查 §7，不能宣称已有严格上限/强耐久保证 |

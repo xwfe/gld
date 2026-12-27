@@ -7114,3 +7114,39 @@ PR #34 Codex P2：`request_stop` / `interrupt_all` 只写原子原因，不和 `
 - 编译期间遇到磁盘空间耗尽（`os error 28`），按 `cargo-steward` 规范执行 `cargo steward gc --json` 预检与 `cargo steward gc --apply --json` 回收历史过期构建产物约 **24.86 GB**（未执行 `cargo clean`），并将测试环境变量固定为同一 `env.GLD_HOME` 值消除重复重编。
 - 新增单元与端到端回归：`confirm_oauth_secret_accepts_service_and_legacy_passwords_and_respects_rotation`、`legacy_oauth_grant_extraction_preserves_scope_and_skips_browser_or_malformed_items`、`pre_upgrade_mcp_passwords_and_tokens_verify_refresh_to_v3_and_respect_rotation`、`pre_upgrade_oauth_passwords_grants_and_issued_tokens_continue_seamlessly_until_rotated`（模拟 `1717aaf` 落盘布局升级，验证旧 JWT 直通、refresh 换发 v3、原口令重授权、主动 `secret set` 轮换即时作废及 `grant rm` 独立撤销）。
 - 独立 `GLD_HOME` 下执行 `cargo test --workspace --all-targets --locked`：**79 个目标，1745 passed / 0 failed / 0 ignored**；`cargo clippy --workspace --all-targets --locked -- -D warnings`、`cargo fmt --all -- --check`、`git diff --check` 均退出 0，零警告。
+
+## 195. 2026-12-27：本机无感 OAuth 升级在线核验、健康检查地址对齐、节点错误契约收口、撤销持久对账与统一 grant CLI（D18-C/D）
+
+### 本机无痛无感知 OAuth 升级在线核验
+
+- 本机换装 `0.10.1 (ede28a49d868)`（守护进程协议 **22**）并重启守护进程后，未重新创建连接器、未修改地址、未重新输入 `oauth_password` 登录授权，直接经现有 OAuth 连接调用 `server_info` 与工作区工具实测通过：`version = "0.10.1"`、`build_commit = "ede28a49d868"`、`auth_enabled = true`、`auth_type = "oauth"`、`endpoint_path = "/mcp"`，连接工具表 **35 项**（指纹 `034ee25dff245260`）。这在真实环境验证了 §194 的 `legacy_oauth_migrated` 摘要迁入与已签发 OAuth 令牌续用链路。
+
+### 本轮落地的代码与架构收口
+
+1. **工作区健康检查探测地址对齐（`4ffa613`，收口 §178）**：
+   - `crates/core/src/health/checker.rs::run_health_checks` 改用 `crate::auth::discovery::{authorization_server_metadata_url, protected_resource_metadata_url}` 计算 RFC 8414 / RFC 9728 发现地址（将 `/.well-known/…` 插入源站根与路径前缀之间），移除拼接在路径末尾的旧 `well_known_url`，修复带网关路径前缀（如 `/w/<workspace>`）时的误报，并更新过时的旧认证提示文案。新增 `workspace_health_probes_root_well_known_discovery_urls_for_gateway_paths` 单测。
+2. **节点桥接与宿主转发错误契约统一（`30bf052`，D18-C 第 7 项）**：
+   - 移除 `crates/core/src/hub/mod.rs`、`crates/core/src/generation/child.rs` 与 `crates/host/src/generation/{router,link}.rs` 中将未送达错误与半途断连一并折叠为 `NODE_RESULT_UNKNOWN` 的过渡逻辑，与 `Nodes::call` 及 [concepts.md](../concepts.md) 错误表完全对齐：
+     - 请求发出前身份/认证被拒 → `NODE_AUTH_REQUIRED`（`retryable: false`）；
+     - 节点桥未注入、宿主服务已停止或写入宿主管道前断开 → `NODE_REGISTRY_UNAVAILABLE`（`retryable: true`）；
+     - 请求写入宿主管道后等待回包超时、EOF 或回包解析失败 → `NODE_OUTCOME_UNKNOWN`（`retryable: false`，阻止客户端盲目重试造成远端重复副作用）。
+   - 新增 `host_bridge_distinguishes_unforwarded_errors_from_in_flight_unknown_outcomes` 并更新 `hub_without_node_bridge_reports_registry_unavailable_and_retryable`。
+3. **已撤销 grant 委派任务的重启清扫与本机拍板前复核（`c42e196`，RFC-0018 P2.2b）**：
+   - `crates/core/src/auth/access_store.rs` 新增无写锁只读快照读取 `AccessStore::read_snapshot_in(data_home)`；
+   - `crates/core/src/agents/mod.rs` 新增 `sweep_revoked_grants(data_home)` 并由 `Generation::configure_hub(..., sweep=true)` 启动接管时调用，将已撤销或已删除 grant 遗留的非终态委派任务收敛为 `Stopped`（`error_code = "GRANT_REVOKED"`），堵住撤销后 35 秒复查窗口内守护进程重启的漏清缺口；
+   - `agents::approve_with` 在本机拍板拉起子进程前复核任务绑定的 grant 仍处于 `Active` 且具备 `write` 权限，否则直接置为 `Stopped` 并返回错误。新增 `revoked_grant_tasks_are_swept_on_restart_and_refused_by_local_approval`。
+4. **统一 `gld grant` CLI 与在线隧道绑定（`8d32c04`、`34486a5`，D18-D / RFC-0015）**：
+   - 守护进程 `PROTOCOL_VERSION` 由 **22** 升至 **23**，移除已退役的 `gld grant browser`、`gld grant ls --reveal` 及 `AddGrant` / `AddBrowserGrant` / `CreateTokenGrant` / `RotateTokenGrant` IPC 变体；
+   - `gld grant add` 统一支持 `--via token|oauth|url`、`--write`、`--service-access`、`--ttl` 与可重复 `--origin`：`url` 省略 `--origin` 时默认注入 Chrome 商店版 SuperAssistant Origin，对跨形态无效组合（非 `url` 传 `--origin`、`oauth` 传 `--ttl`、`url` 或指定项目范围传 `--service-access`）在改盘前直接拒绝；秘密继续严格遵循单次交付契约；
+   - `gld grant rotate` 开放至 `token`、`oauth`、`url` 三种凭据并在线发布到运行中的守护进程（对平滑升级迁入的服务级 `hub-oauth` 明确引导执行 `gld secret regen oauth_password`，保持 `profiles.json` 与 `grants.json` 同步不分裂）；
+   - 新增 `gld grant bind-tunnel` / `unbind-tunnel` 在线绑定和解绑 OpenAI 隧道，更新 `crates/core/src/tunnel/openai.rs` 提示；重跑 `scripts/gen-cli-docs.sh` 更新 [cli.md](../cli.md)，并同步 [concepts.md](../concepts.md)、[connect-clients.md](../connect-clients.md)、[security.md](../security.md) 与 [architecture.md](../architecture.md)。
+
+### 经 `gld` 开发时的工具与环境摩擦记录
+
+- AI 开发机未安装 `x86_64-pc-windows-gnu` 标准库目标（`cargo check --target x86_64-pc-windows-gnu` 报 `E0463: can't find crate for core`），且 `guarded` 命令策略未放行 `rustup` 查询工具链；因此涉及 `#[cfg(windows)]` Win32 FFI 的 Job Object 与 `AF_INET6` 端口表项继续留在 [RFC-0018](../rfc/0018-architecture-refinement-and-cross-platform-plan.md) P1 待具备 Windows 目标或真机环境时编译核验，不盲改未编译分支。
+- 外部 AI 宿主对第三方 MCP 工具参数中的外部域名完整 URL 字面量做白名单拦截，更新含外部示例 URL 的文档段落时继续改用宿主本地文件编辑落盘，再统一经 `gld` 运行门禁测试与 Git 提交。
+
+### 验证结果
+
+- 独立 `GLD_HOME` 下执行 `cargo test --workspace --all-targets --locked`：**79 个目标，1753 passed / 0 failed / 0 ignored**（含 `token_grant_cli`、`browser_grants`、`oauth_connector_flow`、`openai_tunnel`、`scoped_grants`、`daemon_contract`、`docs_commands_exist`、`messages_name_real_commands`、`doctor_fixes_are_real_commands`、`docs_links_resolve`、`docs_have_no_home_paths`、`docs_generation`、`crate_boundaries`）。
+- `cargo clippy --workspace --all-targets --locked -- -D warnings`、`cargo fmt --all -- --check`、`./scripts/gen-cli-docs.sh`、`git diff --check` 均退出 0，零警告。
