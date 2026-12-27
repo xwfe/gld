@@ -23,19 +23,6 @@ fn application_inputs_keep_legacy_defaults_and_field_names() {
         }}),
     );
     canonical_request(
-        json!({"op":"add_grant","spec":{"name":"reader","workspaces":["workspace"]}}),
-        json!({"op":"add_grant","spec":{
-            "name":"reader","workspaces":["workspace"],"writable":false
-        }}),
-    );
-    canonical_request(
-        json!({"op":"add_browser_grant","spec":{"name":"browser","workspaces":["workspace"]}}),
-        json!({"op":"add_browser_grant","spec":{
-            "name":"browser","workspaces":["workspace"],"writable":false,
-            "ttlSeconds":28800,"allowedOrigins":[]
-        }}),
-    );
-    canonical_request(
         json!({"op":"hub_add_remote","spec":{"name":"","node":"","workspace":"example"}}),
         json!({"op":"hub_add_remote","spec":{
             "name":"","node":"","workspace":"example","ccnmBin":"","mode":""
@@ -74,7 +61,7 @@ fn planning_and_prune_keep_existing_state_spellings() {
 
 #[test]
 fn dismiss_agent_task_uses_the_version_22_daemon_contract() {
-    assert_eq!(PROTOCOL_VERSION, 22);
+    assert_eq!(PROTOCOL_VERSION, 23);
     for input in [
         json!({"op":"dismiss_agent_task","task_id":"task"}),
         json!({"op":"dismiss_agent_task","task_id":"task","note":"checked"}),
@@ -130,7 +117,7 @@ fn response_envelopes_and_error_display_keep_the_wire_contract() {
         let decoded: Response = serde_json::from_value(fixture).unwrap();
         assert_eq!(decoded.into_result().unwrap_err().to_string(), "message");
     }
-    assert_eq!(PROTOCOL_VERSION, 22);
+    assert_eq!(PROTOCOL_VERSION, 23);
     assert_eq!(FIRST_PROTOCOL_WITH_GENERATIONS, 16);
 }
 
@@ -147,19 +134,46 @@ fn waiver_approval_requests_are_local_planning_inputs() {
 }
 
 #[test]
-fn token_creation_and_rotation_have_explicit_v20_inputs() {
+fn unified_grant_creation_rotation_and_tunnel_binding_have_explicit_v23_inputs() {
     canonical_request(
-        json!({"op":"create_token_grant","spec":{"name":"mobile"}}),
-        json!({"op":"create_token_grant","spec":{
-            "name":"mobile","projects":[],"all":false,"write":false,"ttl":null
+        json!({"op":"create_grant","spec":{"name":"mobile"}}),
+        json!({"op":"create_grant","spec":{
+            "name":"mobile","projects":[],"all":false,"via":"token",
+            "write":false,"serviceAccess":false,"ttl":null,"allowedOrigins":[]
         }}),
     );
     canonical_request(
-        json!({"op":"rotate_token_grant","selector":"mobile"}),
-        json!({"op":"rotate_token_grant","selector":"mobile","ttl":null}),
+        json!({"op":"create_grant","spec":{
+            "name":"personal","via":"oauth","write":true,"serviceAccess":true
+        }}),
+        json!({"op":"create_grant","spec":{
+            "name":"personal","projects":[],"all":false,"via":"oauth",
+            "write":true,"serviceAccess":true,"ttl":null,"allowedOrigins":[]
+        }}),
     );
+    canonical_request(
+        json!({"op":"rotate_grant","selector":"mobile"}),
+        json!({"op":"rotate_grant","selector":"mobile","ttl":null}),
+    );
+    canonical_request(
+        json!({"op":"bind_tunnel","selector":"mobile"}),
+        json!({"op":"bind_tunnel","selector":"mobile"}),
+    );
+    canonical_request(
+        json!({"op":"bind_tunnel","selector":"mobile","tunnel":"tunnel_0123456789abcdef0123456789abcdef"}),
+        json!({"op":"bind_tunnel","selector":"mobile","tunnel":"tunnel_0123456789abcdef0123456789abcdef"}),
+    );
+    canonical_request(json!({"op":"unbind_tunnel"}), json!({"op":"unbind_tunnel"}));
     assert!(serde_json::from_value::<Request>(json!({
-        "op":"create_token_grant","spec":{"name":"mobile","serviceAccess":true}
+        "op":"create_grant","spec":{"name":"mobile","unknownField":true}
     }))
     .is_err());
+    for retired in [
+        "add_grant",
+        "add_browser_grant",
+        "create_token_grant",
+        "rotate_token_grant",
+    ] {
+        assert!(serde_json::from_value::<Request>(json!({"op": retired})).is_err());
+    }
 }

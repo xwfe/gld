@@ -238,44 +238,73 @@ pub async fn dispatch(
             ok(&app.global_runtime_settings()?)
         }
         R::ListGrants => ok(&app.list_grants()?),
-        R::CreateTokenGrant { spec } => {
+        R::CreateGrant { spec } => {
             let mut create = gld_core::app::GrantCreate::new(spec.name);
             create.projects = spec.projects;
             create.all = spec.all;
+            create.via = match spec.via {
+                gld_core::app::GrantViaDto::Token => gld_core::auth::CredentialKind::Token,
+                gld_core::app::GrantViaDto::OAuth => gld_core::auth::CredentialKind::OAuth,
+                gld_core::app::GrantViaDto::Url => gld_core::auth::CredentialKind::Url,
+            };
             create.write = spec.write;
+            create.service_access = spec.service_access;
             create.ttl = spec
                 .ttl
                 .map(|ttl| ttl.parse())
                 .transpose()
                 .map_err(RpcError::app)?;
+            create.allowed_origins = spec.allowed_origins;
             let hub = gld_host::hub_runtime::current_hub().await;
+            let bases = app.hub_endpoint_bases(listeners).await.ok();
             let app = app.clone();
             let issued =
                 tokio::task::spawn_blocking(move || app.create_grant(create, hub.as_deref()))
                     .await
                     .map_err(|_| {
                         RpcError::internal(
-                            "创建 API token 的任务失败；请先核对 grant 列表，不要直接重试。",
+                            "创建 grant 的任务失败；请先核对 grant 列表，不要直接重试。",
                         )
                     })??;
+            let issued = match bases {
+                Some((local, public)) => issued.with_endpoint_bases(&local, public.as_deref()),
+                None => issued,
+            };
             ok(&issued)
         }
-        R::RotateTokenGrant { selector, ttl } => {
+        R::RotateGrant { selector, ttl } => {
             let ttl = ttl
                 .map(|ttl| ttl.parse())
                 .transpose()
                 .map_err(RpcError::app)?;
+            let bases = app.hub_endpoint_bases(listeners).await.ok();
             let app = app.clone();
-            let issued =
-                tokio::task::spawn_blocking(move || app.rotate_token_grant(&selector, ttl))
-                    .await
-                    .map_err(|_| {
-                        RpcError::internal("轮换 API token 的任务失败；请先核对 grant 状态。")
-                    })??;
+            let issued = tokio::task::spawn_blocking(move || app.rotate_grant(&selector, ttl))
+                .await
+                .map_err(|_| {
+                    RpcError::internal("轮换 grant 的任务失败；请先核对 grant 状态。")
+                })??;
+            let issued = match bases {
+                Some((local, public)) => issued.with_endpoint_bases(&local, public.as_deref()),
+                None => issued,
+            };
             ok(&issued)
         }
-        R::AddGrant { spec } => ok(&app.add_grant(spec)?),
-        R::AddBrowserGrant { spec } => ok(&app.add_browser_grant(spec)?),
+        R::BindTunnel { selector, tunnel } => {
+            let app = app.clone();
+            let bound =
+                tokio::task::spawn_blocking(move || app.bind_tunnel(&selector, tunnel.as_deref()))
+                    .await
+                    .map_err(|_| RpcError::internal("绑定隧道的任务失败；请先核对授权状态。"))??;
+            ok(&bound)
+        }
+        R::UnbindTunnel { tunnel } => {
+            let app = app.clone();
+            let unbound = tokio::task::spawn_blocking(move || app.unbind_tunnel(tunnel.as_deref()))
+                .await
+                .map_err(|_| RpcError::internal("解绑隧道的任务失败；请先核对授权状态。"))??;
+            ok(&unbound)
+        }
         R::RemoveGrant { selector } => {
             // 停命令要等子进程收尾（每条最多 1.5 秒），不能占异步 worker。
             let app = app.clone();

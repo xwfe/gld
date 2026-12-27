@@ -94,6 +94,24 @@ impl App {
         Ok(self.settings()?.hub)
     }
 
+    /// 返回当前服务的本地基址与有效公网基址（若临时隧道正在运行，优先使用其实时地址）。
+    pub async fn hub_endpoint_bases(
+        &self,
+        listeners: &ListenerManager,
+    ) -> AppResult<(String, Option<String>)> {
+        let settings = self.settings()?;
+        let local_base = format!("http://127.0.0.1:{}", settings.hub.local_port);
+        let running = matches!(listeners.host().hub_state().await, HubState::Running { .. });
+        let public_base = match listeners.host().hub_public_base().await {
+            Some((base, _)) if running && !base.trim().is_empty() => Some(base),
+            _ => {
+                let configured = hub::public_base_url(&settings);
+                (!configured.trim().is_empty()).then_some(configured)
+            }
+        };
+        Ok((local_base, public_base))
+    }
+
     pub async fn hub_status(&self, listeners: &ListenerManager) -> AppResult<HubStatusDto> {
         let config = self.settings()?.hub;
         let profiles = self.list_workspaces()?;

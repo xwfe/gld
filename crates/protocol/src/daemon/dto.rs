@@ -4,8 +4,6 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-pub const DEFAULT_BROWSER_GRANT_TTL_SECONDS: u64 = 8 * 60 * 60;
-
 /// 调用方对“哪个工作区”的描述。
 ///
 /// - `selector`：用户显式给出的 id / id 前缀 / 名称 / 路径；
@@ -44,50 +42,36 @@ pub struct WorkspaceCreateOptions {
     pub actions_port: Option<u16>,
 }
 
-/// 新 API token 的显式创建输入；TTL 在应用侧按凭据规则解析。
+/// `gld grant add --via` 选择的凭据形态；省略时默认签发专用 API token。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GrantViaDto {
+    #[default]
+    Token,
+    #[serde(rename = "oauth")]
+    OAuth,
+    Url,
+}
+
+/// 统一授权创建输入；项目解析、凭据期限与用途约束均在应用侧严格校验。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct TokenGrantSpec {
+pub struct CreateGrantSpec {
     pub name: String,
     #[serde(default)]
     pub projects: Vec<String>,
     #[serde(default)]
     pub all: bool,
     #[serde(default)]
+    pub via: GrantViaDto,
+    #[serde(default)]
     pub write: bool,
     #[serde(default)]
+    pub service_access: bool,
+    #[serde(default)]
     pub ttl: Option<String>,
-}
-
-/// 已停用的旧 IPC 输入；不能用它签发新凭据。
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct GrantSpec {
-    pub name: String,
-    /// 服务里的项目：id、名称或 id 前缀（≥4 位），本地和远端都行。
-    pub workspaces: Vec<String>,
-    /// 能写能跑命令。默认 false（只读）：能跑命令就能以你的身份读到数据目录里的服务
-    /// 口令，拿到全权，所以要显式要（`gld grant add --write`）。
-    #[serde(default)]
-    pub writable: bool,
-}
-
-/// 浏览器连接单独发短期钥匙；旧 AddGrant IPC 不接受这项操作。
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BrowserGrantSpec {
-    pub name: String,
-    pub workspaces: Vec<String>,
-    #[serde(default)]
-    pub writable: bool,
-    #[serde(default = "default_browser_ttl")]
-    pub ttl_seconds: u64,
     #[serde(default)]
     pub allowed_origins: Vec<String>,
-}
-
-fn default_browser_ttl() -> u64 {
-    DEFAULT_BROWSER_GRANT_TTL_SECONDS
 }
 
 /// `gld hub remote add` 收到的参数。

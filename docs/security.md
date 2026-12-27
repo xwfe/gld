@@ -3,10 +3,8 @@
 gld 的文件策略和授权决定哪些工具可被调用，**不是操作系统沙箱**。获得命令执行能力后，
 子进程能访问什么最终由运行 gld 的系统账号决定。
 
-> **新授权的客户端接入仍在分步实现。** 新授权模型、独立存储、身份隔离和三类材料创建/轮换已有内核用例，
-> 新 API token、OAuth access/refresh、URL 地址和隧道绑定（凭据修订号钉住）已可通过宿主 HTTP MCP 完成认证；
-> API token 的签发/轮换命令（`gld grant add` / `rotate`，协议 20）已接通，OAuth/URL 签发、service-access 和隧道绑定命令仍待 D。不能把这版源码作为完整接入版本部署。
-> 当前运行中的旧版本未因源码提交而改变。统一接入契约见 [RFC-0015](rfc/0015-unified-client-access.md)，阶段状态见 [task_plan](../task_plan.md)。
+> **统一授权模型与命令行入口已接通（协议 23）。** 新授权模型、独立存储、身份隔离及 API token、OAuth 确认口令、URL 地址与 OpenAI 隧道绑定均已由 `gld grant` 统一管理并通过宿主 HTTP MCP 逐请求验证；
+> 三类真实外部客户端的完整联调留证按 [task_plan](../task_plan.md) 的 D18-E 推进。统一接入契约见 [RFC-0015](rfc/0015-unified-client-access.md)。
 
 ## 一分钟自查
 
@@ -24,7 +22,7 @@ Actions 继续使用独立的项目身份与认证流程。
 
 ## 新授权模型的权限边界
 
-以下是新模型的能力约束；API token、OAuth access/refresh 和 URL 地址（含 Origin 名单）的 HTTP 逐请求验证已接通；隧道按显式绑定逐请求验证也已接通，但绑定的命令还没有提供。
+以下是新模型的能力约束；API token、OAuth access/refresh、URL 地址（含 Origin 名单）和隧道显式绑定的 HTTP 逐请求验证及 `gld grant` 管理命令均已接通。
 
 | 能力 | 必须同时满足 |
 | --- | --- |
@@ -47,7 +45,7 @@ Actions 继续使用独立的项目身份与认证流程。
 并发轮换不会回写旧权限，撤销与轮换竞争不会复活授权。默认范围和期限见 [统一授权](concepts.md#统一授权gld-grant)。
 
 core 的 token 验证每次读取最新已提交授权，不沿用连接建立时的权限快照；用途、期限、轮换和撤销都重新判断。
-HTTP MCP 已按这个接口逐请求接通：API token、OAuth access/refresh 和 URL 都经它验证当前授权；API token 用 `gld grant add` / `rotate` 签发和轮换（协议 20），OAuth 确认口令、URL 地址的签发和隧道绑定命令随 D 阶段提供。
+HTTP MCP 已按这个接口逐请求接通：API token、OAuth access/refresh、URL 与隧道绑定都经它验证当前授权，统一由 `gld grant add`（`--via token|oauth|url`、`--service-access`、`--origin`）、`gld grant rotate`、`gld grant bind-tunnel` / `unbind-tunnel` 和 `gld grant rm` 管理（协议 23）。
 
 命令会话、运行记录和自己的文件版本链按稳定 CallerId 隔离。它不包含可变权限、名称或凭据修订号；
 OAuth client_id 和 Actions workspace_id 都是主体隔离的一部分。共用同一 API token 的人仍是同一主体。
@@ -73,8 +71,7 @@ HTTP 解析会先剥掉请求头值前后的可选空白，比对的是剥完后
 gld 自己不把这个地址写进任何日志：被拒的请求只记状态码、Origin 和来源线索。你自己的反向代理或隧道
 会不会记请求路径，要另外检查。
 
-还没做的：创建地址的命令和商店版 SuperAssistant 的默认 Origin 属于后续步骤，
-也还没有用真实扩展验收；运行中的服务没有轮换入口。旧 `/mcp/browser/…` 不保留别名。
+用 `gld grant add <名称> --via url` 创建连接地址（省略 `--origin` 时默认允许 Chrome 商店版 SuperAssistant），用 `gld grant rotate` 在线轮换；真实浏览器扩展联调留证见 D18-E。旧 `/mcp/browser/…` 与 `grant browser` 不保留别名。
 客户端保存或展示完整地址时仍可能泄露秘密；新接入完成后跨机器使用 HTTPS。
 
 ### OpenAI 隧道需要显式授权绑定
@@ -85,7 +82,7 @@ gld 自己不把这个地址写进任何日志：被拒的请求只记状态码�
 密钥不对是 401；密钥对但没有绑定，或所绑 grant 已轮换、撤销、到期，都是 `403 / TUNNEL_NOT_BOUND`。
 轮换后绑定不会自动跟到新修订，需要重新绑定。逐项规则见 [概念说明](concepts.md)。
 
-绑定目前只有内核接口，命令还没有提供：在命令提供之前，OpenAI 隧道实际上接不通，启动时会明确报出这一点。
+用 `gld grant bind-tunnel <grant名称>` 绑定或重绑，用 `gld grant unbind-tunnel` 解除绑定；未绑定时启动隧道会直接提示绑定命令。
 
 Runtime Key、隧道传输证明和工具授权是不同的材料；日志不打印这些秘密。
 当前测试分别检查发现文档的监听探针、绑定后的真实 MCP 初始化与工具调用、未绑定 / 轮换 / 撤销后被拒绝、
@@ -430,7 +427,7 @@ access 和 refresh 里签着 GrantId、client_id 和签发时的凭据修订号�
 撤销后该 grant 的 OAuth 请求下一次就是 401。两者都不依赖重启，也没有认证缓存需要等它过期。
 refresh 没有一次性使用的限制：同一修订号内，一个 refresh 在 90 天到期前可以重复换取新 token，
 所以怀疑 access 或 refresh 泄露时，应轮换或撤销 grant，而不是等它过期。
-应用层创建/轮换已可用 `gld grant add` / `rotate` 完成（要求 CLI / daemon 同为协议 21）；当前 `grant ls` 只显示元数据，
+应用层创建/轮换与隧道绑定均可用 `gld grant add` / `rotate` / `bind-tunnel` / `unbind-tunnel` 完成（要求 CLI / daemon 同为协议 23）；`grant ls` 只显示元数据，
 `grant rm` 撤销新存储中的授权；停用的旧创建/reveal 路径不会生成或找回秘密。
 
 Actions 使用独立凭据，仍按项目管理，例如：

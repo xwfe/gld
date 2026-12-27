@@ -179,14 +179,13 @@ fn free_loopback_port() -> AppResult<u16> {
 
 /// 隧道密钥对、但这条隧道没有绑定到可用 grant 时给用户的话。
 const NOT_BOUND_HINT: &str = "服务认出了隧道密钥，但这条 OpenAI 隧道还没有绑定到 grant（或所绑 grant 已轮换、撤销、到期），\
-请求会被 403 TUNNEL_NOT_BOUND 拒绝。隧道要先绑定一个 token 类型的 grant 才能用；绑定命令还没有提供，\
-会随统一的 grant 命令一起加入，在那之前 OpenAI 隧道接不通。本地服务不受影响";
+请求会被 403 TUNNEL_NOT_BOUND 拒绝。请先绑定一条 token 类型的 grant：gld grant bind-tunnel <grant名称>，\
+再重新运行 gld share --tunnel openai。本地服务不受影响";
 
 /// 这台机器一个 grant 都还没建过时给用户的话：这时服务回的是 503，不是 403。
 const NO_GRANT_HINT: &str =
     "这台机器还没有建过任何 grant，带隧道密钥的请求会被 503 AUTH_NOT_READY 拒绝。\
-OpenAI 隧道要先绑定一个 token 类型的 grant 才能用；绑定命令还没有提供，\
-会随统一的 grant 命令一起加入，在那之前 OpenAI 隧道接不通。本地服务不受影响";
+请先运行 gld grant add <名称> 创建一条 token 类型的 grant，再运行 gld grant bind-tunnel <名称> 绑定隧道。本地服务不受影响";
 
 /// 用 tunnel-client 会带的那把请求头自己探一次本机服务，看是不是因为隧道没绑定 grant。
 ///

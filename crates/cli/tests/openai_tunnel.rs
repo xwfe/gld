@@ -264,7 +264,7 @@ fn a_tunnel_whose_probe_is_refused_is_reported_and_the_service_keeps_running() {
     for needle in [
         "还没有建过任何 grant",
         "AUTH_NOT_READY",
-        "绑定命令还没有提供",
+        "gld grant bind-tunnel",
         "本地服务不受影响",
     ] {
         assert!(stderr.contains(needle), "缺少「{needle}」：{stderr}");
@@ -362,7 +362,7 @@ fn assert_start_reports_unbound(env: &Env, output: &std::process::Output, port: 
     for needle in [
         "还没有绑定到 grant",
         "TUNNEL_NOT_BOUND",
-        "绑定命令还没有提供",
+        "gld grant bind-tunnel",
     ] {
         assert!(
             message.contains(needle),
@@ -805,4 +805,66 @@ fn changing_the_tunnel_key_id_or_type_leaves_no_old_value_valid() {
     }
     assert_eq!(daemon_pid(&env), pid, "守护进程不该重启");
     assert!(pid.is_number(), "{pid}");
+}
+
+#[test]
+fn cli_bind_and_unbind_tunnel_publish_to_running_daemon_and_track_token_rotation() {
+    let mut env = Env::new();
+    let seen = env.home.path().join("tunnel-client-seen.json");
+    env.fake_binary("tunnel-client", &fake_tunnel_client(&seen, false));
+    env.write("hello.txt", "cli-tunnel-bound-marker\n");
+    env.ok(&["add", ".", "--name", "api"]);
+    let port = free_port();
+    env.ok(&[
+        "start",
+        "--port",
+        &port.to_string(),
+        "--tunnel",
+        &format!("openai:{TUNNEL_ID}"),
+        "--token",
+        "fixture-runtime-key",
+    ]);
+    let tunnel_key = env.service_secret("openai_tunnel_key");
+    assert_eq!(initialize_with(port, &tunnel_key).status, 503);
+
+    let issued: Value = env.json(&["--json", "grant", "add", "chat-tunnel", "api"]);
+    let grant_id = issued["grant"]["id"].as_str().unwrap().to_string();
+    assert_not_bound(&initialize_with(port, &tunnel_key), &tunnel_key);
+
+    // OAuth / URL 类型 grant 不能绑定到隧道。
+    env.ok(&["grant", "add", "oauth-only", "--via", "oauth"]);
+    assert!(!env
+        .gld(&["grant", "bind-tunnel", "oauth-only"])
+        .status
+        .success());
+
+    // 默认绑定当前服务已配置的 OpenAI 隧道 ID，运行中的 Hub 无需重启立即放行。
+    let bound = env.json(&["--json", "grant", "bind-tunnel", "chat-tunnel"]);
+    assert_eq!(bound["grantId"], grant_id);
+    assert_eq!(bound["credentialRevision"], 1);
+    let binding_id = bound["id"].as_str().unwrap().to_string();
+    assert_eq!(initialize_with(port, &tunnel_key).status, 200);
+    let read = tunnel_rpc(
+        port,
+        &tunnel_key,
+        "tools/call",
+        json!({"name": "read_file", "arguments": {"workspace": "api", "path": "hello.txt"}}),
+    );
+    assert_eq!(read.status, 200, "{}", read.body);
+    assert!(read.body.contains("cli-tunnel-bound-marker"));
+
+    // 轮换 token 后旧绑定立即失效（403 TUNNEL_NOT_BOUND）；重新 bind 保留原 binding_id 并恢复访问。
+    env.ok(&["--json", "grant", "rotate", "chat-tunnel"]);
+    assert_not_bound(&initialize_with(port, &tunnel_key), &tunnel_key);
+    let rebound = env.json(&["--json", "grant", "bind-tunnel", "chat-tunnel"]);
+    assert_eq!(rebound["id"], binding_id);
+    assert_eq!(rebound["credentialRevision"], 2);
+    assert_eq!(initialize_with(port, &tunnel_key).status, 200);
+
+    // 解绑后再次回退到 403 TUNNEL_NOT_BOUND，重复解绑幂等返回 removed=false。
+    let unbound = env.json(&["--json", "grant", "unbind-tunnel"]);
+    assert_eq!(unbound["removed"], true);
+    assert_not_bound(&initialize_with(port, &tunnel_key), &tunnel_key);
+    let again = env.json(&["--json", "grant", "unbind-tunnel"]);
+    assert_eq!(again["removed"], false);
 }

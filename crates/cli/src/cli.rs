@@ -1500,9 +1500,21 @@ pub enum AgentCmd {
 
 // ----------------------------------------------------------------- grant
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
+pub enum GrantViaArg {
+    /// 专用 API token（请求头 Authorization: Bearer <token>，默认 30 天）
+    #[default]
+    Token,
+    /// OAuth 授权页确认口令（标准 OAuth 连接器使用，不设口令期限）
+    #[value(name = "oauth")]
+    OAuth,
+    /// 短期专用连接地址（/mcp/connect/<secret>，默认 8 小时、最长 24 小时）
+    Url,
+}
+
 #[derive(Debug, Subcommand)]
 pub enum GrantCmd {
-    /// 创建专用 API token：省略项目为动态全部项目，默认只读、有效期 30 天
+    /// 创建授权：默认 API token、动态全部项目、只读；支持 --via token|oauth|url
     Add {
         /// 名字，在 ls / rm 里用它认这一把
         name: String,
@@ -1512,52 +1524,48 @@ pub enum GrantCmd {
         /// 显式开放当前及以后登记的全部项目；与指定项目互斥
         #[arg(long)]
         all: bool,
+        /// 接入方式：token（默认）| oauth | url
+        #[arg(long, value_enum, default_value_t = GrantViaArg::Token, value_name = "KIND")]
+        via: GrantViaArg,
         /// 按项目配置开放文件写入、命令和 Agent 委派；命令以服务账号执行，并非 OS 沙箱
         #[arg(long)]
         write: bool,
-        /// 有效期：正整数加 s/m/h/d，或 none 表示不限期；省略为 30d
+        /// 显式开放服务级能力（用户级 Prompt、本机 MCP、托管工作区）；仅限开放全部项目的 token 或 oauth
+        #[arg(long)]
+        service_access: bool,
+        /// 有效期：正整数加 s/m/h/d，或 token 可用的 none；token 默认 30d，url 默认 8h（最长 24h），oauth 不适用
         #[arg(long, value_name = "DURATION", value_parser = parse_grant_ttl)]
         ttl: Option<String>,
+        /// 仅 --via url 适用：允许的精确请求 Origin，可重复；省略时默认允许 Chrome 商店版 SuperAssistant
+        #[arg(long, value_name = "ORIGIN")]
+        origin: Vec<String>,
     },
-    /// 轮换专用 API token：旧秘密立即失效；不停止已经接受的任务
+    /// 轮换凭据：保留 Grant ID 与会话身份，旧秘密（及 OAuth 旧修订令牌）立即失效
     Rotate {
         /// grant 名称或完整 ID
         selector: String,
-        /// 新有效期；省略时沿用之前的有效时长并从轮换时重新计时
+        /// 新有效期（仅 token 与 url 适用）；省略时沿用之前的有效时长并从轮换时重新计时
         #[arg(long, value_name = "DURATION", value_parser = parse_grant_ttl)]
         ttl: Option<String>,
     },
-    /// 已停用：后续统一由 grant add --via url 创建，不再签发旧浏览器地址
-    Browser {
-        /// 名字，在 ls / rm 里用它认这一把
-        name: String,
-        /// 开放的项目，至少一个；要全开就用 --all
-        #[arg(
-            value_name = "PROJECT",
-            required_unless_present = "all",
-            conflicts_with = "all"
-        )]
-        projects: Vec<String>,
-        /// 开放服务里现有的全部项目。之后新加的项目不在里面，要用就删了重建
-        #[arg(long)]
-        all: bool,
-        /// 有效期：正整数加 s/m/h，默认 8h，最长 24h；到期后重新创建
-        #[arg(long, default_value = "8h", value_name = "DURATION", value_parser = parse_browser_ttl)]
-        ttl: u64,
-        /// 允许的请求 Origin，可重复；省略时允许 Chrome 商店版 SuperAssistant
-        #[arg(long, value_name = "ORIGIN")]
-        origin: Vec<String>,
-        /// 能写文件、能跑命令（委派给本机 Agent 不行：地址谁拿到谁能用）。命令以你的账号执行，等于全权：只给你信得过的
-        #[arg(long)]
-        write: bool,
+    /// 将 OpenAI 隧道绑定到一条有效的 token 类型 grant（记录当前凭据修订号）
+    BindTunnel {
+        /// 目标 token grant 的名称或完整 ID
+        #[arg(value_name = "GRANT")]
+        selector: String,
+        /// OpenAI 隧道 ID（tunnel_...）；省略时使用当前服务已配置的隧道 ID
+        #[arg(long, value_name = "TUNNEL_ID")]
+        tunnel: Option<String>,
+    },
+    /// 解除 OpenAI 隧道的 grant 绑定
+    UnbindTunnel {
+        /// OpenAI 隧道 ID（tunnel_...）；省略时使用当前服务已配置的隧道 ID
+        #[arg(long, value_name = "TUNNEL_ID")]
+        tunnel: Option<String>,
     },
     /// 列出新授权的范围、能力、状态和凭据元数据，不返回秘密或摘要
     #[command(visible_alias = "ls")]
-    List {
-        /// 已停用；新存储不保存可恢复的秘密明文
-        #[arg(long)]
-        reveal: bool,
-    },
+    List,
     /// 作废：下一次请求起它的令牌就不能用，刷新也换不来新的；它起的命令和委派的 Agent 一起停掉
     #[command(visible_alias = "rm")]
     Remove { name: String },
@@ -1570,30 +1578,6 @@ fn parse_grant_ttl(value: &str) -> Result<String, String> {
         .parse::<gld_core::auth::CredentialTtl>()
         .map(|_| value.to_string())
         .map_err(|_| "有效期须为正整数加 s/m/h/d，或 none，例如 30d、8h。".to_string())
-}
-
-fn parse_browser_ttl(value: &str) -> Result<u64, String> {
-    let invalid = || "有效期要写正整数加 s/m/h，且不超过 24h，例如 30m、8h".to_string();
-    let value = value.trim();
-    let unit = value.chars().last().ok_or_else(invalid)?;
-    let factor = match unit {
-        's' => 1,
-        'm' => 60,
-        'h' => 3600,
-        _ => return Err(invalid()),
-    };
-    let number = value.strip_suffix(unit).ok_or_else(invalid)?;
-    if number.is_empty() || !number.bytes().all(|byte| byte.is_ascii_digit()) {
-        return Err(invalid());
-    }
-    number
-        .parse::<u64>()
-        .ok()
-        .and_then(|count| count.checked_mul(factor))
-        .filter(|seconds| {
-            *seconds > 0 && *seconds <= gld_core::auth::access_store::MAX_URL_TTL_SECONDS
-        })
-        .ok_or_else(invalid)
 }
 
 /// 不带 `-w` 是服务的凭据；带了 `-w` 是那个项目自己的（GPT Actions 用的那些）。

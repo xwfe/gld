@@ -1,6 +1,6 @@
 //! D18-B3.4: `/mcp/connect/<secret>` 经真实 daemon/HTTP 验证 URL 用途的 grant 和它的 Origin 名单。
 //! 旧的 `grant browser` 创建入口和 `/mcp/browser/…` 路径不是新凭据的别名；
-//! 创建地址的 CLI（`grant add --via url`）和默认 Origin 属于 D。
+//! 同时验证 `gld grant add --via url` 默认允许 Chrome 商店版 SuperAssistant Origin 及在线轮换。
 
 mod common;
 
@@ -253,12 +253,100 @@ fn retired_browser_creation_cannot_return_or_persist_a_url() {
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
-        assert!(message.contains("AUTH_NOT_READY"), "{message}");
         assert!(!message.contains("/mcp/browser/"));
         assert!(!message.contains("/mcp/connect/"));
     }
     assert_eq!(env.json(&["--json", "grant", "ls"]), json!([]));
     assert_eq!(std::fs::read(profiles).unwrap(), before);
+}
+
+#[test]
+fn cli_url_grant_defaults_to_superassistant_origin_and_rotates_online() {
+    let env = Env::new();
+    env.write("visible.txt", "cli-url-default-origin-marker\n");
+    env.ok(&["add", ".", "--name", "api"]);
+    let port = start(&env);
+
+    // URL 方式拒绝 --service-access 与 --ttl none。
+    assert!(!env
+        .gld(&[
+            "grant",
+            "add",
+            "bad-svc",
+            "--via",
+            "url",
+            "--service-access"
+        ])
+        .status
+        .success());
+    assert!(!env
+        .gld(&["grant", "add", "bad-ttl", "--via", "url", "--ttl", "none"])
+        .status
+        .success());
+
+    let issued = env.json(&["--json", "grant", "add", "superassistant", "--via", "url"]);
+    let grant_id = issued["grant"]["id"].as_str().unwrap().to_string();
+    let secret_v1 = issued["secret"].as_str().unwrap().to_string();
+    assert!(secret_v1.starts_with("gld_url_v1."));
+    assert_eq!(
+        issued["localEndpoint"],
+        format!("http://127.0.0.1:{port}/mcp/connect")
+    );
+
+    // 省略 --origin 时默认放行商店版 SuperAssistant，拒绝其他未列出的 Origin。
+    let ok_v1 = connect(
+        port,
+        &secret_v1,
+        Some(EXTENSION_ORIGIN),
+        "tools/call",
+        json!({"name": "read_file", "arguments": {"workspace": "api", "path": "visible.txt"}}),
+    );
+    assert_eq!(ok_v1.status, 200, "{}", ok_v1.body);
+    assert!(ok_v1.body.contains("cli-url-default-origin-marker"));
+    assert_eq!(
+        ok_v1.header("access-control-allow-origin"),
+        Some(EXTENSION_ORIGIN)
+    );
+
+    let denied_origin = connect(
+        port,
+        &secret_v1,
+        Some(UNLISTED_ORIGIN),
+        "tools/list",
+        json!({}),
+    );
+    assert_eq!(denied_origin.status, 403, "{}", denied_origin.body);
+    assert_eq!(denied_origin.json()["error"], "ORIGIN_NOT_ALLOWED");
+
+    // 在线轮换后旧秘密立即 401，新秘密保留默认 Origin 名单与 GrantId。
+    let rotated = env.json(&["--json", "grant", "rotate", "superassistant", "--ttl", "4h"]);
+    assert_eq!(rotated["grant"]["id"], grant_id);
+    assert_eq!(rotated["grant"]["credential"]["revision"], 2);
+    let secret_v2 = rotated["secret"].as_str().unwrap().to_string();
+    assert_ne!(secret_v2, secret_v1);
+
+    assert_eq!(
+        connect(
+            port,
+            &secret_v1,
+            Some(EXTENSION_ORIGIN),
+            "tools/list",
+            json!({})
+        )
+        .status,
+        401
+    );
+    assert_eq!(
+        connect(
+            port,
+            &secret_v2,
+            Some(EXTENSION_ORIGIN),
+            "tools/list",
+            json!({})
+        )
+        .status,
+        200
+    );
 }
 
 #[test]

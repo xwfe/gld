@@ -51,8 +51,8 @@ pub use doctor::{
     Diagnosis, DoctorCheck, DoctorLevel, PortOccupant, SecretLookup, SERVICE_SCOPE,
 };
 pub use grant::{
-    BrowserGrantSpec, GrantCreate, GrantCredentialDto, GrantDto, GrantIssued, GrantRemoved,
-    GrantSpec, TokenGrantSpec,
+    CreateGrantSpec, GrantCreate, GrantCredentialDto, GrantDto, GrantIssued, GrantRemoved,
+    GrantViaDto, TunnelBindingDto, TunnelUnboundDto, DEFAULT_SUPERASSISTANT_ORIGIN,
 };
 pub use hub::{CcnmMemberSpec, HubMemberDto, HubMembershipChange, HubStatusDto};
 pub use logs::LogChunk;

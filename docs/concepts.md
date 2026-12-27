@@ -797,32 +797,36 @@ write 可以带来以执行账号运行命令的能力，项目范围不是操�
 Grant 表示“允许谁访问哪些项目、做哪些操作”，凭据表示“客户端如何证明自己”。
 GrantId 是授权主体的稳定 ID，轮换凭据不会改变它；撤销后用同名重新创建的是新主体。
 `gld_token_v1` 中间段是凭据 ID，不是 GrantId；客户端要识别主体，应读取 `list_workspaces` 的 `caller.grant_id`。
-模型统一为一套 grant 与三种 `CredentialKind`。专用 API token 已有创建和轮换命令，其他方式按各自入口继续完成接入：
+模型统一为一套 grant 与三种 `CredentialKind`，统一由 `gld grant` 创建、轮换、绑定隧道和撤销：
 
 | 接入方式 | 用途 | 当前阶段 |
 | --- | --- | --- |
-| OAuth | 支持浏览器授权的标准 MCP 客户端；同一 grant 的不同 client_id 独立隔离 | 授权页、access/refresh 签发和 `/mcp` 逐请求验证已接通，轮换和撤销立即生效；签发确认口令的 CLI 待 D；Actions 独立 OAuth 仍支持 |
-| API token | 能设置 Authorization header 的客户端和程序；当前创建命令默认使用它 | `grant add / rotate` 已接通；HTTP Bearer 逐次验证当前授权，范围外项目、失效 token 和未约束读取的单项目拒绝 |
-| URL | 只能填写 Server URI 的客户端，如图示 SuperAssistant；短期 capability URL | `/mcp/connect/<secret>` 已逐请求核对秘密、期限、grant 和 Origin，轮换和撤销立即生效；创建地址的 CLI 和默认 Origin 待 D |
+| OAuth | 支持浏览器授权的标准 MCP 客户端；同一 grant 的不同 client_id 独立隔离 | `grant add --via oauth` / `rotate` 已接通；授权页、access/refresh 签发和 `/mcp` 逐请求验证已接通，升级前服务 `oauth_password` 与令牌无感续用；Actions 独立 OAuth 仍支持 |
+| API token | 能设置 Authorization header 的客户端和程序；创建命令默认使用它 | `grant add / rotate` 与 `grant bind-tunnel / unbind-tunnel` 已接通；HTTP Bearer 逐次验证当前授权，范围外项目、失效 token 和未约束读取的单项目拒绝 |
+| URL | 只能填写 Server URI 的客户端，如 SuperAssistant；短期 capability URL | `grant add --via url` / `rotate` 已接通（默认允许 Chrome 商店版 SuperAssistant Origin）；`/mcp/connect/<secret>` 逐请求核对秘密、期限、grant 和 Origin |
 
-**以下 token 命令要求源码构建的 CLI 与 daemon 都使用协议 21。**旧发布包和正在运行的旧 daemon
+**以下授权管理命令要求源码构建的 CLI 与 daemon 都使用协议 23。**旧发布包和正在运行的旧 daemon
 不因此获得新入口；安装与切换分别按[升级说明](install.md#升级)和 [D18 计划](../task_plan.md#d18统一客户端授权与动态项目范围)安排。
 
 ```bash
 gld grant add client
 gld grant add project-client api web --write --ttl 30d
+gld grant add chat-oauth --via oauth --write --service-access
+gld grant add superassistant --via url --ttl 8h
+gld grant bind-tunnel client
+gld grant unbind-tunnel
 gld grant ls
 gld grant rotate client
 gld grant rotate project-client --ttl 7d
 gld grant rm client
 ```
 
-`add NAME [PROJECT...] [--all] [--write] [--ttl <期限>]` 默认创建 token、动态 AllProjects、只读、
+`add NAME [PROJECT...] [--all] [--via token|oauth|url] [--write] [--service-access] [--ttl <期限>] [--origin <源>]` 默认创建 token、动态 AllProjects、只读、
 无服务能力，期限 30 天。点名项目时选择 Selected，要求 Hub 已运行并已登记这些项目；
-`--all` 与点名项目互斥。`rotate` 接受名称或完整 Grant ID，省略 `--ttl` 时沿用先前有效时长并从轮换时重新计时。
-创建与轮换只在持久保存成功后交付一次秘密，`ls` 只列元数据，`ls --reveal` 继续拒绝；秘密丢失用 `rotate` 取得新值。
-`rm` 复用既有撤销和归属任务回收。此片只开放 token 创建与轮换，OAuth / URL、`service-access` 和隧道绑定命令仍待完成。
-旧 IPC 创建、`grant browser`、服务总口令和 `--reveal` 不作为新凭据入口。
+`--all` 与点名项目互斥。`--service-access` 只允许开放全部项目的 token 或 OAuth grant；`--origin` 只适用于 `--via url`（省略时默认放行 Chrome 商店版 SuperAssistant）。
+`rotate` 接受名称或完整 Grant ID（适用于 token、OAuth 和 URL；OAuth 不接受 `--ttl`，服务级 `oauth_password` 用 `gld secret regen oauth_password` 更新），省略 `--ttl` 时沿用先前有效时长并从轮换时重新计时。
+创建与轮换只在持久保存成功后交付一次秘密，`ls` 只列元数据；秘密丢失用 `rotate` 取得新值。
+`rm` 复用既有撤销和归属任务回收。已退役的 `grant browser` 与 `grant ls --reveal` 已移除。
 HTTP token 目前由宿主对每次请求重新核验，不缓存已认证身份；未知、撤销、轮换后的秘密返回 401，
 并提供 Bearer 认证挑战。单项目入口会额外限制当前授权范围和 `confine-reads`，范围不符返回 403。
 三类客户端的完整切换仍按 D/E 验收，不以 token 命令完成代替其他入口的验收。
@@ -879,8 +883,8 @@ RFC-0015 说的"与隧道来源能力取交集"在这里的意思是：隧道来
   换了 ID 要给新 ID 重新绑定，不会自动迁移。
 - 一条隧道只有一个绑定；一个 grant 可以被多条隧道绑定。
 
-**当前还没有绑定的命令**，只有内核接口；命令会随统一的 grant 命令一起提供。在那之前新配的 OpenAI 隧道起不来，
-`gld share` / `gld start` 会报"隧道还没有绑定到 grant"，本地服务和其它入口不受影响。
+用 `gld grant bind-tunnel <grant名称> [--tunnel <隧道 ID>]` 建立或刷新绑定（省略 `--tunnel` 时取当前服务已配置的 OpenAI 隧道 ID），
+用 `gld grant unbind-tunnel [--tunnel <隧道 ID>]` 解除绑定；两者都会立即发布到运行中的服务，无需重启守护进程。
 
 Actions 的 OAuth token 和 MCP 的互不通用，即使签名密钥相同。
 
@@ -910,8 +914,7 @@ Actions 的 OAuth token 和 MCP 的互不通用，即使签名密钥相同。
 - 所有响应都带 `Cache-Control: no-store`、`Referrer-Policy: no-referrer` 和 `Vary: Origin`。
   被拒的请求在 `mcp-requests.log` 里记一行状态码、Origin 和来源线索，不记地址。
 
-URL 用途的 grant 目前只能由内核用例创建，创建地址的命令和商店版 SuperAssistant 的默认 Origin
-要等 D；在那之前没有给真实客户端用的创建办法。
+用 `gld grant add <名称> --via url [--ttl 8h] [--origin <精确源>]` 创建完整连接地址；省略 `--origin` 时默认只放行 Chrome 网上应用店版 SuperAssistant（`chrome-extension://kngiafgkdnlkgmefdafaibkibegkcaef`）。
 
 三种创建凭据共用严格期限解析：`s`、`m`、`h`、`d` 表示秒、分、时、天，数值必须是正整数。
 token 默认 30 天，显式 `none` 表示不限期；URL 默认 8 小时、最多 24 小时；OAuth 确认口令拒绝 TTL 参数。

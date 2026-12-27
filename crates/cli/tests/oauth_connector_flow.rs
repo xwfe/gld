@@ -915,3 +915,112 @@ fn pre_upgrade_oauth_passwords_grants_and_issued_tokens_continue_seamlessly_unti
     assert_unauthorized(&read_project(&upgraded_scoped_access, "api", "api.txt"));
     assert_unauthorized(&read_project(&pre_scoped_access, "api", "api.txt"));
 }
+
+#[test]
+fn cli_oauth_grant_issuance_and_online_rotation_work_without_daemon_restart() {
+    let env = Env::new();
+    let port = start_mcp(&env);
+
+    // OAuth grant 拒绝 --ttl 与 --origin。
+    assert!(!env
+        .gld(&["grant", "add", "bad-ttl", "--via", "oauth", "--ttl", "30d"])
+        .status
+        .success());
+    assert!(!env
+        .gld(&[
+            "grant",
+            "add",
+            "bad-origin",
+            "--via",
+            "oauth",
+            "--origin",
+            "chrome-extension://kngiafgkdnlkgmefdafaibkibegkcaef",
+        ])
+        .status
+        .success());
+
+    let issued = env.json(&[
+        "--json",
+        "grant",
+        "add",
+        "chat-oauth",
+        "oauth",
+        "--via",
+        "oauth",
+    ]);
+    let grant_id = issued["grant"]["id"].as_str().unwrap().to_string();
+    let first_pw = issued["secret"].as_str().unwrap().to_string();
+    assert!(first_pw.starts_with("gld_oauth_v1."));
+
+    let metadata = get(port, "/.well-known/oauth-authorization-server").json();
+    let reg = post_json(
+        port,
+        &endpoint_path(&metadata, "registration_endpoint"),
+        &json!({
+            "redirect_uris": [REDIRECT],
+            "token_endpoint_auth_method": "none",
+            "client_name": "CLI OAuth Client"
+        })
+        .to_string(),
+        None,
+    );
+    assert_eq!(reg.status, 201, "{}", reg.body);
+    let client_id = reg.json()["client_id"].as_str().unwrap().to_string();
+
+    let (access_v1, refresh_v1) = token_pair(&authorize_and_exchange(
+        port, &metadata, &client_id, &first_pw,
+    ));
+    let listed_v1 = rpc(
+        port,
+        Some(&access_v1),
+        "tools/call",
+        json!({"name": "list_workspaces", "arguments": {}}),
+    )
+    .json();
+    let caller_v1 = listed_v1["result"]["structuredContent"]["caller"].clone();
+    assert_eq!(caller_v1["grant_id"], grant_id);
+
+    // OAuth grant 轮换时同样拒绝 --ttl。
+    assert!(!env
+        .gld(&["grant", "rotate", "chat-oauth", "--ttl", "7d"])
+        .status
+        .success());
+
+    let rotated = env.json(&["--json", "grant", "rotate", "chat-oauth"]);
+    assert_eq!(rotated["grant"]["id"], grant_id);
+    assert_eq!(rotated["grant"]["credential"]["revision"], 2);
+    let second_pw = rotated["secret"].as_str().unwrap().to_string();
+    assert_ne!(second_pw, first_pw);
+
+    // 旧 access、旧 refresh 与旧确认口令立即失效；用新口令重新授权后主体身份保持不变。
+    assert_unauthorized(&rpc(port, Some(&access_v1), "tools/list", json!({})));
+    let token_path = endpoint_path(&metadata, "token_endpoint");
+    assert_invalid_grant(&refresh(port, &token_path, &client_id, &refresh_v1));
+    let (_, challenge) = pkce();
+    assert_eq!(
+        authorize(
+            port,
+            &endpoint_path(&metadata, "authorization_endpoint"),
+            &client_id,
+            &challenge,
+            &first_pw,
+        )
+        .status,
+        401
+    );
+
+    let (access_v2, _) = token_pair(&authorize_and_exchange(
+        port, &metadata, &client_id, &second_pw,
+    ));
+    let listed_v2 = rpc(
+        port,
+        Some(&access_v2),
+        "tools/call",
+        json!({"name": "list_workspaces", "arguments": {}}),
+    )
+    .json();
+    assert_eq!(
+        listed_v2["result"]["structuredContent"]["caller"],
+        caller_v1
+    );
+}

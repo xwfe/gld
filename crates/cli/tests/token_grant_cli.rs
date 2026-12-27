@@ -319,3 +319,58 @@ fn online_token_rotation_preserves_the_original_command_owner_and_revocation_tak
     let unaffected = rpc(port, &other_token, "tools/list", json!({}));
     assert_eq!(unaffected.status, 200, "{}", unaffected.body);
 }
+
+#[test]
+fn explicit_service_access_requires_all_projects_and_unlocks_global_prompts() {
+    let env = Env::new();
+    env.ok(&["add", ".", "--name", "api"]);
+    let port = start(&env);
+
+    // 限定范围项目拒绝 --service-access；非 URL 方式拒绝 --origin。
+    assert!(!env
+        .gld(&["grant", "add", "bad-scoped", "api", "--service-access"])
+        .status
+        .success());
+    assert!(!env
+        .gld(&[
+            "grant",
+            "add",
+            "bad-origin",
+            "--origin",
+            "chrome-extension://kngiafgkdnlkgmefdafaibkibegkcaef",
+        ])
+        .status
+        .success());
+
+    let (plain_grant, plain_token) = issue(&env, &["--json", "grant", "add", "plain"]);
+    assert!(plain_grant.permissions.service.is_empty());
+    let denied_global = tool_reply(
+        port,
+        &plain_token,
+        "prompt_manage",
+        json!({"workspace": "api", "action": "list", "scope": "global"}),
+    );
+    assert_eq!(denied_global.json()["result"]["isError"], true);
+
+    let (svc_grant, svc_token) = issue(
+        &env,
+        &[
+            "--json",
+            "grant",
+            "add",
+            "operator-like",
+            "--service-access",
+        ],
+    );
+    assert!(svc_grant.permissions.service.user_prompts);
+    assert!(svc_grant.permissions.service.machine_mcp);
+    assert!(svc_grant.permissions.service.managed_workspaces);
+    let allowed_global = tool(
+        port,
+        &svc_token,
+        "prompt_manage",
+        json!({"workspace": "api", "action": "list", "scope": "global"}),
+    );
+    assert_eq!(allowed_global["ok"], true);
+    assert_secrets_absent_from_listing(&env, &[&plain_token, &svc_token]);
+}

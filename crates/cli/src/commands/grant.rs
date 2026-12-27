@@ -1,13 +1,15 @@
-//! 专用 API token 的创建、轮换与元数据管理；秘密只在成功签发时交付。
+//! 统一授权（API token / OAuth / URL / OpenAI 隧道绑定）的创建、轮换与元数据管理；秘密只在成功签发时交付。
 
-use gld_core::app::{GrantDto, GrantRemoved, TokenGrantSpec};
+use gld_core::app::{
+    CreateGrantSpec, GrantDto, GrantRemoved, GrantViaDto, TunnelBindingDto, TunnelUnboundDto,
+};
 use gld_core::auth::{CredentialKind, GrantStatus, ProjectScope};
 use gld_daemon::Request;
 use serde::{Deserialize, Serialize};
 
 use super::Ctx;
-use crate::cli::GrantCmd;
-use crate::error::{CliError, CliResult};
+use crate::cli::{GrantCmd, GrantViaArg};
+use crate::error::CliResult;
 
 pub async fn run(ctx: &mut Ctx, command: GrantCmd) -> CliResult {
     match command {
@@ -15,18 +17,28 @@ pub async fn run(ctx: &mut Ctx, command: GrantCmd) -> CliResult {
             name,
             projects,
             all,
+            via,
             write,
+            service_access,
             ttl,
+            origin,
         } => {
             let issued = ctx
                 .backend
-                .call_typed(Request::CreateTokenGrant {
-                    spec: TokenGrantSpec {
+                .call_typed(Request::CreateGrant {
+                    spec: CreateGrantSpec {
                         name,
                         projects,
                         all,
+                        via: match via {
+                            GrantViaArg::Token => GrantViaDto::Token,
+                            GrantViaArg::OAuth => GrantViaDto::OAuth,
+                            GrantViaArg::Url => GrantViaDto::Url,
+                        },
                         write,
+                        service_access,
                         ttl,
+                        allowed_origins: origin,
                     },
                 })
                 .await?;
@@ -35,32 +47,36 @@ pub async fn run(ctx: &mut Ctx, command: GrantCmd) -> CliResult {
         GrantCmd::Rotate { selector, ttl } => {
             let issued = ctx
                 .backend
-                .call_typed(Request::RotateTokenGrant { selector, ttl })
+                .call_typed(Request::RotateGrant { selector, ttl })
                 .await?;
             present_issued(ctx, issued, true)
         }
-        GrantCmd::Browser { .. } => Err(CliError::new(
-            "AUTH_NOT_READY：旧浏览器授权入口已移除；OAuth/URL 的统一创建命令尚未接通。",
-        )),
-        GrantCmd::List { reveal } => list(ctx, reveal).await,
+        GrantCmd::BindTunnel { selector, tunnel } => bind_tunnel(ctx, selector, tunnel).await,
+        GrantCmd::UnbindTunnel { tunnel } => unbind_tunnel(ctx, tunnel).await,
+        GrantCmd::List => list(ctx).await,
         GrantCmd::Remove { name } => remove(ctx, name).await,
     }
 }
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct IssuedToken {
+struct IssuedCredential {
     grant: GrantDto,
     secret: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    local_endpoint: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    public_endpoint: Option<String>,
 }
 
-fn present_issued(ctx: &Ctx, issued: IssuedToken, rotated: bool) -> CliResult {
+fn present_issued(ctx: &Ctx, issued: IssuedCredential, rotated: bool) -> CliResult {
     if ctx.out.json_or(&issued) {
         return Ok(());
     }
+    let verb = if rotated { "轮换" } else { "创建" };
+    let kind_label = kind_text(issued.grant.credential.kind);
     ctx.out.line(format!(
-        "已{} API token「{}」。",
-        if rotated { "轮换" } else { "创建" },
+        "已{verb} {kind_label} 授权「{}」。",
         issued.grant.name
     ));
     ctx.out.line(format!(
@@ -68,21 +84,108 @@ fn present_issued(ctx: &Ctx, issued: IssuedToken, rotated: bool) -> CliResult {
         projects_text(&issued.grant),
         access_text(&issued.grant)
     ));
-    if rotated {
-        ctx.out.line("旧 token 已失效，grant 和会话身份保持不变。");
+    match issued.grant.credential.kind {
+        CredentialKind::Token => {
+            print_mcp_endpoints(ctx, &issued);
+            if rotated {
+                ctx.out.line("旧 token 已失效，grant 和会话身份保持不变。");
+            }
+            ctx.out
+                .line("API token 只在本次成功操作中显示，请存入客户端私有配置：");
+            ctx.out.line(issued.secret);
+        }
+        CredentialKind::OAuth => {
+            print_mcp_endpoints(ctx, &issued);
+            if rotated {
+                ctx.out.line(
+                    "旧确认口令及旧修订号签发的 access/refresh 均已失效；客户端重新授权后会话身份保持不变。",
+                );
+            }
+            ctx.out
+                .line("OAuth 授权确认口令只在本次成功操作中显示，请在客户端打开的授权页输入：");
+            ctx.out.line(issued.secret);
+        }
+        CredentialKind::Url => {
+            if rotated {
+                ctx.out
+                    .line("旧连接地址已失效，grant、Origin 白名单和会话身份保持不变。");
+            }
+            let prefix = issued
+                .public_endpoint
+                .as_deref()
+                .filter(|url| !url.is_empty())
+                .unwrap_or(&issued.local_endpoint);
+            ctx.out.line(
+                "连接地址只在本次成功操作中显示（SuperAssistant 选 Streamable HTTP，整串填入 Server URI）：",
+            );
+            if prefix.is_empty() {
+                ctx.out.line(format!("/mcp/connect/{}", issued.secret));
+            } else {
+                ctx.out.line(format!(
+                    "{}/{}",
+                    prefix.trim_end_matches('/'),
+                    issued.secret
+                ));
+            }
+        }
     }
-    ctx.out
-        .line("API token 只在本次成功操作中显示，请存入客户端私有配置：");
-    ctx.out.line(issued.secret);
     Ok(())
 }
 
-async fn list(ctx: &mut Ctx, reveal: bool) -> CliResult {
-    if reveal {
-        return Err(CliError::new(
-            "AUTH_UNSUPPORTED：新授权存储不保存凭据明文，不能通过 --reveal 恢复。",
-        ));
+fn print_mcp_endpoints(ctx: &Ctx, issued: &IssuedCredential) {
+    match (
+        !issued.local_endpoint.is_empty(),
+        issued
+            .public_endpoint
+            .as_deref()
+            .filter(|url| !url.is_empty()),
+    ) {
+        (true, Some(public_url)) => ctx.out.line(format!(
+            "服务地址：{}（本机：{}）",
+            public_url, issued.local_endpoint
+        )),
+        (true, None) => ctx.out.line(format!("服务地址：{}", issued.local_endpoint)),
+        (false, Some(public_url)) => ctx.out.line(format!("服务地址：{public_url}")),
+        (false, None) => {}
     }
+}
+
+async fn bind_tunnel(ctx: &mut Ctx, selector: String, tunnel: Option<String>) -> CliResult {
+    let bound: TunnelBindingDto = ctx
+        .backend
+        .call_typed(Request::BindTunnel { selector, tunnel })
+        .await?;
+    if ctx.out.json_or(&bound) {
+        return Ok(());
+    }
+    ctx.out.line(format!(
+        "已将隧道「{}」绑定到 grant「{}」（ID：{}，凭据修订：{}）。",
+        bound.tunnel, bound.grant_name, bound.grant_id, bound.credential_revision
+    ));
+    ctx.out
+        .line("该 grant 轮换凭据后需再次运行 gld grant bind-tunnel 更新修订号。");
+    Ok(())
+}
+
+async fn unbind_tunnel(ctx: &mut Ctx, tunnel: Option<String>) -> CliResult {
+    let unbound: TunnelUnboundDto = ctx
+        .backend
+        .call_typed(Request::UnbindTunnel { tunnel })
+        .await?;
+    if ctx.out.json_or(&unbound) {
+        return Ok(());
+    }
+    if unbound.removed {
+        ctx.out
+            .line(format!("已解除隧道「{}」的 grant 绑定。", unbound.tunnel));
+    } else {
+        ctx.out
+            .line(format!("隧道「{}」当前没有绑定记录。", unbound.tunnel));
+    }
+    Ok(())
+}
+
+async fn list(ctx: &mut Ctx) -> CliResult {
     let grants: Vec<GrantDto> = ctx.backend.call_typed(Request::ListGrants).await?;
     if ctx.out.json_or(&grants) {
         return Ok(());
@@ -98,12 +201,7 @@ async fn list(ctx: &mut Ctx, reveal: bool) -> CliResult {
             vec![
                 grant.id.clone(),
                 grant.name.clone(),
-                match grant.credential.kind {
-                    CredentialKind::OAuth => "OAuth",
-                    CredentialKind::Token => "API token",
-                    CredentialKind::Url => "URL",
-                }
-                .to_string(),
+                kind_text(grant.credential.kind).to_string(),
                 projects_text(grant),
                 access_text(grant),
                 match grant.status {
@@ -125,6 +223,14 @@ async fn list(ctx: &mut Ctx, reveal: bool) -> CliResult {
         &rows,
     );
     Ok(())
+}
+
+fn kind_text(kind: CredentialKind) -> &'static str {
+    match kind {
+        CredentialKind::OAuth => "OAuth",
+        CredentialKind::Token => "API token",
+        CredentialKind::Url => "URL",
+    }
 }
 
 async fn remove(ctx: &mut Ctx, name: String) -> CliResult {

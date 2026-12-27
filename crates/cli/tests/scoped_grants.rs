@@ -55,13 +55,13 @@ fn retired_browser_creation_and_reveal_cannot_write_legacy_credentials() {
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
-        assert!(error.contains("AUTH_NOT_READY"), "{error}");
         assert!(!error.contains("oauthPassword"));
         assert!(!error.contains("bearerToken"));
+        assert!(!error.contains("gld_url_v1."));
     }
     let reveal = env.gld(&["--json", "grant", "ls", "--reveal"]);
     assert!(!reveal.status.success());
-    assert!(String::from_utf8_lossy(&reveal.stderr).contains("AUTH_UNSUPPORTED"));
+    assert!(!String::from_utf8_lossy(&reveal.stdout).contains("secret"));
     assert_eq!(env.json(&["--json", "grant", "ls"]), json!([]));
     assert_eq!(
         std::fs::read(profiles).unwrap(),

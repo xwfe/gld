@@ -1,9 +1,8 @@
 # 架构
 
-> **新授权的客户端接入仍在分步实现。**统一授权类型、稳定调用方身份、独立授权存储与新执行代契约已接入内核；
-> MCP 凭据按请求验证；原生节点已接通限定项目的文件读取、补丁与 Cargo 测试会话。
-> Actions 的独立认证仍支持。三类材料签发与轮换内核已具备，专用 token 的创建 / 轮换 CLI 已接通；
-> OAuth / URL、service-access 和隧道绑定命令仍待 D。源码能力与部署状态分开记录，范围与后续验收见 [RFC-0015](rfc/0015-unified-client-access.md)。
+> **统一客户端授权与多机链路已接入内核与 CLI（协议 23）。**统一授权类型、稳定调用方身份、独立授权存储（`access/v1/grants.json`）与新执行代契约已全面生效；
+> MCP 凭据（API token、OAuth、URL 与 OpenAI 隧道绑定）统一经 `gld grant` 管理并按请求验证；原生节点已接通限定项目的文件读取、补丁与 Cargo 测试会话，Actions 的独立认证仍支持。
+> 源码能力与真实客户端/跨平台真机验收状态分开记录在 [task_plan.md](../task_plan.md)，设计契约见 [RFC-0015](rfc/0015-unified-client-access.md) 与 [RFC-0018](rfc/0018-architecture-refinement-and-cross-platform-plan.md)。
 
 ## 架构图集
 

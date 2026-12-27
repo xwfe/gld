@@ -244,7 +244,7 @@ mod tests {
 #[cfg(test)]
 mod access_tests {
     use super::*;
-    use crate::app::{BrowserGrantSpec, GrantCreate, GrantSpec};
+    use crate::app::GrantCreate;
     use crate::auth::{
         AccessRecord, CredentialKind, CredentialRecord, Grant, GrantPermissions, GrantStatus,
         ProjectScope,
@@ -652,7 +652,7 @@ mod access_tests {
     }
 
     #[test]
-    fn grant_list_contains_only_current_metadata_and_issuance_stays_closed() {
+    fn grant_list_contains_only_current_metadata_without_secret_or_digest() {
         let (_home, app, store) = app_with_store();
         let one = record("one", "Client", "new-secret-once");
         let digest = serde_json::to_value(&one.credential).unwrap()["secret_sha256"]
@@ -670,26 +670,6 @@ mod access_tests {
         assert!(!json.contains(&digest));
         assert!(!json.contains("oauthPassword"));
         assert!(!json.contains("bearerToken"));
-        assert!(app
-            .add_grant(GrantSpec {
-                name: "disabled".into(),
-                workspaces: Vec::new(),
-                writable: false,
-            })
-            .unwrap_err()
-            .to_string()
-            .contains("AUTH_NOT_READY"));
-        assert!(app
-            .add_browser_grant(BrowserGrantSpec {
-                name: "disabled-url".into(),
-                workspaces: Vec::new(),
-                writable: false,
-                ttl_seconds: 3600,
-                allowed_origins: Vec::new(),
-            })
-            .unwrap_err()
-            .to_string()
-            .contains("AUTH_NOT_READY"));
         assert!(Arc::ptr_eq(
             &before,
             &app.access_reader().unwrap().snapshot().unwrap(),

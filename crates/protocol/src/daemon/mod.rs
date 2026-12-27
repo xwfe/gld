@@ -16,9 +16,8 @@ pub use crate::planning::PlanStepUpdate;
 use crate::planning::{GoalStatus, PlanStatus, PlanningMode};
 use crate::service::{ServiceKind, TunnelServiceKind};
 pub use dto::{
-    BrowserGrantSpec, CcnmMemberSpec, GlobalRuntimeSettingsDto, GrantSpec, Leftover,
-    MissingProject, PruneFailure, PruneReport, TokenGrantSpec, WorkspaceCreateOptions,
-    WorkspaceTarget, DEFAULT_BROWSER_GRANT_TTL_SECONDS,
+    CcnmMemberSpec, CreateGrantSpec, GlobalRuntimeSettingsDto, GrantViaDto, Leftover,
+    MissingProject, PruneFailure, PruneReport, WorkspaceCreateOptions, WorkspaceTarget,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -59,7 +58,8 @@ use serde_json::Value;
 /// 20：新增独立 API token 的创建/轮换入口，旧创建 IPC 仍拒绝。
 /// 21：新增 approve_waiver、reject_waiver（本机批准或驳回豁免）。
 /// 22：Agent 任务记录增加 dispatching 状态、派发时间和请求摘要；新增 DismissAgentTask。
-pub const PROTOCOL_VERSION: u32 = 22;
+/// 23：接通统一 grant add/rotate（token/oauth/url、serviceAccess、allowedOrigins）与隧道绑定 bind_tunnel/unbind_tunnel，删除已停用的旧创建 IPC。
+pub const PROTOCOL_VERSION: u32 = 23;
 
 /// 从这个协议起守护进程才有执行代。更老的一律当作不支持：提前拒绝，不发任何会动在线状态的请求。
 pub const FIRST_PROTOCOL_WITH_GENERATIONS: u32 = 16;
@@ -287,21 +287,24 @@ pub enum Request {
         name: String,
     },
 
-    // ---- 只开部分项目的凭据（RFC-0007）----
+    // ---- 统一客户端授权（RFC-0015）----
     ListGrants,
-    CreateTokenGrant {
-        spec: TokenGrantSpec,
+    CreateGrant {
+        spec: CreateGrantSpec,
     },
-    RotateTokenGrant {
+    RotateGrant {
         selector: String,
         #[serde(default)]
         ttl: Option<String>,
     },
-    AddGrant {
-        spec: GrantSpec,
+    BindTunnel {
+        selector: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tunnel: Option<String>,
     },
-    AddBrowserGrant {
-        spec: BrowserGrantSpec,
+    UnbindTunnel {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tunnel: Option<String>,
     },
     /// 作废一把，并停掉它起的命令：必须在守护进程里做，命令会话在这里。
     RemoveGrant {

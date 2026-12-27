@@ -1,14 +1,11 @@
 # 连接 AI 客户端
 
-> **本页按当前源码写：**授权已统一为 grant 模型。API token 的签发和轮换命令（`gld grant add` / `rotate`，要求 CLI / daemon 同为协议 20）已接通；
-> OAuth 确认口令的签发命令、URL 地址创建命令和隧道绑定命令仍待提供。
+> **本页按当前源码写：**授权已统一为 grant 模型。API token、OAuth 确认口令、URL 连接地址的签发/轮换命令（`gld grant add --via token|oauth|url` / `gld grant rotate`）以及 OpenAI 隧道绑定命令（`gld grant bind-tunnel` / `unbind-tunnel`）均已接通（要求 CLI / daemon 同为协议 23）。
 > 已发布旧版本的接入步骤不同，见 [v0.10.1 的 connect-clients.md](https://github.com/xwfe/gld/blob/v0.10.1/docs/connect-clients.md)。
 
-**当前源码的 token 客户端：**使用匹配协议 20 的 CLI / daemon，在本机创建
-`gld grant add <名称> [项目...] [--write] [--ttl 30d]`，将一次性交付的 token 配到标准 `/mcp` 的
-`Authorization: Bearer <token>` 请求头；更换秘密用 `gld grant rotate <名称或完整 ID>`。
-完整范围和默认值见[统一授权](concepts.md#统一授权gld-grant)。这一流程不使用下面旧版的服务总口令，
-源码构建和运行服务的切换仍按 [D18 计划](../task_plan.md#d18统一客户端授权与动态项目范围)与[升级说明](install.md#升级)处理。
+**快速签发：**使用匹配协议 23 的 CLI / daemon，在本机按客户端接入方式创建：
+`gld grant add <名称> [项目...] [--via token|oauth|url] [--write] [--service-access] [--ttl 30d]`；更换秘密用 `gld grant rotate <名称或完整 ID>`。
+完整范围和默认值见[统一授权](concepts.md#统一授权gld-grant)，升级续接规则见[升级说明](install.md#升级)。
 
 gld 只有**一个 MCP 服务**，你的项目都挂在它下面。客户端里只配这一条连接，AI 每次调用
 用 `workspace` 参数（项目名或 id）选项目：
@@ -33,8 +30,8 @@ gld ls                     # 地址、凭据项、项目表
 | URL | 连接地址直接填 `…/mcp/connect/<gld_url_v1.…>` | 只能填 Server URI 的客户端（SuperAssistant 类） |
 | OpenAI 隧道绑定 | ChatGPT 里按隧道 ID 连，不填凭据 | 只给 ChatGPT；隧道须显式绑定到一条 token 用途 grant |
 
-API token 已能用 `gld grant add` / `rotate` 签发和轮换；已有安装升级上来的服务级 `oauth_password` 与历史限定范围 OAuth grant 会自动纳入 `access/v1/grants.json`（升级前后已授权 OAuth 连接器无感续用；全新安装若要启用服务级 `oauth_password` 执行一次 `gld secret set` / `gld secret regen` 即可），细粒度 `gld_oauth_v1.` 确认口令、URL 地址和隧道绑定的独立创建命令仍待 D 阶段补齐。
-`gld grant ls` 只列元数据（秘密不返回、没有 `--reveal`），`gld grant rm` 撤销后下一次请求立即 401。
+三种凭据均用 `gld grant add [--via token|oauth|url]` 签发、用 `gld grant rotate` 轮换，OpenAI 隧道用 `gld grant bind-tunnel <grant名称>` 绑定；已有安装升级上来的服务级 `oauth_password` 与历史限定范围 OAuth grant 会自动纳入 `access/v1/grants.json`（升级前后已授权 OAuth 连接器无感续用；全新安装也可随时用 `gld grant add <名称> --via oauth` 创建独立确认口令，或用 `gld secret set` / `gld secret regen` 设置服务级 `oauth_password`）。
+`gld grant ls` 只列元数据（不返回秘密），`gld grant rm` 撤销后下一次请求立即 401。
 
 **旧静态 Bearer 与匿名模式不再接入。** 无前缀的静态 `bearer_token` 和 `noauth` 不再能通过任何 MCP 入口（改用 `gld grant add` 签发 `gld_token_v1.…`）；`noauth` 在任何监听地址上（包括 127.0.0.1）都被 `AUTH_REQUIRED` 拒绝。服务 `oauth_password` 仅在 OAuth 授权页确认使用，只有在你主动执行 `gld secret set` / `gld secret regen` 更新 `oauth_password` 或 `gld grant rm` 撤销时才会轮换/作废。
 
@@ -55,8 +52,7 @@ API token 已能用 `gld grant add` / `rotate` 签发和轮换；已有安装升
 ## 本机客户端（Claude Code、Cursor、Codex 等）
 
 用**本地地址** `http://127.0.0.1:<端口>/mcp`（默认端口 28764，`gld ls` 里那一行）。
-能设请求头的客户端用 API token，走标准 OAuth 的客户端也可以不带凭据直接连（会自动打开授权页，
-填 `gld_oauth_v1.` 开头的确认口令；确认口令的签发命令随 D 阶段提供）。
+能设请求头的客户端用 API token，走标准 OAuth 的客户端也可以先 `gld grant add <名称> --via oauth` 再不带凭据直接连（自动打开授权页时填入输出的 `gld_oauth_v1.` 确认口令）。
 
 `gld grant add <名称> [项目...] [--write] [--ttl 30d]` 签发（省略项目=动态全部项目，默认只读、30 天），
 token 只在创建时输出一次。拿到 API token 之后的配置：
@@ -102,10 +98,14 @@ DeepSeek 网页自己没有 MCP 连接器，靠 Chrome 扩展
 把形如 `http://127.0.0.1:28764/mcp/connect/<gld_url_v1.…>` 的整串地址填进 Server URI，
 **Connection Type 选 Streamable HTTP**（默认的 SSE 不行）。
 
+在本机创建一条 URL 授权（省略 `--origin` 时默认只允许 Chrome 网上应用店版 SuperAssistant，默认有效期 8 小时）：
+
+```bash
+gld grant add superassistant --via url --ttl 8h
+```
+
 地址就是凭据，规则见 [security.md](security.md#浏览器专用地址也是凭据)：
-创建时列出允许的 `Origin`、期限和能力；预检 OPTIONS 同样核对秘密和 `Origin`；
-`Origin` 的比对在 HTTP 解析剥掉头值前后空白之后逐字符进行。拿到整串地址的人就能用，别贴进聊天或截图。
-创建地址的命令和商店版 SuperAssistant 的默认 Origin 随 D 阶段提供，旧 `/mcp/browser/…` 地址不再保留别名。
+预检 OPTIONS 同样核对秘密和 `Origin`；`Origin` 的比对在 HTTP 解析剥掉头值前后空白之后逐字符进行。拿到整串地址的人就能用，别贴进聊天或截图。更换地址运行 `gld grant rotate superassistant --ttl 8h`；旧 `/mcp/browser/…` 地址不再保留别名。
 
 ## ChatGPT（MCP 连接器）
 
@@ -254,10 +254,15 @@ ChatGPT 里：Plugins → `+` → Add custom MCP server，**Connection 选 Tunne
 [新隧道授权边界](security.md#openai-隧道需要显式授权绑定) 和 [统一授权](concepts.md#统一授权gld-grant)。
 换隧道密钥：`gld secret regen openai_tunnel_key`（服务和隧道一起重启，ChatGPT 那边不用动；换了密钥绑定的隧道 ID 也要重新绑）。
 
-**绑定命令还没有提供。**没绑定时 `gld share` 会报"这条 OpenAI 隧道还没有绑定到 grant"
-（请求回的是 `403 / TUNNEL_NOT_BOUND`），本地服务照常运行。
-这台机器一个 grant 都还没建过时，报的是"这台机器还没有建过任何 grant"（请求回的是 `503 / AUTH_NOT_READY`），同样不用等到超时。
-绑定命令会随统一的 grant 命令一起提供，在那之前 OpenAI 隧道接不通。
+启动隧道前先创建一条 token 类型的 grant 并绑定到隧道（已配过隧道 ID 时 `--tunnel` 可省略）：
+
+```bash
+gld grant add chatgpt-tunnel --write
+gld grant bind-tunnel chatgpt-tunnel --tunnel tunnel_0123…
+gld share --tunnel openai:tunnel_0123…
+```
+
+没绑定（或所绑 grant 轮换、撤销、到期）时，`gld share` 会报 `403 / TUNNEL_NOT_BOUND` 并提示运行 `gld grant bind-tunnel`（轮换 token 后重跑一次 `gld grant bind-tunnel chatgpt-tunnel` 即可同步新修订号并保留会话身份）；解除绑定用 `gld grant unbind-tunnel`。
 
 **官方限制：**单个请求从排队到回包最长 120 秒，请求或回包最大 10 MiB，每条隧道每分钟 600 次。
 gld 单次调用最多等 30 秒（经目标机的调用最多 60 秒）、回包最大 1 MiB，都在范围内。
@@ -281,8 +286,8 @@ gld share --off            # 停隧道、清掉公网地址，本地地址照常
 1. 设置 → 账户安全与登录（Security and login）→ 打开“开发人员模式”（Developer mode，允许添加未验证的 MCP 连接器）。
 2. 左侧“插件” → `+` 新建 → 选 MCP，粘贴 `gld ls` 里的**公网地址**（以 `/mcp` 结尾）。
 3. 认证走标准 OAuth：ChatGPT 支持动态注册，通常不用填 Client ID / Secret；
-   保存后进入授权页，输入 OAuth 用途 grant 的**确认口令**（`gld_oauth_v1.` 开头）。
-   填哪条 grant 的口令，这个客户端就绑到哪条 grant；确认口令的签发命令随 D 阶段提供。
+   先在本机运行 `gld grant add chatgpt --via oauth --write`（需要用户级 Prompt、本机 MCP 或托管空间再加 `--service-access`），
+   保存连接器后进入授权页，输入一次性输出的确认口令（`gld_oauth_v1.` 开头；已有升级环境也可继续填原服务 `oauth_password`）。填哪条 grant 的口令，这个客户端就绑到哪条 grant。
 4. 新建一个启用了该插件的对话，发送：
    “请先调用 list_workspaces，再对其中一个项目调用 git_status，告诉我它的目录和 Git 状态。”
 

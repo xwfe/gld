@@ -49,7 +49,8 @@ RFC-0004 之前的命令（`ws`、`destroy`、`hub`、`ps`、`tunnel`、`gateway
 - [gld grant](#gld-grant)
 - [gld grant add](#gld-grant-add)
 - [gld grant rotate](#gld-grant-rotate)
-- [gld grant browser](#gld-grant-browser)
+- [gld grant bind-tunnel](#gld-grant-bind-tunnel)
+- [gld grant unbind-tunnel](#gld-grant-unbind-tunnel)
 - [gld grant list](#gld-grant-list)
 - [gld grant remove](#gld-grant-remove)
 - [gld agent](#gld-agent)
@@ -1480,11 +1481,12 @@ Agent 委派配置仍然生效。只给可信客户端显式开启 --write。
 Usage: gld grant [OPTIONS] <COMMAND>
 
 Commands:
-  add      创建专用 API token：省略项目为动态全部项目，默认只读、有效期 30 天
-  rotate   轮换专用 API token：旧秘密立即失效；不停止已经接受的任务
-  browser  已停用：后续统一由 grant add --via url 创建，不再签发旧浏览器地址
-  list     列出新授权的范围、能力、状态和凭据元数据，不返回秘密或摘要 [alias: ls]
-  remove   作废：下一次请求起它的令牌就不能用，刷新也换不来新的；它起的命令和委派的 Agent 一起停掉 [alias: rm]
+  add            创建授权：默认 API token、动态全部项目、只读；支持 --via token|oauth|url
+  rotate         轮换凭据：保留 Grant ID 与会话身份，旧秘密（及 OAuth 旧修订令牌）立即失效
+  bind-tunnel    将 OpenAI 隧道绑定到一条有效的 token 类型 grant（记录当前凭据修订号）
+  unbind-tunnel  解除 OpenAI 隧道的 grant 绑定
+  list           列出新授权的范围、能力、状态和凭据元数据，不返回秘密或摘要 [alias: ls]
+  remove         作废：下一次请求起它的令牌就不能用，刷新也换不来新的；它起的命令和委派的 Agent 一起停掉 [alias: rm]
 
 Options:
   -w, --workspace <WS>
@@ -1519,32 +1521,76 @@ Options:
 ## gld grant add
 
 ```text
-创建专用 API token：省略项目为动态全部项目，默认只读、有效期 30 天
+创建授权：默认 API token、动态全部项目、只读；支持 --via token|oauth|url
 
 Usage: gld grant add [OPTIONS] <NAME> [PROJECT]...
 
 Arguments:
-  <NAME>        名字，在 ls / rm 里用它认这一把
-  [PROJECT]...  指定项目的完整名称、ID 或唯一 ID 前缀；先启动 Hub 解析当前项目目录
+  <NAME>
+          名字，在 ls / rm 里用它认这一把
+
+  [PROJECT]...
+          指定项目的完整名称、ID 或唯一 ID 前缀；先启动 Hub 解析当前项目目录
 
 Options:
-      --all             显式开放当前及以后登记的全部项目；与指定项目互斥
-  -w, --workspace <WS>  目标项目：id、id 前缀（≥4 位）、名称或路径；省略时按当前目录推断 [env: GLD_WORKSPACE=]
-      --json            以 JSON 输出结果（脚本友好；提示信息仍走 stderr）
-      --write           按项目配置开放文件写入、命令和 Agent 委派；命令以服务账号执行，并非 OS 沙箱
-      --no-autostart    守护进程未运行时不要自动拉起（需要它时以退出码 3 报错）
-      --ttl <DURATION>  有效期：正整数加 s/m/h/d，或 none 表示不限期；省略为 30d
-      --timeout <SECS>  等待守护进程响应的秒数（默认 30，启动服务 / 隧道类为 180）
-      --home <DIR>      数据目录（等价于环境变量 GLD_HOME，默认 ~/.config/gld） [env: GLD_HOME=]
-      --no-color        关闭彩色输出（也可设置环境变量 NO_COLOR）
-  -h, --help            Print help
-  -V, --version         Print version
+      --all
+          显式开放当前及以后登记的全部项目；与指定项目互斥
+
+  -w, --workspace <WS>
+          目标项目：id、id 前缀（≥4 位）、名称或路径；省略时按当前目录推断
+
+          [env: GLD_WORKSPACE=]
+
+      --json
+          以 JSON 输出结果（脚本友好；提示信息仍走 stderr）
+
+      --via <KIND>
+          接入方式：token（默认）| oauth | url
+
+          Possible values:
+          - token: 专用 API token（请求头 Authorization: Bearer <token>，默认 30 天）
+          - oauth: OAuth 授权页确认口令（标准 OAuth 连接器使用，不设口令期限）
+          - url:   短期专用连接地址（/mcp/connect/<secret>，默认 8 小时、最长 24 小时）
+
+          [default: token]
+
+      --no-autostart
+          守护进程未运行时不要自动拉起（需要它时以退出码 3 报错）
+
+      --write
+          按项目配置开放文件写入、命令和 Agent 委派；命令以服务账号执行，并非 OS 沙箱
+
+      --service-access
+          显式开放服务级能力（用户级 Prompt、本机 MCP、托管工作区）；仅限开放全部项目的 token 或 oauth
+
+      --timeout <SECS>
+          等待守护进程响应的秒数（默认 30，启动服务 / 隧道类为 180）
+
+      --home <DIR>
+          数据目录（等价于环境变量 GLD_HOME，默认 ~/.config/gld）
+
+          [env: GLD_HOME=]
+
+      --ttl <DURATION>
+          有效期：正整数加 s/m/h/d，或 token 可用的 none；token 默认 30d，url 默认 8h（最长 24h），oauth 不适用
+
+      --no-color
+          关闭彩色输出（也可设置环境变量 NO_COLOR）
+
+      --origin <ORIGIN>
+          仅 --via url 适用：允许的精确请求 Origin，可重复；省略时默认允许 Chrome 商店版 SuperAssistant
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
 ```
 
 ## gld grant rotate
 
 ```text
-轮换专用 API token：旧秘密立即失效；不停止已经接受的任务
+轮换凭据：保留 Grant ID 与会话身份，旧秘密（及 OAuth 旧修订令牌）立即失效
 
 Usage: gld grant rotate [OPTIONS] <SELECTOR>
 
@@ -1552,7 +1598,7 @@ Arguments:
   <SELECTOR>  grant 名称或完整 ID
 
 Options:
-      --ttl <DURATION>  新有效期；省略时沿用之前的有效时长并从轮换时重新计时
+      --ttl <DURATION>  新有效期（仅 token 与 url 适用）；省略时沿用之前的有效时长并从轮换时重新计时
   -w, --workspace <WS>  目标项目：id、id 前缀（≥4 位）、名称或路径；省略时按当前目录推断 [env: GLD_WORKSPACE=]
       --json            以 JSON 输出结果（脚本友好；提示信息仍走 stderr）
       --no-autostart    守护进程未运行时不要自动拉起（需要它时以退出码 3 报错）
@@ -1563,30 +1609,45 @@ Options:
   -V, --version         Print version
 ```
 
-## gld grant browser
+## gld grant bind-tunnel
 
 ```text
-已停用：后续统一由 grant add --via url 创建，不再签发旧浏览器地址
+将 OpenAI 隧道绑定到一条有效的 token 类型 grant（记录当前凭据修订号）
 
-Usage: gld grant browser [OPTIONS] <NAME> [PROJECT]...
+Usage: gld grant bind-tunnel [OPTIONS] <GRANT>
 
 Arguments:
-  <NAME>        名字，在 ls / rm 里用它认这一把
-  [PROJECT]...  开放的项目，至少一个；要全开就用 --all
+  <GRANT>  目标 token grant 的名称或完整 ID
 
 Options:
-      --all              开放服务里现有的全部项目。之后新加的项目不在里面，要用就删了重建
-  -w, --workspace <WS>   目标项目：id、id 前缀（≥4 位）、名称或路径；省略时按当前目录推断 [env: GLD_WORKSPACE=]
-      --json             以 JSON 输出结果（脚本友好；提示信息仍走 stderr）
-      --ttl <DURATION>   有效期：正整数加 s/m/h，默认 8h，最长 24h；到期后重新创建 [default: 8h]
-      --no-autostart     守护进程未运行时不要自动拉起（需要它时以退出码 3 报错）
-      --origin <ORIGIN>  允许的请求 Origin，可重复；省略时允许 Chrome 商店版 SuperAssistant
-      --timeout <SECS>   等待守护进程响应的秒数（默认 30，启动服务 / 隧道类为 180）
-      --write            能写文件、能跑命令（委派给本机 Agent 不行：地址谁拿到谁能用）。命令以你的账号执行，等于全权：只给你信得过的
-      --home <DIR>       数据目录（等价于环境变量 GLD_HOME，默认 ~/.config/gld） [env: GLD_HOME=]
-      --no-color         关闭彩色输出（也可设置环境变量 NO_COLOR）
-  -h, --help             Print help
-  -V, --version          Print version
+      --tunnel <TUNNEL_ID>  OpenAI 隧道 ID（tunnel_...）；省略时使用当前服务已配置的隧道 ID
+  -w, --workspace <WS>      目标项目：id、id 前缀（≥4 位）、名称或路径；省略时按当前目录推断 [env: GLD_WORKSPACE=]
+      --json                以 JSON 输出结果（脚本友好；提示信息仍走 stderr）
+      --no-autostart        守护进程未运行时不要自动拉起（需要它时以退出码 3 报错）
+      --timeout <SECS>      等待守护进程响应的秒数（默认 30，启动服务 / 隧道类为 180）
+      --home <DIR>          数据目录（等价于环境变量 GLD_HOME，默认 ~/.config/gld） [env: GLD_HOME=]
+      --no-color            关闭彩色输出（也可设置环境变量 NO_COLOR）
+  -h, --help                Print help
+  -V, --version             Print version
+```
+
+## gld grant unbind-tunnel
+
+```text
+解除 OpenAI 隧道的 grant 绑定
+
+Usage: gld grant unbind-tunnel [OPTIONS]
+
+Options:
+      --tunnel <TUNNEL_ID>  OpenAI 隧道 ID（tunnel_...）；省略时使用当前服务已配置的隧道 ID
+  -w, --workspace <WS>      目标项目：id、id 前缀（≥4 位）、名称或路径；省略时按当前目录推断 [env: GLD_WORKSPACE=]
+      --json                以 JSON 输出结果（脚本友好；提示信息仍走 stderr）
+      --no-autostart        守护进程未运行时不要自动拉起（需要它时以退出码 3 报错）
+      --timeout <SECS>      等待守护进程响应的秒数（默认 30，启动服务 / 隧道类为 180）
+      --home <DIR>          数据目录（等价于环境变量 GLD_HOME，默认 ~/.config/gld） [env: GLD_HOME=]
+      --no-color            关闭彩色输出（也可设置环境变量 NO_COLOR）
+  -h, --help                Print help
+  -V, --version             Print version
 ```
 
 ## gld grant list
@@ -1597,7 +1658,6 @@ Options:
 Usage: gld grant list [OPTIONS]
 
 Options:
-      --reveal          已停用；新存储不保存可恢复的秘密明文
   -w, --workspace <WS>  目标项目：id、id 前缀（≥4 位）、名称或路径；省略时按当前目录推断 [env: GLD_WORKSPACE=]
       --json            以 JSON 输出结果（脚本友好；提示信息仍走 stderr）
       --no-autostart    守护进程未运行时不要自动拉起（需要它时以退出码 3 报错）
