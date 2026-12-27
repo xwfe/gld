@@ -109,6 +109,13 @@ impl Backend {
     }
 
     pub async fn call(&mut self, request: Request) -> CliResult<Value> {
+        if request.requires_human_operator()
+            && gld_core::home::is_current_ai_subprocess_for(&self.paths.home)
+        {
+            return Err(CliError::new(
+                gld_core::home::HUMAN_OPERATOR_REQUIRED_MESSAGE,
+            ));
+        }
         if !self.is_remote() && request.needs_daemon() {
             self.autostart_daemon().await?;
         }

@@ -67,6 +67,53 @@ pub fn terminate_process_tree(root_pid: u32) -> AppResult<()> {
     terminate_pid(root_pid)
 }
 
+pub fn process_lineage(pid: u32) -> AppResult<Vec<u32>> {
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
+
+    let mut parents = std::collections::HashMap::new();
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+            .map_err(|err| AppError::Message(format!("CreateToolhelp32Snapshot failed: {err}")))?;
+        if snapshot == INVALID_HANDLE_VALUE {
+            return Err(AppError::Message("invalid process snapshot".into()));
+        }
+        let mut entry = PROCESSENTRY32W {
+            dwSize: mem::size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        if Process32FirstW(snapshot, &mut entry).is_ok() {
+            loop {
+                parents.insert(entry.th32ProcessID, entry.th32ParentProcessID);
+                if Process32NextW(snapshot, &mut entry).is_err() {
+                    break;
+                }
+            }
+        }
+        let _ = CloseHandle(snapshot);
+    }
+
+    let mut lineage = Vec::new();
+    let mut visited = std::collections::HashSet::new();
+    let mut current = pid;
+    for _ in 0..64 {
+        if current == 0 || !visited.insert(current) {
+            break;
+        }
+        lineage.push(current);
+        let Some(&ppid) = parents.get(&current) else {
+            break;
+        };
+        if ppid == 0 || ppid == current {
+            break;
+        }
+        current = ppid;
+    }
+    Ok(lineage)
+}
+
 /// 只终止镜像路径完全匹配的进程，避免误杀用户自行运行的其它 frpc。
 pub fn terminate_processes_by_image_path(image_path: &Path) -> AppResult<usize> {
     let expected = normalize_image_path(image_path);

@@ -21,21 +21,42 @@ impl ExecSession {
     }
 
     pub fn new_with_mode(
-        mut child: Child,
+        child: Child,
         interactive: bool,
         command: String,
         workspace_writes: Arc<AtomicU64>,
     ) -> Self {
-        let session_id = Uuid::new_v4().to_string();
+        Self::new_with_id_and_run(
+            Uuid::new_v4().to_string(),
+            child,
+            interactive,
+            command,
+            workspace_writes,
+            None,
+        )
+    }
+
+    pub fn new_with_id_and_run(
+        session_id: String,
+        mut child: Child,
+        interactive: bool,
+        command: String,
+        workspace_writes: Arc<AtomicU64>,
+        run: Option<crate::runs::RunWriter>,
+    ) -> Self {
         let stdin = child.stdin.take();
         let stdin_open = stdin.is_some();
         let writes_at_start = workspace_writes.load(Ordering::Acquire);
+        let pid = child.id();
+        if let Some(writer) = &run {
+            writer.attach_pid(pid);
+        }
         Self {
             session_id,
             command,
-            pid: child.id(),
+            pid,
             service_port: None,
-            run: None,
+            run,
             child: AsyncMutex::new(child),
             stdin: AsyncMutex::new(stdin),
             stdin_open: Mutex::new(stdin_open),

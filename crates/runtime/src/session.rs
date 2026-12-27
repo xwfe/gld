@@ -255,16 +255,33 @@ impl SessionStore {
         })
     }
 
+    /// 在 `command.spawn()` 之前预建运行记录（`pid = None`，`owner_pid` 为本进程）：
+    /// 即使直连模式下子进程起来的第一毫秒就清空环境变量回调 `gld`，盘上也已有活着的运行记录可对账。
+    pub fn begin_run(
+        &self,
+        session_id: &str,
+        command: &str,
+        writes_at_start: u64,
+        service_port: Option<u16>,
+    ) -> Option<RunWriter> {
+        self.sweep();
+        self.runs
+            .as_ref()?
+            .start(session_id, command, None, writes_at_start, service_port)
+    }
+
     pub fn insert(&self, mut session: ExecSession) -> Arc<ExecSession> {
         self.sweep();
-        if let Some(runs) = &self.runs {
-            session.run = runs.start(
-                &session.session_id,
-                &session.command,
-                session.pid,
-                session.writes_at_start,
-                session.service_port,
-            );
+        if session.run.is_none() {
+            if let Some(runs) = &self.runs {
+                session.run = runs.start(
+                    &session.session_id,
+                    &session.command,
+                    session.pid,
+                    session.writes_at_start,
+                    session.service_port,
+                );
+            }
         }
         let arc = Arc::new(session);
         self.sessions

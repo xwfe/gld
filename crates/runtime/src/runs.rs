@@ -426,6 +426,44 @@ pub fn running_under(runs_root: &Path, owner_pid: u32) -> Vec<(String, RunRecord
     running
 }
 
+/// 当前 `runs_root` 下所有活着的 `exec_command` 子进程 PID（跨项目、跨主体、不论由哪个 gld 进程启动）。
+///
+/// 对每条 `running` 记录同样经 [`settle`] 核验 owner 锁，已退出的 gld 留下的孤儿记录不会误算进去。
+pub fn active_pids(runs_root: &Path) -> Vec<u32> {
+    let Ok(projects) = fs::read_dir(runs_root) else {
+        return Vec::new();
+    };
+    let mut pids = Vec::new();
+    for project in projects.flatten() {
+        let Some(project_id) = project.file_name().to_str().map(str::to_string) else {
+            continue;
+        };
+        if project_id == OWNERS {
+            continue;
+        }
+        let Ok(sessions) = fs::read_dir(project.path()) else {
+            continue;
+        };
+        for session in sessions.flatten() {
+            if !session.file_name().to_str().is_some_and(valid_id) {
+                continue;
+            }
+            let dir = session.path();
+            let Some(record) = read_record(&dir) else {
+                continue;
+            };
+            if !record.is_running() {
+                continue;
+            }
+            let record = settle(runs_root, &dir, record);
+            if record.is_running() {
+                pids.push(record.pid.unwrap_or(record.owner_pid));
+            }
+        }
+    }
+    pids
+}
+
 /// 一条正在跑的命令往盘上写记录和日志。命令会话 [`crate::session::ExecSession`] 拿着它。
 pub struct RunWriter {
     dir: PathBuf,
@@ -435,6 +473,23 @@ pub struct RunWriter {
 }
 
 impl RunWriter {
+    /// 子进程刚 `spawn` 成功时回填真实 `pid`，消掉“先起进程、后建运行记录”的几毫秒空窗。
+    pub fn attach_pid(&self, pid: Option<u32>) {
+        let mut record = self
+            .record
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if record.pid != pid {
+            record.pid = pid;
+            let _ = write_record(&self.dir, &record);
+        }
+    }
+
+    /// `spawn` 失败时撤掉预建的目录，保持“没起成功就不留记录”的契约。
+    pub fn abort(self) {
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+
     /// 追加一段输出。写失败（盘满之类）就停掉这个流的日志，不影响命令本身；
     /// 结束时记进 `incomplete_logs`，读的人才知道后面缺了。
     pub fn append(&self, is_stdout: bool, bytes: &[u8]) {

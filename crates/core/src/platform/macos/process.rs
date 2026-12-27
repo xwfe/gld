@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::error::{AppError, AppResult};
+use crate::platform::proc_parse::descendants_bfs;
 
 #[link(name = "proc")]
 extern "C" {
@@ -11,6 +12,32 @@ pub fn is_process_alive(pid: u32) -> bool {
     let mut buffer = [0u8; libc::PATH_MAX as usize];
     let size = unsafe { proc_pidpath(pid as i32, buffer.as_mut_ptr().cast(), buffer.len() as u32) };
     size > 0
+}
+
+pub fn process_lineage(pid: u32) -> AppResult<Vec<u32>> {
+    let mut lineage = Vec::new();
+    let mut visited = std::collections::HashSet::new();
+    let mut current = pid;
+    for _ in 0..64 {
+        if current == 0 || !visited.insert(current) {
+            break;
+        }
+        lineage.push(current);
+        if current <= 1 {
+            break;
+        }
+        let Some((ppid, pgid)) = super::net::parent_and_pgid(current)? else {
+            break;
+        };
+        if pgid > 1 && !lineage.contains(&pgid) {
+            lineage.push(pgid);
+        }
+        if ppid == 0 || ppid == current {
+            break;
+        }
+        current = ppid;
+    }
+    Ok(lineage)
 }
 
 pub fn process_image_path(pid: u32) -> AppResult<Option<String>> {
@@ -73,20 +100,15 @@ fn normalized_image_path(path: &Path) -> PathBuf {
 
 fn collect_child_pids(root_pid: u32) -> AppResult<Vec<u32>> {
     let pids = super::net::all_pids()?;
-    let mut pending = vec![root_pid];
-    let mut seen = std::collections::HashSet::from([root_pid]);
-    let mut ordered = Vec::new();
-
+    let mut pairs = Vec::with_capacity(pids.len());
     for pid in pids {
-        let Some(parent) = super::net::parent_pid(pid as u32)? else {
+        let pid = pid as u32;
+        let Some(parent) = super::net::parent_pid(pid)? else {
             continue;
         };
-        if pending.contains(&parent) && seen.insert(pid as u32) {
-            ordered.push(pid as u32);
-            pending.push(pid as u32);
-        }
+        pairs.push((pid, parent));
     }
-    Ok(ordered)
+    Ok(descendants_bfs(root_pid, &pairs))
 }
 
 fn signal_pid(pid: u32, signal: i32) -> AppResult<()> {
@@ -111,5 +133,32 @@ mod tests {
             .expect("当前进程应存在可读取的镜像路径");
 
         assert!(!path.trim().is_empty());
+    }
+
+    #[test]
+    fn parent_pid_and_lineage_match_posix_getppid_and_spawned_child() {
+        let me = std::process::id();
+        let expected_ppid = unsafe { libc::getppid() as u32 };
+        assert_eq!(
+            super::super::net::parent_pid(me).unwrap(),
+            Some(expected_ppid)
+        );
+        let my_lineage = process_lineage(me).unwrap();
+        assert!(
+            my_lineage.contains(&me) && my_lineage.contains(&expected_ppid),
+            "lineage={my_lineage:?}, me={me}, ppid={expected_ppid}"
+        );
+
+        let mut child = std::process::Command::new("sleep")
+            .arg("5")
+            .spawn()
+            .expect("spawn sleep");
+        let child_lineage = process_lineage(child.id()).unwrap();
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(
+            child_lineage.contains(&me),
+            "child lineage {child_lineage:?} should contain parent {me}"
+        );
     }
 }

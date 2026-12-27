@@ -24,12 +24,21 @@
 //! 先 `mv ~/.gld ~/.config/gld`（守护进程要先停），否则 gld 会当成全新安装，
 //! 而工作区和密钥还在旧目录里躺着。
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+use sha2::{Digest, Sha256};
 
 use crate::error::{AppError, AppResult};
 
 /// 覆盖数据目录的环境变量名。
 pub const HOME_ENV: &str = "GLD_HOME";
+
+/// 注入到 `exec_command` 与委派编码 Agent 子进程中的本实例指纹标记（不含路径明文）。
+pub const AI_SUBPROCESS_ENV: &str = "GLD_AI_SUBPROCESS";
+
+/// 本机真人专有命令拒绝 AI 子进程时的统一错误消息（前缀稳定为 `HUMAN_OPERATOR_REQUIRED:`）。
+pub const HUMAN_OPERATOR_REQUIRED_MESSAGE: &str =
+    "HUMAN_OPERATOR_REQUIRED: 这条命令只能由人在本机终端执行，拒绝来自 gld 命令会话或委派 Agent 子进程的调用。";
 
 /// 默认数据目录相对用户主目录的位置。
 ///
@@ -121,6 +130,72 @@ pub fn logs_dir() -> AppResult<PathBuf> {
 /// Durable Task（Harness）状态目录。
 pub fn harness_root() -> AppResult<PathBuf> {
     Ok(data_home()?.join("harness"))
+}
+
+/// 计算某个 `GLD_HOME` 数据目录的不透明实例指纹（32 位十六进制 SHA-256 截断）。
+///
+/// 先对最近已存在的祖先目录做 `canonicalize`（消解 macOS `/tmp` -> `/private/tmp` 符号链接与
+/// Windows 8.3 短路径），再去掉 Windows `\\?\` 前缀并按平台大小写归一，确保同一实例不管以何种路径写法打开都得出同一指纹，
+/// 同时不向子进程环境变量暴露 `GLD_HOME` 真实路径；嵌套 `cargo test` 另起隔离 `GLD_HOME` 时指纹不同，互不误伤。
+pub fn data_home_instance_token(data_home: &Path) -> String {
+    let normalized = normalize_instance_path(data_home);
+    let mut hasher = Sha256::new();
+    hasher.update(b"gld-ai-subprocess:v1:");
+    hasher.update(normalized.as_bytes());
+    let digest = hasher.finalize();
+    let mut out = String::with_capacity(32);
+    for byte in &digest[..16] {
+        use std::fmt::Write;
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    out
+}
+
+/// 当前进程环境是否携带与 `data_home` 匹配的 AI 子进程标记。
+pub fn is_current_ai_subprocess_for(data_home: &Path) -> bool {
+    let Ok(marker) = std::env::var(AI_SUBPROCESS_ENV) else {
+        return false;
+    };
+    !marker.is_empty() && marker == data_home_instance_token(data_home)
+}
+
+fn normalize_instance_path(path: &Path) -> String {
+    let abs = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map(|cwd| cwd.join(path))
+            .unwrap_or_else(|_| path.to_path_buf())
+    };
+    let resolved = canonicalize_existing_prefix(&abs);
+    let text = resolved.to_string_lossy();
+    let stripped = gld_runtime::path_clean::strip_windows_verbatim(&text);
+    if cfg!(windows) {
+        stripped.replace('/', "\\").to_ascii_lowercase()
+    } else {
+        stripped.into_owned()
+    }
+}
+
+fn canonicalize_existing_prefix(path: &Path) -> PathBuf {
+    if let Ok(canon) = std::fs::canonicalize(path) {
+        return canon;
+    }
+    let mut tail = Vec::new();
+    let mut cursor = path;
+    while let Some(parent) = cursor.parent() {
+        if let Some(name) = cursor.file_name() {
+            tail.push(name.to_os_string());
+        }
+        if let Ok(mut canon) = std::fs::canonicalize(parent) {
+            for part in tail.into_iter().rev() {
+                canon.push(part);
+            }
+            return canon;
+        }
+        cursor = parent;
+    }
+    path.to_path_buf()
 }
 
 /// 测试专用：把数据目录指向一个进程级临时目录，避免单元测试写坏真实的数据目录。
@@ -251,5 +326,21 @@ mod tests {
         let home = data_home().expect("home");
         let real = dirs::home_dir().expect("user home").join(DEFAULT_DIR_NAME);
         assert_ne!(home, real, "测试用的数据目录不该是真实的 ~/.config/gld");
+    }
+
+    #[test]
+    fn instance_token_is_stable_for_uncreated_subdir_and_distinct_per_home() {
+        let first = tempfile::tempdir().expect("first");
+        let second = tempfile::tempdir().expect("second");
+        let nested = first.path().join("not-created-yet");
+        let before_create = data_home_instance_token(&nested);
+        std::fs::create_dir_all(&nested).expect("create nested");
+        let after_create = data_home_instance_token(&nested);
+        assert_eq!(before_create, after_create);
+        assert_eq!(before_create.len(), 32);
+        assert_ne!(
+            data_home_instance_token(first.path()),
+            data_home_instance_token(second.path())
+        );
     }
 }

@@ -21,7 +21,7 @@ use gld_host::listener_manager;
 use tokio::io::BufReader;
 use tokio::sync::watch;
 
-use crate::dispatch::{dispatch, DaemonContext};
+use crate::dispatch::{dispatch_with_caller, CallerIdentity, DaemonContext};
 use crate::ipc;
 use crate::lifecycle::{acquire_instance_lock, now_unix, DaemonPaths, DaemonRecord};
 use crate::logging;
@@ -204,6 +204,7 @@ async fn handle_connection(
     context: Arc<DaemonContext>,
     mut stream: ipc::Stream,
 ) {
+    let peer_pid = ipc::peer_pid(&stream);
     let (read_half, mut write_half) = tokio::io::split(&mut stream);
     let mut reader = BufReader::new(read_half);
 
@@ -240,7 +241,8 @@ async fn handle_connection(
         let app = app.clone();
         let listeners = listeners.clone();
         let context = context.clone();
-        async move { dispatch(&app, &listeners, Some(&context), request).await }
+        let caller = CallerIdentity::ipc(peer_pid);
+        async move { dispatch_with_caller(&app, &listeners, Some(&context), request, caller).await }
     })
     .await
     .unwrap_or_else(|join_error| {

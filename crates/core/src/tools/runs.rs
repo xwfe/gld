@@ -3,8 +3,8 @@
 use std::path::Path;
 
 pub use gld_runtime::runs::{
-    instance_id, running_under, RunLog, RunRecord, RunWriter, MAX_AGE, MAX_FINISHED_RUNS,
-    SEGMENT_BYTES,
+    active_pids, instance_id, running_under, RunLog, RunRecord, RunWriter, MAX_AGE,
+    MAX_FINISHED_RUNS, SEGMENT_BYTES,
 };
 pub(crate) use gld_runtime::runs::{owner_alive, project_has_running, take_owner_lock};
 

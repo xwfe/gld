@@ -497,6 +497,10 @@ fn launch(
         prompt,
         total_timeout,
         remove_env: vec![crate::home::HOME_ENV.to_string()],
+        set_env: vec![(
+            crate::home::AI_SUBPROCESS_ENV.to_string(),
+            crate::home::data_home_instance_token(data_home),
+        )],
         search_path,
     })
     .map_err(|message| AgentError::new("AGENT_SPAWN_FAILED", message))
@@ -716,6 +720,15 @@ pub fn running_under(data_home: &Path, owner_pid: u32) -> Vec<AgentTask> {
     list(data_home, None)
         .into_iter()
         .filter(|task| task.state.is_active() && task.owner_pid == Some(owner_pid))
+        .collect()
+}
+
+/// 当前 `data_home` 下所有活着的委派 Agent 子进程 PID（跨项目、跨主体）。
+pub fn active_pids(data_home: &Path) -> Vec<u32> {
+    list(data_home, None)
+        .into_iter()
+        .filter(|task| task.state.is_active())
+        .filter_map(|task| task.pid.or(task.owner_pid))
         .collect()
 }
 

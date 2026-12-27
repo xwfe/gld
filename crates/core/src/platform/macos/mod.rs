@@ -27,6 +27,10 @@ impl Platform for MacPlatform {
         process::is_process_alive(pid)
     }
 
+    fn process_lineage(&self, pid: u32) -> AppResult<Vec<u32>> {
+        process::process_lineage(pid)
+    }
+
     fn terminate_process_tree(&self, pid: u32) -> AppResult<()> {
         process::terminate_process_tree(pid)
     }

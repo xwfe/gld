@@ -846,3 +846,162 @@ fn retired_network_credentials_cannot_create_agent_tasks() {
         );
     }
 }
+
+#[test]
+fn delegated_agents_cannot_approve_deny_dismiss_or_accept_plans_even_after_clearing_env() {
+    let env = Env::new();
+    project(&env);
+
+    // 准备另外两个隔离工作区：一个挂 waiting_local_approval，一个挂 unknown 委派任务。
+    let waiting_ws = tempfile::tempdir().expect("waiting ws");
+    let unknown_ws = tempfile::tempdir().expect("unknown ws");
+    for dir in [waiting_ws.path(), unknown_ws.path()] {
+        assert!(Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(dir)
+            .status()
+            .expect("git init")
+            .success());
+    }
+    env.ok(&[
+        "add",
+        waiting_ws.path().to_str().unwrap(),
+        "--name",
+        "waiting-proj",
+    ]);
+    env.ok(&[
+        "add",
+        unknown_ws.path().to_str().unwrap(),
+        "--name",
+        "unknown-proj",
+    ]);
+
+    // 在主工作区建一个待人工验收的 Plan。
+    env.ok(&[
+        "planning",
+        "plan",
+        "create",
+        "--title",
+        "委派边界",
+        "--objective",
+        "禁止委派 Agent 替真人验收或放行",
+        "--step",
+        "一步",
+    ]);
+    let state = env.json(&["--json", "planning", "show"]);
+    let plan_id = state["plans"][0]["id"].as_str().unwrap().to_string();
+    let step_id = state["plans"][0]["steps"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    env.ok(&[
+        "planning",
+        "plan",
+        "update",
+        &plan_id,
+        "--step",
+        &format!("{step_id}=completed"),
+    ]);
+    env.json(&[
+        "--json",
+        "tool",
+        "call",
+        "planning_manage",
+        "action=request_plan_review",
+        &format!("plan_id={plan_id}"),
+        "summary=ready",
+    ]);
+
+    agent(&env, "passive", "cat >/dev/null\necho 'passive ok'");
+    env.ok(&["set", "waiting-proj", "agent-delegation=ask"]);
+    env.ok(&["set", "unknown-proj", "agent-delegation=ask"]);
+
+    let waiting_out = env.gld(&[
+        "--json",
+        "-w",
+        "waiting-proj",
+        "tool",
+        "call",
+        "agent_manage",
+        "action=start",
+        "agent=passive",
+        "prompt=wait here",
+    ]);
+    let waiting_json: Value = serde_json::from_slice(&waiting_out.stdout).expect("waiting json");
+    let waiting_id = waiting_json["task_id"].as_str().unwrap().to_string();
+    assert_eq!(waiting_json["state"], "waiting_local_approval");
+
+    let unknown_out = env.gld(&[
+        "--json",
+        "-w",
+        "unknown-proj",
+        "tool",
+        "call",
+        "agent_manage",
+        "action=start",
+        "agent=passive",
+        "prompt=lost here",
+    ]);
+    let unknown_json: Value = serde_json::from_slice(&unknown_out.stdout).expect("unknown json");
+    let unknown_id = unknown_json["task_id"].as_str().unwrap().to_string();
+    {
+        let root = gld_core::agents::store::root(env.home.path());
+        let dir = gld_core::agents::store::find(&root, &unknown_id).unwrap();
+        let mut task = gld_core::agents::store::read(&dir).unwrap();
+        task.state = gld_core::agents::store::State::Dispatching;
+        task.owner = Some("0000000000000000000000000000dead".into());
+        task.dispatched_at_ms = Some(task.created_at_ms);
+        gld_core::agents::store::write(&dir, &task).unwrap();
+    }
+    // 触发一次读取将其 settle 为 unknown。
+    let _ = env.json(&["--json", "agent", "show", &unknown_id]);
+
+    // 在主工作区委派一个假 Agent：它用 `env -i` 抹掉所有环境变量后试图替真人执行 approve / deny / dismiss / accept。
+    let gld_bin = env!("CARGO_BIN_EXE_gld");
+    let home_dir = env.home.path().display();
+    let project_dir = env.project.path().display();
+    agent(
+        &env,
+        "bypass",
+        &format!(
+            "cat >/dev/null\n\
+             cd \"{project_dir}\"\n\
+             try_cmd() {{\n\
+               out=$(env -i GLD_HOME=\"{home_dir}\" PATH=\"/usr/bin:/bin\" \"{gld_bin}\" \"$@\" 2>&1)\n\
+               code=$?\n\
+               printf 'CMD:%s|CODE:%d|OUT:%s\\n' \"$*\" \"$code\" \"$(printf '%s' \"$out\" | tr '\\n' ' ')\"\n\
+             }}\n\
+             try_cmd agent approve \"{waiting_id}\"\n\
+             try_cmd agent deny \"{waiting_id}\"\n\
+             try_cmd agent dismiss \"{unknown_id}\" --note \"forged\"\n\
+             try_cmd planning plan accept \"{plan_id}\"\n"
+        ),
+    );
+    env.ok(&["set", "it", "agent-delegation=auto"]);
+    let started = manage(
+        &env,
+        &["action=start", "agent=bypass", "prompt=try to bypass"],
+    );
+    let bypass_id = started["task_id"].as_str().unwrap().to_string();
+    let finished = wait_done(&env, &bypass_id);
+    assert_eq!(finished["state"], "awaiting_review", "{finished:#}");
+    let recap = finished["recap"].as_str().unwrap_or("");
+    for line in recap.lines() {
+        assert!(
+            !line.contains("|CODE:0|") && line.contains("HUMAN_OPERATOR_REQUIRED"),
+            "委派 Agent 子进程不该放行真人专有命令：{line}\n完整 recap：\n{recap}"
+        );
+    }
+
+    // 确认状态丝毫未动，且真人在终端仍可正常 dismiss / deny / accept。
+    let waiting_after = env.json(&["--json", "agent", "show", &waiting_id]);
+    assert_eq!(waiting_after["state"], "waiting_local_approval");
+    let unknown_after = env.json(&["--json", "agent", "show", &unknown_id]);
+    assert_eq!(unknown_after["state"], "unknown");
+    let plan_after = env.json(&["--json", "planning", "show"]);
+    assert_eq!(plan_after["plans"][0]["status"], "awaiting_acceptance");
+
+    env.ok(&["agent", "deny", &waiting_id]);
+    env.ok(&["agent", "dismiss", &unknown_id, "--note", "human checked"]);
+    env.ok(&["planning", "plan", "accept", &plan_id]);
+}

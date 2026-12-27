@@ -296,6 +296,8 @@ pub struct Launch {
     pub total_timeout: Duration,
     /// 调用侧指定无条件移除的环境变量；不受档案 `env_pass` 影响。
     pub remove_env: Vec<String>,
+    /// 在环境变量清洗完成后显式注入的标记（例如本实例的 AI 子进程指纹）。
+    pub set_env: Vec<(String, String)>,
     /// 项目与全局 `executable_paths` 拼上系统 `PATH` 的合成搜索路径；`None` 时沿用当前进程 `PATH`。
     pub search_path: Option<OsString>,
 }
@@ -309,6 +311,7 @@ pub fn launch(launch: Launch) -> Result<AgentTask, String> {
         prompt,
         total_timeout,
         remove_env,
+        set_env,
         search_path,
     } = launch;
     let search_path_ref = search_path.as_deref();
@@ -372,6 +375,7 @@ pub fn launch(launch: Launch) -> Result<AgentTask, String> {
         &profile,
         prompt_on_stdin.then_some(prompt.as_str()),
         &remove_env,
+        &set_env,
         search_path_ref,
     );
     drop(gate_guard);
@@ -422,6 +426,7 @@ fn spawn(
     profile: &AgentProfile,
     stdin_text: Option<&str>,
     remove_env: &[String],
+    set_env: &[(String, String)],
     search_path: Option<&OsStr>,
 ) -> Result<Child, String> {
     let open = |name: &str| {
@@ -444,6 +449,9 @@ fn spawn(
         if !profile.env_pass.contains(&name) {
             command.env_remove(name);
         }
+    }
+    for (key, value) in set_env {
+        command.env(key, value);
     }
     let mut child = command.spawn().map_err(|error| error.to_string())?;
     let mut stdin = child.stdin.take();
@@ -991,6 +999,7 @@ mod tests {
                     prompt: String::new(),
                     total_timeout: Duration::from_secs(10),
                     remove_env: Vec::new(),
+                    set_env: Vec::new(),
                     search_path: None,
                 })
             });
@@ -1047,6 +1056,7 @@ mod tests {
                     prompt: String::new(),
                     total_timeout: Duration::from_secs(10),
                     remove_env: Vec::new(),
+                    set_env: Vec::new(),
                     search_path: None,
                 })
             });
@@ -1213,6 +1223,7 @@ mod tests {
             prompt: String::new(),
             total_timeout: Duration::from_secs(60),
             remove_env: Vec::new(),
+            set_env: Vec::new(),
             search_path: None,
         })
         .unwrap();

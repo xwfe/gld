@@ -1532,7 +1532,7 @@ check 命令用脱敏后的文本算要求摘要。不含疑似密钥的旧命�
 ### 批准 waiver
 
 AI 用 `declare_requirement` 申请的 waiver 只能在本机命令行批准或驳回，MCP 没有这两个动作。
-能跑 `gld` 命令行的本机进程都能做这一步，包括 `exec_command` 和以同一系统用户运行的委派 agent；A1.4 分不出操作的是人还是 AI，所以这只是不经 MCP，不保证是人点的。
+`gld` 会同时核对调用进程环境中的本实例 AI 子进程指纹，以及经操作系统内核取回的 IPC 对端 PID 与进程祖先链（Unix 同步检查进程组 `pgid`）：凡是派生自当前 `GLD_HOME` 守护进程、执行代、运行中 `exec_command` 会话或运行中委派 Agent 的子进程（即使先用 `env -i` 清空环境变量，或停掉守护进程走 `--no-autostart` 直连），执行 `gld planning waiver approve|reject`、`gld planning goal|plan accept|reject`、`gld planning mode` 或直接把目标状态改为 `completed|awaiting_acceptance|archived` 都会返回 `HUMAN_OPERATOR_REQUIRED`，不改 `state.json`。同一系统用户下未受外部 OS 沙箱限制的程序若绕过 `gld` 直接改写工作区内的 `.gld/planning/state.json`，命令行层仍拦不住。
 
 ```bash
 gld planning waiver approve <link-id>                  # 批准，绑定当前要求摘要
@@ -1570,7 +1570,7 @@ completion 里 waiver 的 `approval_status`：没批准是 `pending`；批准时
 
 ### 人工验收和驳回
 
-MCP 没有验收和驳回动作，只能在本机命令行做。能跑 `gld` 命令行的本机进程都能做这一步，包括 `exec_command` 和以同一系统用户运行的委派 agent；A1.4 分不出操作的是人还是 AI，所以这只是不经 MCP，不保证是人点的。
+MCP 没有验收和驳回动作，只能在本机终端由人执行；来自当前 `GLD_HOME` 下 `exec_command` 或委派 Agent 子进程的调用会被 `HUMAN_OPERATOR_REQUIRED` 拒绝（判定方式与边界见上文「批准 waiver」）。
 
 `gld planning goal|plan accept <id>` 先在当前快照上复核，依次检查：
 
@@ -2458,7 +2458,7 @@ gld agent dismiss 3f2a --note "已检查项目和进程"      # 解除未知结�
 `dismiss` 把结局未知的任务记为 `rejected`，把检查意见写到交接目录的 `review.md`；交接目录不在时只改本机记录。
 如果无法访问交接目录或写入意见，`dismiss` 会报 `AGENT_HANDOFF_UNAVAILABLE`，任务仍是 `unknown`；修好后可以重试。
 它不会停止进程。
-MCP 没有 dismiss 动作；但本机命令行区分不了人和 AI，任何能运行 `gld` 的本机进程（包括 `exec_command` 和委派 Agent）也能执行 dismiss。
+MCP 没有 `approve`、`deny` 和 `dismiss` 动作，本机命令行对这三个动作同样执行真人边界检查：来自当前 `GLD_HOME` 下 `exec_command` 或委派 Agent 子进程的调用（即使清空环境变量）均返回 `HUMAN_OPERATOR_REQUIRED`，任务状态保持不变。
 
 重试同一次 `agent_manage action=start` 时，带上原来的 `client_request_id`。同一个项目里，同一个调用方用同一个 ID 和同样的参数重试，
 只会拿到原任务，并发提交也一样。提示只比较去掉首尾空白后的文字；模型、推理强度和超时按你提交的值比较，没填的字段不会受档案默认值变化影响。

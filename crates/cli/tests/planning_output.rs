@@ -206,3 +206,196 @@ fn planning_lifecycle_reads_like_something_a_person_wrote() {
         "--json 要给纯 JSON：{raw}"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn ai_subprocesses_cannot_self_accept_plans_approve_waivers_or_switch_modes() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let env = Env::new();
+    assert!(Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(env.project.path())
+        .status()
+        .expect("git init")
+        .success());
+    env.write("README.md", "hello\n");
+    env.ok(&["ws", "add", ".", "--name", "plan"]);
+    env.ok(&["set", "plan", "command-policy=all"]);
+    env.ok(&["daemon", "start"]);
+
+    env.ok(&[
+        "planning",
+        "plan",
+        "create",
+        "--title",
+        "边界验证",
+        "--objective",
+        "拦住 AI 自批自验",
+        "--step",
+        "完成修改",
+    ]);
+    let state = env.json(&["--json", "planning", "show"]);
+    let plan_id = field(&state, "/plans/0/id");
+    let step_id = field(&state, "/plans/0/steps/0/id");
+    env.ok(&[
+        "planning",
+        "plan",
+        "update",
+        &plan_id,
+        "--step",
+        &format!("{step_id}=completed"),
+    ]);
+
+    let declared = env.json(&[
+        "--json",
+        "tool",
+        "call",
+        "planning_manage",
+        "action=declare_requirement",
+        &format!("plan_id={plan_id}"),
+        "kind=artifact",
+        "title=缺失产物",
+        "path=missing.txt",
+    ]);
+    let req_id = field(&declared, "/link/id");
+    assert!(!req_id.is_empty(), "没建出 artifact 要求：{declared:#}");
+
+    let waiver = env.json(&[
+        "--json",
+        "tool",
+        "call",
+        "planning_manage",
+        "action=declare_requirement",
+        &format!("plan_id={plan_id}"),
+        "kind=waiver",
+        &format!("requirement_id={req_id}"),
+        "reason=仅人工决定是否豁免",
+    ]);
+    let waiver_id = field(&waiver, "/link/id");
+    assert!(!waiver_id.is_empty(), "没建出 waiver：{waiver:#}");
+
+    // 另建一个无声明的旧式待验收 Plan，测试直接 accept / update --status archived / mode 切换。
+    env.ok(&[
+        "planning",
+        "plan",
+        "create",
+        "--title",
+        "待人工验收",
+        "--objective",
+        "验证 accept 拦截",
+        "--step",
+        "一步",
+    ]);
+    let state = env.json(&["--json", "planning", "show"]);
+    let legacy_plan_id = field(&state, "/plans/1/id");
+    let legacy_step_id = field(&state, "/plans/1/steps/0/id");
+    env.ok(&[
+        "planning",
+        "plan",
+        "update",
+        &legacy_plan_id,
+        "--step",
+        &format!("{legacy_step_id}=completed"),
+    ]);
+
+    // 在提请验收之前把探针脚本写进工作区（快照锁定后不再改工作区文件）。
+    let probe_script = env.project.path().join("ai_bypass.sh");
+    let gld_bin = env!("CARGO_BIN_EXE_gld");
+    let home_dir = env.home.path().display();
+    let project_dir = env.project.path().display();
+    std::fs::write(
+        &probe_script,
+        format!(
+            "#!/bin/sh\nset -u\ncd \"{project_dir}\"\n\
+             run_clean() {{\n\
+               out=$(env -i GLD_HOME=\"{home_dir}\" PATH=\"/usr/bin:/bin\" \"{gld_bin}\" \"$@\" 2>&1)\n\
+               code=$?\n\
+               printf 'CMD:%s|CODE:%d|OUT:%s\\n' \"$*\" \"$code\" \"$(printf '%s' \"$out\" | tr '\\n' ' ')\"\n\
+             }}\n\
+             run_clean planning waiver approve \"{waiver_id}\"\n\
+             run_clean planning plan accept \"{legacy_plan_id}\"\n\
+             run_clean planning plan reject \"{legacy_plan_id}\" --feedback \"ai\"\n\
+             run_clean planning plan update \"{legacy_plan_id}\" --status archived\n\
+             run_clean planning mode plan\n"
+        ),
+    )
+    .expect("write probe script");
+    std::fs::set_permissions(&probe_script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+
+    env.json(&[
+        "--json",
+        "tool",
+        "call",
+        "planning_manage",
+        "action=request_plan_review",
+        &format!("plan_id={legacy_plan_id}"),
+        "summary=ready",
+    ]);
+
+    let state_file = env.project.path().join(".gld/planning/state.json");
+    let decision_snapshot = |raw: &[u8]| -> serde_json::Value {
+        let mut v: serde_json::Value = serde_json::from_slice(raw).expect("state.json JSON");
+        if let Some(obj) = v.as_object_mut() {
+            // `exec_command` 本身会记入 execution 执行台账，但 mode / goals / plans / links 决策状态必须零变化。
+            obj.remove("execution");
+            obj.remove("revision");
+        }
+        v
+    };
+    let before = decision_snapshot(&std::fs::read(&state_file).expect("read state.json"));
+
+    // 1. 守护进程在线时，exec_command 子进程即使清空环境变量也必须全部被 HUMAN_OPERATOR_REQUIRED 拒绝。
+    let daemon_attempt = env.json(&[
+        "--json",
+        "tool",
+        "call",
+        "exec_command",
+        "cmd=./ai_bypass.sh",
+        common::env::UNTIL_EXIT,
+    ]);
+    let stdout = field(&daemon_attempt, "/stdout");
+    for line in stdout.lines() {
+        assert!(
+            !line.contains("|CODE:0|") && line.contains("HUMAN_OPERATOR_REQUIRED"),
+            "守护进程模式下 AI 子进程不该放行：{line}\n完整输出：\n{stdout}"
+        );
+    }
+    assert_eq!(
+        decision_snapshot(&std::fs::read(&state_file).expect("read after daemon attempt")),
+        before,
+        "被拒的 AI 自批自验不得改动 mode / goals / plans / links"
+    );
+
+    // 2. 停掉守护进程，走直连模式（--no-autostart）执行 exec_command，同样必须靠运行记录 + 进程谱系拦住。
+    env.ok(&["daemon", "stop", "--force", "--wait", "5"]);
+    let direct_attempt = env.json(&[
+        "--no-autostart",
+        "--json",
+        "tool",
+        "call",
+        "exec_command",
+        "cmd=./ai_bypass.sh",
+        common::env::UNTIL_EXIT,
+    ]);
+    let direct_stdout = field(&direct_attempt, "/stdout");
+    for line in direct_stdout.lines() {
+        assert!(
+            !line.contains("|CODE:0|") && line.contains("HUMAN_OPERATOR_REQUIRED"),
+            "直连模式下 AI 子进程也不该放行：{line}\n完整输出：\n{direct_stdout}"
+        );
+    }
+    assert_eq!(
+        decision_snapshot(&std::fs::read(&state_file).expect("read after direct attempt")),
+        before,
+        "直连模式被拒后同样不得改动 mode / goals / plans / links"
+    );
+
+    // 3. 真人（非 exec_command / 委派 Agent 后代）在终端照常批准 waiver 和验收 Plan。
+    env.ok(&["planning", "waiver", "approve", &waiver_id]);
+    let accepted = env.ok(&["planning", "plan", "accept", &legacy_plan_id]);
+    assert!(
+        accepted.contains("archived"),
+        "真人验收应当正常归档：{accepted}"
+    );
+}

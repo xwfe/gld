@@ -6,13 +6,28 @@ use std::collections::{HashMap, HashSet, VecDeque};
 ///
 /// `comm` 字段包在括号里且自身可能包含空格与嵌套括号（例如 `1234 (node (worker) 2) S 999 ...`），
 /// 因此必须从最后一个 `')'` 往后切分字段。
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "android", test)),
+    allow(dead_code)
+)]
 pub(super) fn parse_proc_stat(stat: &str) -> Option<(char, u32)> {
+    let (state, ppid, _) = parse_proc_stat_ids(stat)?;
+    Some((state, ppid))
+}
+
+/// 从 `/proc/<pid>/stat` 同时解析状态字符、父进程 PID（`ppid`）与进程组 ID（`pgrp`）。
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "android", test)),
+    allow(dead_code)
+)]
+pub(super) fn parse_proc_stat_ids(stat: &str) -> Option<(char, u32, u32)> {
     let end = stat.rfind(')')?;
     let rest = stat.get(end + 2..)?;
     let mut fields = rest.split_whitespace();
     let state = fields.next()?.chars().next()?;
     let ppid = fields.next()?.parse::<u32>().ok()?;
-    Some((state, ppid))
+    let pgrp = fields.next()?.parse::<u32>().ok().unwrap_or(0);
+    Some((state, ppid, pgrp))
 }
 
 /// 根据快照中的 `(pid, ppid)` 对，从 `root_pid` 出发做广度优先遍历，返回自顶向下的全部后代 PID。
@@ -43,6 +58,10 @@ pub(super) fn descendants_bfs(root_pid: u32, pairs: &[(u32, u32)]) -> Vec<u32> {
 }
 
 /// 从 `/proc/net/tcp` 或 `/proc/net/tcp6` 文本中提取处于 `LISTEN`（`0A`）状态且本地端口等于 `port` 的 socket inode。
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "android", test)),
+    allow(dead_code)
+)]
 pub(super) fn listening_inodes_for_port(proc_net_tcp: &str, port: u16) -> Vec<String> {
     let port_hex = format!("{port:04X}");
     let mut inodes = Vec::new();
@@ -75,8 +94,9 @@ mod tests {
 
     #[test]
     fn parse_proc_stat_handles_spaces_and_nested_parentheses_in_comm() {
-        let stat = "4242 (node (worker) 2) S 3100 3100 3100 0 -1 4194304 120 0 0 0 1 0 0 0 20 0 1 0 12345 1048576 256";
+        let stat = "4242 (node (worker) 2) S 3100 2999 2999 0 -1 4194304 120 0 0 0 1 0 0 0 20 0 1 0 12345 1048576 256";
         assert_eq!(parse_proc_stat(stat), Some(('S', 3100)));
+        assert_eq!(parse_proc_stat_ids(stat), Some(('S', 3100, 2999)));
 
         let zombie =
             "9001 (defunct-child) Z 4242 4242 4242 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 20000 0 0";

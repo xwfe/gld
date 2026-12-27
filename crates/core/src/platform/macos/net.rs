@@ -3,30 +3,25 @@ use std::process::Command;
 
 use crate::error::{AppError, AppResult};
 
+/// XNU `<sys/proc_info.h>` 中的 `struct proc_bsdshortinfo`（共 64 字节，对应 `PROC_PIDT_SHORTBSDINFO = 13`）。
+///
+/// 注意：历史代码误将 `PROC_PIDTBSDINFO = 3` 的大结构体与 flavor `13` 混用，且 `MAXCOMLEN` 多算了 1 字节，
+/// 导致 `parent_pid` 实际读到的是 `pbsi_comm` 进程名前 4 个字节，macOS 进程树查询长期失灵。
 #[repr(C)]
-struct ProcBsdInfo {
-    pbi_flags: u32,
-    pbi_status: u32,
-    pbi_xstatus: u32,
-    pbi_pid: u32,
-    pbi_ppid: u32,
-    pbi_uid: u32,
-    pbi_gid: u32,
-    pbi_ruid: u32,
-    pbi_rgid: u32,
-    pbi_svuid: u32,
-    pbi_svgid: u32,
-    pbi_rfu: u32,
-    pbi_comm: [i8; 17],
-    pbi_name: [i8; 33],
-    pbi_nfiles: u32,
-    pbi_pgid: u32,
-    pbi_pjobc: u32,
-    e_tdev: u32,
-    e_tpgid: u32,
-    pbi_nice: i32,
-    pbi_start_tvsec: u64,
-    pbi_start_tvusec: u64,
+struct ProcBsdShortInfo {
+    pbsi_pid: u32,
+    pbsi_ppid: u32,
+    pbsi_pgid: u32,
+    pbsi_status: u32,
+    pbsi_comm: [i8; 16],
+    pbsi_flags: u32,
+    pbsi_uid: u32,
+    pbsi_gid: u32,
+    pbsi_ruid: u32,
+    pbsi_rgid: u32,
+    pbsi_svuid: u32,
+    pbsi_svgid: u32,
+    pbsi_rfu: u32,
 }
 
 const PROC_PIDT_SHORTBSDINFO: i32 = 13;
@@ -62,21 +57,26 @@ pub fn find_pid_listening_on_port(port: u16) -> AppResult<Option<u32>> {
 }
 
 pub fn parent_pid(pid: u32) -> AppResult<Option<u32>> {
-    let mut info = mem::MaybeUninit::<ProcBsdInfo>::uninit();
+    Ok(parent_and_pgid(pid)?.map(|(ppid, _)| ppid))
+}
+
+pub fn parent_and_pgid(pid: u32) -> AppResult<Option<(u32, u32)>> {
+    let mut info = mem::MaybeUninit::<ProcBsdShortInfo>::uninit();
+    let expected = mem::size_of::<ProcBsdShortInfo>() as i32;
     let size = unsafe {
         proc_pidinfo(
             pid as i32,
             PROC_PIDT_SHORTBSDINFO,
             0,
             info.as_mut_ptr().cast(),
-            mem::size_of::<ProcBsdInfo>() as i32,
+            expected,
         )
     };
-    if size <= 0 {
+    if size < expected {
         return Ok(None);
     }
     let info = unsafe { info.assume_init() };
-    Ok(Some(info.pbi_ppid))
+    Ok(Some((info.pbsi_ppid, info.pbsi_pgid)))
 }
 
 pub fn all_pids() -> AppResult<Vec<i32>> {

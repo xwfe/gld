@@ -92,6 +92,9 @@ pub(super) async fn run_command(
     for name in withheld_env_names() {
         command.env_remove(name);
     }
+    for (key, value) in &execution.set_env {
+        command.env(key, value);
+    }
     command
         .current_dir(platform_command_path(cwd))
         .stdin(std::process::Stdio::piped())
@@ -109,24 +112,39 @@ pub(super) async fn run_command(
     #[cfg(unix)]
     command.process_group(0);
 
-    let child = command.spawn().map_err(|e| WorkspaceError::ToolDetails {
-        code: "COMMAND_SPAWN_FAILED",
-        message: format!("Failed to start command: {e}"),
-        category: "runtime",
-        retryable: true,
-        details: json!({
-            "termination_reason": "spawn_failed",
-            "recoverable": true,
-            "suggestion": "检查命令路径、权限和运行时环境后重试"
-        }),
-    })?;
+    let session_id = uuid::Uuid::new_v4().to_string();
+    let writes_counter = execution.runtime.write_counter();
+    let writes_at_start = writes_counter.load(std::sync::atomic::Ordering::Acquire);
+    let pending_run = sessions.begin_run(&session_id, cmd, writes_at_start, service_port);
+
+    let child = match command.spawn() {
+        Ok(child) => child,
+        Err(e) => {
+            if let Some(writer) = pending_run {
+                writer.abort();
+            }
+            return Err(WorkspaceError::ToolDetails {
+                code: "COMMAND_SPAWN_FAILED",
+                message: format!("Failed to start command: {e}"),
+                category: "runtime",
+                retryable: true,
+                details: json!({
+                    "termination_reason": "spawn_failed",
+                    "recoverable": true,
+                    "suggestion": "检查命令路径、权限和运行时环境后重试"
+                }),
+            });
+        }
+    };
 
     let session = sessions.insert(
-        ExecSession::new_with_mode(
+        ExecSession::new_with_id_and_run(
+            session_id,
             child,
             tty,
             cmd.to_string(),
-            execution.runtime.write_counter(),
+            writes_counter,
+            pending_run,
         )
         .with_service_port(service_port),
     );

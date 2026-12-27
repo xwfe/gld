@@ -21,12 +21,57 @@ pub struct DaemonContext {
     pub router: Arc<gld_host::generation::Router>,
 }
 
+/// 发起本次请求的本机调用方身份。
+#[derive(Debug, Clone, Copy)]
+pub struct CallerIdentity {
+    /// 客户端进程 PID：IPC 模式下由内核从对端 socket / 命名管道取回；直连模式下为当前进程 PID。
+    pub pid: Option<u32>,
+    /// 是否同时核查当前进程环境中的 AI 子进程指纹（直连模式适用）。
+    pub check_local_env: bool,
+}
+
+impl CallerIdentity {
+    pub fn in_process() -> Self {
+        Self {
+            pid: Some(std::process::id()),
+            check_local_env: true,
+        }
+    }
+
+    pub fn ipc(peer_pid: Option<u32>) -> Self {
+        Self {
+            pid: peer_pid,
+            check_local_env: false,
+        }
+    }
+}
+
 pub async fn dispatch(
     app: &Arc<App>,
     listeners: &ListenerManager,
     daemon: Option<&DaemonContext>,
     request: Request,
 ) -> Result<Value, RpcError> {
+    dispatch_with_caller(
+        app,
+        listeners,
+        daemon,
+        request,
+        CallerIdentity::in_process(),
+    )
+    .await
+}
+
+pub async fn dispatch_with_caller(
+    app: &Arc<App>,
+    listeners: &ListenerManager,
+    daemon: Option<&DaemonContext>,
+    request: Request,
+    caller: CallerIdentity,
+) -> Result<Value, RpcError> {
+    if request.requires_human_operator() {
+        ensure_human_operator(daemon, caller)?;
+    }
     use Request as R;
     match request {
         // ---- 守护进程 ----
@@ -677,6 +722,52 @@ async fn close_stale_connection(machine_id: String, done: &str) -> Result<(), Rp
 
 fn resolve(app: &App, target: &WorkspaceTarget) -> Result<WorkspaceProfile, RpcError> {
     app.resolve_workspace(target).map_err(RpcError::from)
+}
+
+/// 校验真人专有操作不是由当前 `GLD_HOME` 实例派生出的 AI 子进程（`exec_command` 或委派编码 Agent）发起。
+///
+/// 双层校验：
+/// 1. 直连模式下先看本进程是否携带本实例的 `GLD_AI_SUBPROCESS` 指纹；
+/// 2. 再用内核取回的对端进程 PID（或直连模式的自身 PID）沿操作系统进程表反查祖先链（Unix 同步检查各层 `pgid`），
+///    一旦命中本守护进程 PID、执行代 PID、或当前 `GLD_HOME` 下仍在运行的 `runs/` 命令与 `agents/` 委派进程，立即拒绝；
+///    IPC 客户端若发完写请求立刻退出以逃避父进程查询（`!is_process_alive`），同样拒绝执行。
+fn ensure_human_operator(
+    daemon: Option<&DaemonContext>,
+    caller: CallerIdentity,
+) -> Result<(), RpcError> {
+    let data_home = gld_core::home::data_home().map_err(RpcError::from)?;
+    if caller.check_local_env && gld_core::home::is_current_ai_subprocess_for(&data_home) {
+        return Err(RpcError::app(
+            gld_core::home::HUMAN_OPERATOR_REQUIRED_MESSAGE,
+        ));
+    }
+
+    let mut ai_roots = std::collections::HashSet::new();
+    if let Some(ctx) = daemon {
+        ai_roots.insert(std::process::id());
+        ai_roots.extend(ctx.router.generation_pids());
+    }
+    ai_roots.extend(gld_core::tools::runs::active_pids(&data_home.join("runs")));
+    ai_roots.extend(gld_core::agents::active_pids(&data_home));
+    if ai_roots.is_empty() {
+        return Ok(());
+    }
+
+    if let Some(pid) = caller.pid {
+        let platform = gld_core::platform::platform();
+        if daemon.is_some() && !platform.is_process_alive(pid) {
+            return Err(RpcError::app(
+                gld_core::home::HUMAN_OPERATOR_REQUIRED_MESSAGE,
+            ));
+        }
+        let lineage = platform.process_lineage(pid).unwrap_or_else(|_| vec![pid]);
+        if lineage.iter().any(|ancestor| ai_roots.contains(ancestor)) {
+            return Err(RpcError::app(
+                gld_core::home::HUMAN_OPERATOR_REQUIRED_MESSAGE,
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn ok<T: Serialize>(value: &T) -> Result<Value, RpcError> {

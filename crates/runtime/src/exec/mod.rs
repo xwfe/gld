@@ -44,6 +44,8 @@ pub struct Execution<'a> {
     pub search_path: Option<OsString>,
     /// 应用数据目录等变量不应由项目命令继承；密钥名过滤由 runtime 统一执行。
     pub remove_env: &'a [&'a str],
+    /// 在环境变量清洗完成后显式注入的标记（例如本实例的 AI 子进程指纹）。
+    pub set_env: Vec<(String, String)>,
 }
 
 /// 这条命令的 stdin 怎么办。三种状态，不是两种（方案 E、审查 X03）。

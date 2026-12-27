@@ -88,6 +88,11 @@ mod imp {
     pub fn cleanup(path: &Path) {
         let _ = std::fs::remove_file(path);
     }
+
+    pub fn peer_pid(stream: &Stream) -> Option<u32> {
+        use std::os::fd::AsRawFd;
+        gld_core::platform::unix_socket_peer_pid(stream.as_raw_fd())
+    }
 }
 
 #[cfg(windows)]
@@ -233,9 +238,19 @@ mod imp {
     }
 
     pub fn cleanup(_path: &Path) {}
+
+    pub fn peer_pid(stream: &Stream) -> Option<u32> {
+        use std::os::windows::io::AsRawHandle;
+        match stream {
+            Connection::Server(server) => {
+                gld_core::platform::named_pipe_peer_pid(server.as_raw_handle())
+            }
+            Connection::Client(_) => None,
+        }
+    }
 }
 
-pub use imp::{accept, bind, cleanup, connect, Listener, Stream};
+pub use imp::{accept, bind, cleanup, connect, peer_pid, Listener, Stream};
 
 /// socket 是否有人在听（能连上就算）。
 pub async fn is_listening(path: &Path) -> bool {
@@ -273,6 +288,7 @@ mod tests {
         let listener = bind(&path).unwrap();
         let server = tokio::spawn(async move {
             let mut stream = accept(&listener).await.unwrap();
+            assert_eq!(peer_pid(&stream), Some(std::process::id()));
             let (read_half, mut write_half) = stream.split();
             let mut reader = BufReader::new(read_half);
             let line = read_line(&mut reader).await.unwrap().unwrap();

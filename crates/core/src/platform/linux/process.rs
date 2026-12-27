@@ -2,7 +2,7 @@ use std::fs;
 use std::path::Path;
 
 use crate::error::{AppError, AppResult};
-use crate::platform::proc_parse::{descendants_bfs, parse_proc_stat};
+use crate::platform::proc_parse::{descendants_bfs, parse_proc_stat, parse_proc_stat_ids};
 
 pub fn is_process_alive(pid: u32) -> bool {
     let proc_dir = Path::new("/proc").join(pid.to_string());
@@ -29,6 +29,36 @@ pub fn process_image_path(pid: u32) -> AppResult<Option<String>> {
         Ok(path) => Ok(Some(path.to_string_lossy().into_owned())),
         Err(_) => Ok(None),
     }
+}
+
+pub fn process_lineage(pid: u32) -> AppResult<Vec<u32>> {
+    let mut lineage = Vec::new();
+    let mut visited = std::collections::HashSet::new();
+    let mut current = pid;
+    for _ in 0..64 {
+        if current == 0 || !visited.insert(current) {
+            break;
+        }
+        lineage.push(current);
+        if current <= 1 {
+            break;
+        }
+        let stat_path = Path::new("/proc").join(current.to_string()).join("stat");
+        let Ok(stat) = fs::read_to_string(stat_path) else {
+            break;
+        };
+        let Some((_, ppid, pgrp)) = parse_proc_stat_ids(&stat) else {
+            break;
+        };
+        if pgrp > 1 && !lineage.contains(&pgrp) {
+            lineage.push(pgrp);
+        }
+        if ppid == 0 || ppid == current {
+            break;
+        }
+        current = ppid;
+    }
+    Ok(lineage)
 }
 
 pub fn terminate_process_tree(root_pid: u32) -> AppResult<()> {

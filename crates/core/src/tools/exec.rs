@@ -17,6 +17,15 @@ pub(crate) use gld_runtime::exec::withheld_env_names;
 pub use gld_runtime::exec::StdinPlan;
 
 fn execution(ctx: &ToolContext) -> Execution<'_> {
+    let set_env = crate::home::data_home()
+        .ok()
+        .map(|home| {
+            vec![(
+                crate::home::AI_SUBPROCESS_ENV.to_string(),
+                crate::home::data_home_instance_token(&home),
+            )]
+        })
+        .unwrap_or_default();
     Execution {
         workspace: &ctx.workspace,
         runtime: &ctx.runtime,
@@ -26,6 +35,7 @@ fn execution(ctx: &ToolContext) -> Execution<'_> {
         },
         search_path: ctx.executable_path_env(),
         remove_env: &[crate::home::HOME_ENV],
+        set_env,
     }
 }
 

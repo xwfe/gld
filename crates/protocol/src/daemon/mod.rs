@@ -558,6 +558,39 @@ impl Request {
             .and_then(|value| value.get("op").and_then(Value::as_str).map(str::to_owned))
             .unwrap_or_else(|| "unknown".into())
     }
+
+    /// 这个请求是否只允许真人在本机终端执行，拒绝来自当前实例下 `exec_command` 或委派 Agent 子进程的调用。
+    pub fn requires_human_operator(&self) -> bool {
+        matches!(
+            self,
+            Request::SetPlanningMode { .. }
+                | Request::AcceptGoalReview { .. }
+                | Request::RejectGoalReview { .. }
+                | Request::AcceptPlanReview { .. }
+                | Request::RejectPlanReview { .. }
+                | Request::ApproveWaiver { .. }
+                | Request::RejectWaiver { .. }
+                | Request::UpdateGoal {
+                    status: Some(
+                        GoalStatus::Completed
+                            | GoalStatus::AwaitingAcceptance
+                            | GoalStatus::Archived
+                    ),
+                    ..
+                }
+                | Request::UpdatePlan {
+                    status: Some(
+                        PlanStatus::Completed
+                            | PlanStatus::AwaitingAcceptance
+                            | PlanStatus::Archived
+                    ),
+                    ..
+                }
+                | Request::ApproveAgentTask { .. }
+                | Request::DenyAgentTask { .. }
+                | Request::DismissAgentTask { .. }
+        )
+    }
 }
 
 /// 出错时的结构化信息。`code` 用来区分“业务拒绝”和“协议 / 内部错误”。
@@ -689,5 +722,42 @@ mod tests {
             credential: "synthetic-node-credential".into()
         }
         .is_slow());
+    }
+
+    #[test]
+    fn human_only_requests_are_classified_explicitly() {
+        let target = WorkspaceTarget::selector("api");
+        assert!(Request::AcceptPlanReview {
+            target: target.clone(),
+            plan_id: "p1".into()
+        }
+        .requires_human_operator());
+        assert!(Request::ApproveWaiver {
+            target: target.clone(),
+            link_id: "w1".into()
+        }
+        .requires_human_operator());
+        assert!(Request::DismissAgentTask {
+            task_id: "t1".into(),
+            note: None
+        }
+        .requires_human_operator());
+        assert!(Request::UpdatePlan {
+            target: target.clone(),
+            plan_id: "p1".into(),
+            status: Some(PlanStatus::Archived),
+            step_updates: Vec::new(),
+            focus: None,
+        }
+        .requires_human_operator());
+        assert!(!Request::UpdatePlan {
+            target: target.clone(),
+            plan_id: "p1".into(),
+            status: Some(PlanStatus::Active),
+            step_updates: Vec::new(),
+            focus: None,
+        }
+        .requires_human_operator());
+        assert!(!Request::PlanningState { target }.requires_human_operator());
     }
 }
