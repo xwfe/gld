@@ -78,10 +78,10 @@ pub(super) fn copy_guard(home: &Path) -> Result<File> {
     loop {
         match FileExt::try_lock_exclusive(&file) {
             Ok(()) => return Ok(file),
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline => {
+            Err(e) if super::is_lock_contended(&e) && Instant::now() < deadline => {
                 std::thread::sleep(Duration::from_millis(10));
             }
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+            Err(e) if super::is_lock_contended(&e) => {
                 return Err(error(
                     "WORK_SESSION_CAPACITY_BUSY",
                     "Another artifact save holds the storage budget; retry after it completes",

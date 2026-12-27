@@ -149,7 +149,9 @@ fn take_file_lock(path: &Path, deadline: Instant) -> FileLockOutcome {
     loop {
         match FileExt::try_lock_exclusive(&file) {
             Ok(()) => return FileLockOutcome::Held(file),
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+            Err(error)
+                if error.kind() == std::io::ErrorKind::WouldBlock
+                    || error.raw_os_error() == fs2::lock_contended_error().raw_os_error() => {}
             Err(error) => {
                 // 不是"被占着"而是这一层根本用不了（文件系统不支持锁之类）。
                 eprintln!(

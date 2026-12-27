@@ -245,7 +245,7 @@ impl Store {
         loop {
             match FileExt::try_lock_exclusive(&file) {
                 Ok(()) => return Ok(Some(RegistryGuard { home, _file: file })),
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                Err(e) if is_lock_contended(&e) => {
                     if Instant::now() >= deadline {
                         return Err(error(
                             "WORK_SESSION_BUSY",
@@ -466,6 +466,11 @@ fn not_found() -> WorkspaceError {
         "No managed workspace with that ID belongs to this caller",
         "not_found",
     )
+}
+
+pub(super) fn is_lock_contended(error: &std::io::Error) -> bool {
+    error.kind() == std::io::ErrorKind::WouldBlock
+        || error.raw_os_error() == fs2::lock_contended_error().raw_os_error()
 }
 
 fn storage(error_value: impl std::fmt::Display) -> WorkspaceError {

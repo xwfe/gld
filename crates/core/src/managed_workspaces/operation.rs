@@ -52,12 +52,10 @@ impl Store {
         loop {
             match FileExt::try_lock_exclusive(&file) {
                 Ok(()) => break,
-                Err(e)
-                    if e.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline =>
-                {
+                Err(e) if super::is_lock_contended(&e) && Instant::now() < deadline => {
                     std::thread::sleep(Duration::from_millis(10));
                 }
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                Err(e) if super::is_lock_contended(&e) => {
                     return Err(error("WORK_SESSION_BUSY", "Another operation still owns this work directory; retry after it completes", "conflict"));
                 }
                 Err(e) => return Err(storage(e)),
