@@ -858,3 +858,99 @@ fn a_local_generation_command_is_interrupted_by_a_daemon_restart() {
         "{read}"
     );
 }
+
+/// 跨平台验证本机真人专有命令（如 `gld planning mode`）对 AI 子进程的硬隔离：
+/// 1. 守护进程在线时，即使子进程主动清空 `GLD_AI_SUBPROCESS`，仍由系统对端进程凭据
+///    （macOS `LOCAL_PEERPID` / Linux `SO_PEERCRED` / Windows `GetNamedPipeClientProcessId`）
+///    加 `Platform::process_lineage` 拦截；
+/// 2. 无守护进程（`--no-autostart`）时，即使清空环境变量，仍由落盘 `active_pids` 进程谱系拦截；
+/// 3. 真人终端进程不受影响，正常切换模式。
+#[test]
+fn ai_subprocess_is_blocked_from_human_only_commands_over_daemon_and_direct() {
+    let env = Env::new();
+    env.ok(&["add", ".", "--name", "it"]);
+    let gld_bin = env!("CARGO_BIN_EXE_gld");
+    let home_dir = env.home.path().to_string_lossy().into_owned();
+
+    let unix_daemon = [
+        "unset GLD_AI_SUBPROCESS".to_string(),
+        format!("export GLD_HOME=\"{home_dir}\""),
+        format!("\"{gld_bin}\" planning mode plan -w it 2>&1"),
+        "echo \"IPC_RC=$?\"".to_string(),
+    ];
+    let win_daemon = [
+        "set \"GLD_AI_SUBPROCESS=\"".to_string(),
+        format!("set \"GLD_HOME={home_dir}\""),
+        format!("\"{gld_bin}\" planning mode plan -w it 2>&1"),
+        "echo IPC_RC=%ERRORLEVEL%".to_string(),
+    ];
+    let unix_daemon_refs: Vec<&str> = unix_daemon.iter().map(String::as_str).collect();
+    let win_daemon_refs: Vec<&str> = win_daemon.iter().map(String::as_str).collect();
+    let ipc_probe = write_script(&env, "ai_ipc_hijack", &unix_daemon_refs, &win_daemon_refs);
+
+    let unix_direct = [
+        "unset GLD_AI_SUBPROCESS".to_string(),
+        format!("export GLD_HOME=\"{home_dir}\""),
+        format!("\"{gld_bin}\" --no-autostart planning mode plan -w it 2>&1"),
+        "echo \"DIRECT_RC=$?\"".to_string(),
+    ];
+    let win_direct = [
+        "set \"GLD_AI_SUBPROCESS=\"".to_string(),
+        format!("set \"GLD_HOME={home_dir}\""),
+        format!("\"{gld_bin}\" --no-autostart planning mode plan -w it 2>&1"),
+        "echo DIRECT_RC=%ERRORLEVEL%".to_string(),
+    ];
+    let unix_direct_refs: Vec<&str> = unix_direct.iter().map(String::as_str).collect();
+    let win_direct_refs: Vec<&str> = win_direct.iter().map(String::as_str).collect();
+    let direct_probe = write_script(
+        &env,
+        "ai_direct_hijack",
+        &unix_direct_refs,
+        &win_direct_refs,
+    );
+
+    env.ok(&["daemon", "start"]);
+    let ipc_run = env.json(&[
+        "--json",
+        "tool",
+        "call",
+        "exec_command",
+        &format!("cmd={ipc_probe}"),
+        UNTIL_EXIT,
+    ]);
+    let ipc_out = ipc_run["stdout"].as_str().unwrap_or_default();
+    assert!(
+        ipc_out.contains("HUMAN_OPERATOR_REQUIRED") && !ipc_out.contains("IPC_RC=0"),
+        "守护进程 IPC 未拦截 AI 子进程：{ipc_run}"
+    );
+    assert_eq!(
+        env.json(&["--json", "planning", "ls", "-w", "it"])["mode"],
+        "direct"
+    );
+
+    env.ok(&["daemon", "stop"]);
+    let direct_run = env.json(&[
+        "--no-autostart",
+        "--json",
+        "tool",
+        "call",
+        "exec_command",
+        &format!("cmd={direct_probe}"),
+        UNTIL_EXIT,
+    ]);
+    let direct_out = direct_run["stdout"].as_str().unwrap_or_default();
+    assert!(
+        direct_out.contains("HUMAN_OPERATOR_REQUIRED") && !direct_out.contains("DIRECT_RC=0"),
+        "直连模式未拦截 AI 子进程：{direct_run}"
+    );
+    assert_eq!(
+        env.json(&["--no-autostart", "--json", "planning", "ls", "-w", "it"])["mode"],
+        "direct"
+    );
+
+    env.ok(&["--no-autostart", "planning", "mode", "plan", "-w", "it"]);
+    assert_eq!(
+        env.json(&["--no-autostart", "--json", "planning", "ls", "-w", "it"])["mode"],
+        "plan"
+    );
+}

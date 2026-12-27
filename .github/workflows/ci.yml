@@ -20,7 +20,8 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all -- --check
-      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo clippy -p gld-core --all-targets --no-default-features --features node-core --locked -- -D warnings
 
   test:
     name: 测试 (${{ matrix.os }})
@@ -56,7 +57,7 @@ jobs:
             || { echo "::error::docs/cli.md 与 --help 不一致，请运行 scripts/gen-cli-docs.sh 后提交"; exit 1; }
 
   windows:
-    name: Windows 编译检查与补丁落盘测试
+    name: Windows Clippy、全量库单测与守护进程测试
     runs-on: windows-latest
     defaults:
       run:
@@ -64,34 +65,28 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
       - uses: Swatinem/rust-cache@v2
-      # Windows 上守护进程走命名管道，与 Unix domain socket 是两套实现，
-      # 至少要保证它能编过；运行时只验下面两步挑出来的小组。
-      - run: cargo check --workspace --all-targets --locked
-      # 补丁落盘这一块在 Windows 上真跑一遍。为什么单挑它：`toexec_fs::replace`
-      # 在那里的语义和 Unix 不一样（替换不了只读目标、目标被独占打开时失败），
-      # 而 gld 有 Windows 发布构建。跨仓评审 X01 修的正是这条路径上会丢文件的
-      # 老实现——它先 remove_file 再 rename，后一步失败旧文件就没了。
-      #
-      # 为什么不是 --workspace：其余测试大多没在 Windows 上跑过，一次全开只会得到
-      # 一片红，分不出哪些是真问题。要扩就一块一块加（守护进程那一组见下一步）。
-      # runtime 的 workspace_runtime 和 core 的组合测试一起跑：写锁的跨进程层在 Windows 上是
-      # LockFileEx，跟 Unix 的 flock 不是一回事（强制锁、按句柄），编得过不代表
-      # 拦得住。
-      - name: 补丁落盘与写锁测试
+      # Windows 拥有独立的命名管道、Job Object、双栈端口 PID、私有 DACL 与路径清理分支，
+      # 全目标跑严格 Clippy，防止 #[cfg(windows)] 专属告警或编译错误漏网。
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      # 全仓 9 个 crate 的库单元测试已在 Windows 11 真机跑通（含补丁落盘、LockFileEx 文件锁争用、
+      # 8.3 短路径/大小写单写者互斥、Win32 Job Object 三层进程树回收、双栈端口监听 PID、
+      # workdir 根相对/盘符相对越界拦截、私有 DACL AccessStore 与运行记录），连同 crate 边界一起守门。
+      - name: 全仓库单元测试与依赖边界门禁
         run: |
           export GLD_HOME="$(mktemp -d)"
           if {
-            cargo test -p gld-runtime --lib --locked -- patch &&
-              cargo test -p gld-runtime --lib --locked -- workspace_runtime &&
-              cargo test -p gld-core --lib --locked -- tools::workspace_runtime
+            cargo test --workspace --lib --locked &&
+              cargo test -p gld-core --test crate_boundaries --locked
           } 2>&1 | tee test.log; then
             exit 0
           fi
           # 完整日志要登录 GitHub 才看得到（仓库公开也一样），annotation 匿名
           # 读得到。不塞这一段，外面只能看到 "exit code 101"。%0A 是换行转义。
           msg=$(grep -E -A 3 "panicked at|^failures:|FAILED" test.log | head -40 | awk '{printf "%s%%0A", $0}')
-          echo "::error title=Windows 上的补丁落盘测试失败::$msg"
+          echo "::error title=Windows 全仓库单元测试失败::$msg"
           exit 1
       # 跑的是这次 checkout 编出来的 target/debug/gld，**不是下载包验收**：发布包的
       # 打包、解压、Defender/SmartScreen、PATH 安装这些都不在这里。
@@ -131,6 +126,7 @@ jobs:
             a_command_stopped_by_a_daemon_restart_is_on_record_as_interrupted
             the_next_direct_tool_call_reads_what_the_previous_one_left
             a_local_generation_command_is_interrupted_by_a_daemon_restart
+            ai_subprocess_is_blocked_from_human_only_commands_over_daemon_and_direct
           )
           # 先编好，下面逐条跑时不把编译时间算进每条的超时。
           cargo test -p gld --test daemon_lifecycle --locked --no-run
