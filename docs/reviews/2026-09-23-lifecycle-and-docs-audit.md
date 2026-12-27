@@ -7186,3 +7186,43 @@ PR #34 Codex P2：`request_stop` / `interrupt_all` 只写原子原因，不和 `
 - **`node-core` 最小特性门禁**：`PASS` — `cargo clippy -p gld-core --all-targets --no-default-features --features node-core --locked -- -D warnings`（0 警告）、`cargo test -p gld-runtime --no-default-features --locked`（137 passed）、`crate_boundaries`（2 passed）。
 - **Windows 目标全仓静态与类型/lint 交叉检查**：`PASS` — `cargo clippy --target x86_64-pc-windows-msvc --workspace --all-targets --locked -- -D warnings`（全仓 9 个 crate 全目标 0 错误 0 警告）。
 - **Windows 11 测试机真机测试执行**：`BLOCKED` — 新增的 3 项 `#[cfg(windows)]` 测试（`job_object_terminates_three_level_process_tree_and_reaps_on_drop`、`windows_short_path_and_case_variants_share_one_single_writer_runtime`、`finds_ipv4_and_ipv6_loopback_listener_pids`）已完成 Windows 目标类型与 Clippy 校验，待在 Windows 11 测试机直接执行 `cargo test -p gld-runtime -p gld-core --locked`（或临时放行远端测试命令策略）后补齐真机运行结果。
+
+## 197. 2026-12-27：Windows 11 测试机全量单测与 Named Pipe 真人边界实测及跨平台缺陷修复
+
+### Windows 11 测试机真机执行背景与范围
+
+- 获用户明确授权在 Windows 11 测试机（`10.0.26200.7628`，AMD64）执行真机测试。为遵守不动两台机器全局环境与既有 OAuth 配置的约束（测试机未装 Visual Studio C++ `link.exe`），在 macOS 开发机工作区 `target/` 隔离目录构建 `x86_64-pc-windows-gnu` 目标的全仓 9 个 crate 单元测试可执行文件与 `gld.exe`，投递至 Windows 11 测试机 `%TEMP%` 下的隔离 `GLD_HOME` 原生运行，验证完毕后彻底清理双端临时构建与测试目录，并确认测试机零残留 `gld.exe` 进程。
+- 本轮覆盖全仓 9 个 crate 单元测试、RFC-0018 P1 三项 Windows 能力真机验证，以及 `gld.exe` 在 Windows Named Pipe 下的守护进程生命周期与 `HUMAN_OPERATOR_REQUIRED` 端到端边界（注：不替代 D16-M2/M3 的安装脚本、计划任务与整机重启回连验收）。
+
+### 真机暴露并修复的跨平台缺陷（4 个原子提交）
+
+1. **兼容 Windows 文件锁争用错误码 `ERROR_LOCK_VIOLATION`（`06f7422`）**：
+   - 根因：Windows `LockFileEx` 非阻塞排他锁冲突返回 `os error 33`（`fs2::lock_contended_error()`），其 `ErrorKind` 并非 `ErrorKind::WouldBlock`。此前 `crates/runtime/src/workspace_runtime/locks.rs` 会误判为“文件系统不支持锁”并静默降级为仅进程内互斥；`crates/core/src/managed_workspaces/{mod.rs,capacity.rs,operation.rs}` 会直接报 `WORK_SESSION_STORAGE` 而非轮询等待并返回 `WORK_SESSION_BUSY`。
+   - 修复：统一同时匹配 `ErrorKind::WouldBlock` 与 `fs2::lock_contended_error().raw_os_error()`。
+2. **拦截 Windows 下 `workdir` / `cwd` 根相对与盘符相对路径越界（`6da621f`）**：
+   - 根因：Windows 上 `Path::new("/etc").is_absolute()`、`Path::new("\\Windows").is_absolute()` 与 `Path::new("C:foo").is_absolute()` 均为 `false`，与 `workspace_root` 拼接后会跳到当前盘根目录或指定盘符路径，绕过 `exec_command` 工作区边界。
+   - 修复：在 `crates/core/src/tools/policy.rs` 的 `validate_command_for_workspace` 中一并拒绝 `Component::RootDir` 与 `Component::Prefix(_)`，并补齐 `#[cfg(windows)]` 反斜杠根相对与盘符相对负测。
+3. **清理 Windows 下 Skill 与 CLI 人类可读路径中的 `\\?\` verbatim 前缀（`871e3b5`）**：
+   - 根因：Windows `canonicalize()` 产出 `\\?\` 前缀，`crates/core/src/agent_context.rs` 在对比未规范化工作区根路径时 `strip_prefix` 失败，外部 Skill 路径与 `gld add` / `gld ls` / `gld show` / `gld rm` / `gld join` 人类可读输出会直接打印 `\\?\`。
+   - 修复：在 `crates/core/src/lib.rs` 转发 `display_plain_path`，收敛 `agent_context.rs` 与 `crates/cli/src/commands/{service,workspace,join}.rs` 的人类可读路径展示（`--json` 仍保留原始字段兼容既有调用方）。
+4. **修复 Windows 真机单测的私有 DACL、锁句柄约束与共享 `GLD_HOME` 并发锁竞态（`a6399e5`）**：
+   - `crates/core/src/app/state.rs`：改用 `create_private_file` 创建带私有 DACL 的空 `grants.json`，消除继承 `%TEMP%` ACE 触发 `windows_private` 拒绝及共享 `Mutex` 中毒；
+   - `crates/core/src/auth/access_store/tests.rs`：兼容 NTFS 持有 `.lock` 打开句柄期间禁止重命名父目录的约束；
+   - `crates/host/src/mcp.rs`：日志明文扫描跳过持有 Windows 强制字节范围锁的 `*.lock` / `.lock` 空锁文件（避免同进程二次读取触发 `os error 33`）；
+   - `crates/core/src/data/store.rs`：为共享 `GLD_HOME` 的 `workspace_secret_roundtrip` 补齐整段 `lock_data_file()`，消除并行测试下用旧内存快照覆盖 `concurrent_allowed_commands_delta_updates_do_not_lose_entries` 新写入工作区的竞态；
+   - `crates/core/src/app/prune.rs` 与 `crates/cli/src/commands/update.rs`：归一相对路径分隔符断言，并按 `cfg!(windows)` 断言 `gld.exe` 安装目标文件名。
+
+### 经 `gld` 开发时的工具摩擦记录
+
+- `exec_command` 执行 `python3 -c` 时对内联代码字符串的写路径启发式容易误拦只读外部工具路径；改用 `argv: ["python3", "-u", "-"]` 从 `stdin` 传入脚本可稳定避免误报。
+- `gld tool call` 的 `key=@file` 仅将文件内容作为 `Value::String` 传入（`crates/cli/src/commands/tool.rs`），传数组或对象参数需使用 `key:=json` 或 `--args-json`。
+
+### 双平台验证结果（全部 `PASS`）
+
+- **Windows 11 测试机（`10.0.26200.7628`）全仓 9 个 crate 真机单元测试**：`PASS` — 共 **1,106 passed / 0 failed / 0 ignored**：
+  - `gld-protocol`：28 passed；`gld-policy`：22 passed；`gld-transport`：13 passed；
+  - `gld-runtime`：125 passed（含 `job_object_terminates_three_level_process_tree_and_reaps_on_drop` 与 `windows_short_path_and_case_variants_share_one_single_writer_runtime`）；
+  - `gld-agent`：10 passed；`gld-core`：784 passed（含 `finds_ipv4_and_ipv6_loopback_listener_pids` 与 `concurrent_allowed_commands_delta_updates_do_not_lose_entries`）；
+  - `gld-host`：84 passed；`gld-daemon`：5 passed；`gld`（CLI lib）：35 passed。
+- **Windows 11 测试机 `gld.exe` Named Pipe 与真人决策边界端到端验证**：`PASS` — `gld.exe daemon start`（Named Pipe 监听）、`gld.exe add` / `gld.exe ls`（确认无 `\\?\` 泄漏）；经 `gld.exe tool call exec_command` 派生的 AI 子进程无论走 Named Pipe IPC（`GetNamedPipeClientProcessId` + `Platform::process_lineage`）还是清空 `GLD_AI_SUBPROCESS` 后走 `--no-autostart`（落盘 `active_pids` 进程谱系），执行 `gld.exe planning mode plan` 均被拒绝并返回 `HUMAN_OPERATOR_REQUIRED`，项目保持 `direct` 模式不变；随后由本机真人进程执行 `gld.exe planning mode plan` 正常切换为 `plan`，`gld.exe daemon stop` 干净退出。
+- **macOS 开发机全量门禁与交叉静态检查**：`PASS` — 隔离 `GLD_HOME` 下 `cargo test --workspace --all-targets --locked`（**79 个目标，1,761 passed / 0 failed / 0 ignored**）、`cargo clippy --workspace --all-targets --locked -- -D warnings`、`cargo clippy -p gld-core --all-targets --no-default-features --features node-core --locked -- -D warnings`、`cargo clippy --target x86_64-pc-windows-msvc --workspace --all-targets --locked -- -D warnings`、`cargo fmt --all -- --check` 与 `git diff --check` 全部退出 0、零警告。
