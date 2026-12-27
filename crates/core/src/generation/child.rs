@@ -454,6 +454,11 @@ impl Generation {
 
     fn configure_hub(&self, config: &HubConfig, sweep: bool) {
         self.shutdown_hub();
+        if sweep {
+            if let Ok(home) = crate::home::data_home() {
+                let _ = agents::sweep_revoked_grants(&home);
+            }
+        }
         let bridge: Arc<dyn NodeBridge> = self.bridge.clone();
         let hub = Arc::new(Hub::new(config, bridge));
         let sweep = sweep.then(|| StartupSweep::launch(config)).flatten();

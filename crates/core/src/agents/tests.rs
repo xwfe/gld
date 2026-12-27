@@ -1557,3 +1557,73 @@ fn approve_resolves_bare_agent_from_configured_executable_paths() {
         "子进程 PATH 应包含配置的 executable_paths：{seen_path}"
     );
 }
+
+#[test]
+fn revoked_grant_tasks_are_swept_on_restart_and_refused_by_local_approval() {
+    use crate::auth::{AccessStore, CredentialKind, GrantCreation, GrantPermissions, ProjectScope};
+
+    let f = Fixture::new();
+    f.agent(
+        "fake",
+        "cat >/dev/null\necho ran > ran.txt\necho ok",
+        STDOUT,
+        "",
+    );
+    let store = AccessStore::open_in(f.data_home()).expect("access store");
+    let issued = store
+        .create_grant(
+            GrantCreation {
+                name: "temp-writer".into(),
+                scope: ProjectScope::AllProjects,
+                permissions: GrantPermissions {
+                    write: true,
+                    ..GrantPermissions::default()
+                },
+                kind: CredentialKind::Token,
+                ttl: None,
+                allowed_origins: Vec::new(),
+            },
+            100,
+        )
+        .expect("issue grant");
+    let grant_id = issued.record.grant.id.clone();
+    let task_grant = store::TaskGrant {
+        id: grant_id.clone(),
+        name: "temp-writer".into(),
+    };
+
+    let mut req1 = f.request("fake", Approval::Ask, Some("req-1"), "all");
+    req1.caller = "caller-v1:mcp:token:temp";
+    req1.grant = Some(task_grant.clone());
+    let waiting_approve = start(req1).expect("waiting task 1");
+
+    let mut req2 = f.request("fake", Approval::Ask, Some("req-2"), "all");
+    req2.caller = "caller-v1:mcp:token:temp";
+    req2.grant = Some(task_grant);
+    let waiting_sweep = start(req2).expect("waiting task 2");
+
+    // 模拟撤销已落盘但 35 秒二次回收被守护进程重启打断：写者锁仍由宿主持有时，执行代只读快照也可复核。
+    store.revoke(&grant_id).expect("revoke grant");
+
+    let err = approve(f.data_home(), &waiting_approve.task_id)
+        .expect_err("已撤销 grant 的待放行任务不得启动");
+    assert_eq!(err.code, "GRANT_REVOKED");
+    assert!(!f.root().join("ran.txt").exists(), "不应真正拉起子进程");
+    assert_eq!(
+        get(f.data_home(), &waiting_approve.task_id)
+            .expect("task 1")
+            .1
+            .state,
+        State::Stopped
+    );
+
+    // 启动清扫将剩余残留待放行任务一并收为 Stopped。
+    assert_eq!(sweep_revoked_grants(f.data_home()), 1);
+    assert_eq!(
+        get(f.data_home(), &waiting_sweep.task_id)
+            .expect("task 2")
+            .1
+            .state,
+        State::Stopped
+    );
+}

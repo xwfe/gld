@@ -233,6 +233,17 @@ impl AccessStore {
         })
     }
 
+    /// 只读读取当前已原子落盘的授权快照，不争抢写者锁（供执行代启动清扫与本机放行前复核）。
+    pub fn read_snapshot_in(data_home: &Path) -> AppResult<Option<AccessSnapshot>> {
+        let path = data_home.join("access").join("v1").join("grants.json");
+        match read_file(&path)? {
+            Some((records, tunnel_bindings)) => {
+                Ok(Some(AccessSnapshot::build(records, tunnel_bindings, true)?))
+            }
+            None => Ok(None),
+        }
+    }
+
     pub fn reader(&self) -> AccessReader {
         AccessReader {
             shared: self.shared.clone(),

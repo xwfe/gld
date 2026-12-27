@@ -352,6 +352,32 @@ pub fn approve_with(
     if task.state != State::WaitingLocalApproval {
         return Err(not_in_state(&task, "等本机放行"));
     }
+    if let Some(task_grant) = &task.grant {
+        let snapshot = crate::auth::AccessStore::read_snapshot_in(data_home).map_err(|error| {
+            AgentError::new(
+                "AGENT_STATE_UNAVAILABLE",
+                format!("读不了当前授权快照：{error}"),
+            )
+        })?;
+        if let Some(snapshot) = snapshot {
+            let allowed = snapshot.by_grant_id(&task_grant.id).is_some_and(|record| {
+                record.grant.status == crate::auth::GrantStatus::Active
+                    && record.grant.permissions.write
+            });
+            if !allowed {
+                task.state = State::Stopped;
+                task.finished_at_ms = Some(run::now_ms());
+                save(&dir, &task)?;
+                return Err(AgentError::new(
+                    "GRANT_REVOKED",
+                    format!(
+                        "发起该任务的 grant「{}」已撤销或不再具备写权限，任务已作废",
+                        task_grant.name
+                    ),
+                ));
+            }
+        }
+    }
     let agent = change
         .agent
         .map(str::trim)
@@ -560,6 +586,19 @@ pub fn stop_for_grant(data_home: &Path, grant_id: &str) -> usize {
         })
         .filter(|task| stop(data_home, &task.task_id).is_ok())
         .count()
+}
+
+/// 启动或重启时对照持久授权快照，清理所有已撤销 grant 残留的未收尾委派任务（兜底崩溃或重启打断的延迟回收窗口）。
+pub fn sweep_revoked_grants(data_home: &Path) -> usize {
+    let Ok(Some(snapshot)) = crate::auth::AccessStore::read_snapshot_in(data_home) else {
+        return 0;
+    };
+    snapshot
+        .records()
+        .iter()
+        .filter(|record| record.grant.status == crate::auth::GrantStatus::Revoked)
+        .map(|record| stop_for_grant(data_home, &record.grant.id))
+        .sum()
 }
 
 /// 审核：Agent 跑完以后给结论，意见存进任务记录和交接目录的 `review.md`。
