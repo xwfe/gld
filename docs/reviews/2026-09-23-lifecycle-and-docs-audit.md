@@ -7226,3 +7226,17 @@ PR #34 Codex P2：`request_stop` / `interrupt_all` 只写原子原因，不和 `
   - `gld-host`：84 passed；`gld-daemon`：5 passed；`gld`（CLI lib）：35 passed。
 - **Windows 11 测试机 `gld.exe` Named Pipe 与真人决策边界端到端验证**：`PASS` — `gld.exe daemon start`（Named Pipe 监听）、`gld.exe add` / `gld.exe ls`（确认无 `\\?\` 泄漏）；经 `gld.exe tool call exec_command` 派生的 AI 子进程无论走 Named Pipe IPC（`GetNamedPipeClientProcessId` + `Platform::process_lineage`）还是清空 `GLD_AI_SUBPROCESS` 后走 `--no-autostart`（落盘 `active_pids` 进程谱系），执行 `gld.exe planning mode plan` 均被拒绝并返回 `HUMAN_OPERATOR_REQUIRED`，项目保持 `direct` 模式不变；随后由本机真人进程执行 `gld.exe planning mode plan` 正常切换为 `plan`，`gld.exe daemon stop` 干净退出。
 - **macOS 开发机全量门禁与交叉静态检查**：`PASS` — 隔离 `GLD_HOME` 下 `cargo test --workspace --all-targets --locked`（**79 个目标，1,761 passed / 0 failed / 0 ignored**）、`cargo clippy --workspace --all-targets --locked -- -D warnings`、`cargo clippy -p gld-core --all-targets --no-default-features --features node-core --locked -- -D warnings`、`cargo clippy --target x86_64-pc-windows-msvc --workspace --all-targets --locked -- -D warnings`、`cargo fmt --all -- --check` 与 `git diff --check` 全部退出 0、零警告。
+
+## 198. 2026-12-27：Windows 全量库单测与真人边界 CI 门禁固化及本机无感换装推送
+
+### Windows 与 `node-core` CI 门禁升级（`c6a8d38`）
+
+- 基于 §197 在 Windows 11 测试机跑通全仓 9 个 crate 库单测（1,106 passed / 0 failed）的结果，更新 `.github/workflows/ci.yml`：
+  - `lint` 任务：为全仓 Clippy 补齐 `--locked`，并新增 `cargo clippy -p gld-core --all-targets --no-default-features --features node-core --locked -- -D warnings`，防止后续提交破坏最小节点特性集；
+  - `windows` 任务：将原先仅做 `cargo check` 与 3 个过滤子集测试，升级为全仓严格 `cargo clippy --workspace --all-targets --locked -- -D warnings`、`cargo test --workspace --lib --locked`（覆盖运行记录、8.3 短路径单写者互斥、Win32 Job Object 三层进程树回收、IPv4/IPv6 端口监听 PID、文件锁争用、`workdir` 越界防护与私有 DACL `AccessStore`）加 `crate_boundaries` 依赖白名单检查；
+  - 在 `crates/cli/tests/daemon_lifecycle.rs` 新增跨平台（Unix `/bin/sh` + Windows `cmd.exe` `.cmd`）进程级测试 `ai_subprocess_is_blocked_from_human_only_commands_over_daemon_and_direct`，验证清空 `GLD_AI_SUBPROCESS` 后经守护进程 IPC 与 `--no-autostart` 直连均返回 `HUMAN_OPERATOR_REQUIRED`，并将其加入 `windows` 任务的 `daemon_lifecycle` 必跑列表；同步移除 `task_plan.md`「等遇到再做」中已落地的「Windows CI 下一组测试」占位项。
+
+### 验证、推送与本机平滑换装
+
+- 隔离 `GLD_HOME` 下跑通 `ai_subprocess_is_blocked_from_human_only_commands_over_daemon_and_direct`、`tools::project_commands`（含 CI workflow YAML 解析校验）与 4 项文档门禁测试，隐私脱敏扫描零命中；
+- 按 `docs/install.md` 升级步骤备份旧二进制与配置归档（权限 `0600`），构建 `target/release/gld` 原子替换本机二进制，经 `gld daemon stop --if-idle && launchctl kickstart` 平滑重启守护进程（协议保持 **23** 不变，既有 OAuth 连接器零重授权无感续用），并将本地 `main` 推送至 `origin/main`。

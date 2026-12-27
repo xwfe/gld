@@ -8,13 +8,13 @@
 
 ## 当前基线
 
-2026-12-27 在线核验了本机换装至 `128d72da34fb`（守护进程协议 **23**）的无感 OAuth 平滑升级运行基线，并在本地 `main` 完成离线撤销 grant 的运行中测试重连回收验收（`c15d7c8`，收口 D18-C）、本机真人 CLI 决策与 AI 子进程执行边界隔离（`76dd9e8`，收口 §182/§184）、`gld-core` `node-core` Cargo 特性模块化（`f5d08ed`，RFC-0018 P2.3）、Windows Job Object / 8.3 短路径 / IPv6 端口 PID 查询（`707a775`，RFC-0018 P1），以及在 **Windows 11 测试机（Build 26200）** 真机跑通全仓 9 个 crate 共 **1,106 条单元测试（0 失败）** 与 `gld.exe` Windows Named Pipe 真人决策边界端到端验收，并修复真机暴露的 Windows 文件锁争用（`06f7422`）、`workdir` 根相对/盘符相对路径越界（`6da621f`）、`\\?\` verbatim 展示路径（`871e3b5`）及跨平台单测隔离/断言问题（`a6399e5`）（审查 §196–§197）。
+2026-12-27 在线核验了本机换装至协议 **23** 的无感 OAuth 平滑升级运行基线，完成离线撤销 grant 的运行中测试重连回收验收（`c15d7c8`，收口 D18-C）、本机真人 CLI 决策与 AI 子进程执行边界隔离（`76dd9e8`，收口 §182/§184）、`gld-core` `node-core` Cargo 特性模块化（`f5d08ed`，RFC-0018 P2.3）、Windows Job Object / 8.3 短路径 / IPv6 端口 PID 查询（`707a775`，RFC-0018 P1）、**Windows 11 测试机（Build 26200）** 全仓 9 个 crate **1,106 条单元测试（0 失败）** 与 `gld.exe` Named Pipe 真人决策边界端到端验收及 4 项跨平台修复（`06f7422`、`6da621f`、`871e3b5`、`a6399e5`），并将 Windows CI 门禁同步升级至全仓严格 Clippy、全量库单测、`crate_boundaries`、`node-core` 最小特性检查与跨平台真人命令隔离集成测试（`c6a8d38`，审查 §196–§198）。
 
 | 对象 | 本轮核对结果 |
 | --- | --- |
-| 源码 | 在线节点按发行方回收会话（§161），重连先核对离线撤销并回收断网期间运行中的测试会话（§163、§196），节点桥接与宿主转发错误码统一收口至 `NODE_*`（§195）；本机真人 CLI 拍板与 AI 子进程执行边界已按进程谱系与实例令牌硬隔离且在 macOS 与 Windows 11 Named Pipe 均实测通过（§196–§197）；`gld-core` 已支持 `node-core` 最小特性集裁剪，Windows Job Object、8.3 短路径、IPv6 端口 PID 查询、文件锁争用与 `workdir` 越界防护均已在 Windows 11 测试机真机跑通（§197）；原生文件协议仍为 2，daemon 协议为 **23** |
+| 源码 | 在线节点按发行方回收会话（§161），重连先核对离线撤销并回收断网期间运行中的测试会话（§163、§196），节点桥接与宿主转发错误码统一收口至 `NODE_*`（§195）；本机真人 CLI 拍板与 AI 子进程执行边界已按进程谱系与实例令牌硬隔离且在 macOS 与 Windows 11 Named Pipe 均实测通过（§196–§198）；`gld-core` 已支持 `node-core` 最小特性集裁剪，Windows Job Object、8.3 短路径、IPv6 端口 PID 查询、文件锁争用与 `workdir` 越界防护均已在 Windows 11 测试机真机跑通并固化进 CI `windows-latest` 全量门禁（§197–§198）；原生文件协议仍为 2，daemon 协议为 **23** |
 | 正式发布 | `v0.10.1` = `15a7bb1`，守护进程协议 **17**，见审查 §106 和[发布说明](docs/releases/v0.10.1.md) |
-| 本机运行 | `server_info` 2026-12-27 实测 **0.10.1 / `128d72da34fb`**（源码构建，守护进程协议 **23**，已连续在线验证协议 22 → 23 换装重启后既有 OAuth 连接器零重授权无感续用，§194–§196）；本地 `main` 领先 `origin/main` 的 `c15d7c8..a6399e5` 保持协议 **23** 不变（待按需换装） |
+| 本机运行 | 2026-12-27 在线运行守护进程协议 **23**（源码构建 **0.10.1**，已连续在线验证升级换装重启后既有 OAuth 连接器零重授权无感续用，§194–§198） |
 | 连接工具表 | 实测 **35 项**，指纹 `034ee25dff245260`；记录时 OAuth 连接器直接可用 |
 | 项目与节点 | §124 核对为 **25 个项目，全部为 local**，没有 node 成员；历史 M3 临时节点已清理（§106），本轮未变动项目或节点配置，也未重跑三平台节点验收 |
 
@@ -238,7 +238,6 @@ managed worktree 已进入 D20-A2；不再作为无归属的远期待办。普�
 | --- | --- |
 | SuperAssistant 当前版本网页实测 | 已有 browser URL 功能已实现并换上（§23–§25），实际配置仍按 [接入文档](docs/connect-clients.md#deepseek-网页与-superassistant)；地址由用户在终端创建。这里仅保留现行网页链路的实际排障，新统一入口、API token 与动态全部项目已进入 D18，不再留在“等遇到再做” |
 | OpenAI Secure MCP Tunnel | 代码已实现（`b4bb400`，审查 §70），10-24 15:59 已换上（§71），没连过真隧道。真要用时：Platform 建隧道（关联要用的 ChatGPT 工作区）和有 Tunnels Read + Use 的 Runtime Key，`brew install openai/tools/tunnel-client`，`gld share --tunnel openai:<隧道 ID>`。会顶掉现在的自建公网地址，切之前用户定。遇到问题再修，结果记审查 |
-| Windows CI 下一组测试 | 改到 Windows 相关代码时，从 `run_records.rs`、按 cwd 找项目（8.3 短路径）里挑 |
 | ChatGPT grant 的两处没验 | 真实共享场景时：删了 grant 用同名重建、逐字核对 ChatGPT 拿到的回包（审查 §9） |
 | 经 ccnm 的真实 SSH 场景 | 接入远端项目时：真实 SSH、会话寿命、节点归属；RFC-0005 远端用户级 Skill 附件先查有没有后续证据，没有再补。本机管道测试不替代它 |
 | 远端参数能力协商 | 真实远端需求出现时：`bridge::session::Offered` 现在只比工具名和顶层参数名，可以改成也认 `additionalProperties`，多带的参数在本地就拦住；租约可见性/续租同理。不把远端后台命令升级成永久 Job |
