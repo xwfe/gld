@@ -128,7 +128,8 @@ pub async fn add(ctx: &mut Ctx, args: AddArgs) -> CliResult {
                 // 刚登记的 register 已经说过"已加入"，这里只管本来就在的。
                 ctx.out.line(format!(
                     "「{}」本来就在（{}）。",
-                    profile.name, profile.path
+                    profile.name,
+                    service::plain_path(&profile.path)
                 ));
             }
         }
@@ -232,8 +233,11 @@ pub async fn remove(ctx: &mut Ctx, args: RemoveArgs) -> CliResult {
             locals.len() + remote_victims.len()
         ));
         for profile in &locals {
-            ctx.out
-                .line(format!("  {}  {}", profile.name, profile.path));
+            ctx.out.line(format!(
+                "  {}  {}",
+                profile.name,
+                service::plain_path(&profile.path)
+            ));
         }
         for remote in &remote_victims {
             ctx.out.line(format!(

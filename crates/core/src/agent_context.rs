@@ -1512,7 +1512,9 @@ fn display_home_path(home: &Path, path: &Path) -> String {
     canonical_path
         .strip_prefix(&canonical_home)
         .map(|relative| format!("~/{}", relative.to_string_lossy().replace('\\', "/")))
-        .unwrap_or_else(|_| canonical_path.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| {
+            gld_runtime::path_clean::display_plain_path(&canonical_path).replace('\\', "/")
+        })
 }
 
 fn split_config_paths(value: &str) -> Vec<String> {
@@ -1545,9 +1547,13 @@ fn resolve_config_path(workspace_root: &Path, value: &str) -> PathBuf {
 }
 
 fn display_path(workspace_root: &Path, path: &Path) -> String {
-    path.strip_prefix(workspace_root)
+    let canonical_workspace = workspace_root
+        .canonicalize()
+        .unwrap_or_else(|_| workspace_root.to_path_buf());
+    path.strip_prefix(&canonical_workspace)
+        .or_else(|_| path.strip_prefix(workspace_root))
         .map(|relative| relative.to_string_lossy().replace('\\', "/"))
-        .unwrap_or_else(|_| path.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| gld_runtime::path_clean::display_plain_path(path).replace('\\', "/"))
 }
 
 fn hex_hash(bytes: &[u8]) -> String {

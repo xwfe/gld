@@ -121,7 +121,8 @@ pub async fn register(
         // 项目悄悄多了一个，而用户以为自己起的是别的。
         ctx.out.line(format!(
             "已加入项目「{}」（{}）。",
-            ensured.profile.name, ensured.profile.path
+            ensured.profile.name,
+            plain_path(&ensured.profile.path)
         ));
         // 措辞是「不想要它的话」而不是「登记错了」：后者读起来像在报错，
         // 而这一步其实是成功的——用户反馈说「为啥总提示登记错了，但又成功了」。
@@ -466,7 +467,7 @@ pub async fn show_service(ctx: &mut Ctx, reveal: bool) -> CliResult {
                     profile.name.clone(),
                     gld_core::short_id(&profile.id).to_string(),
                     out.yellow("不在服务里"),
-                    profile.path.clone(),
+                    plain_path(&profile.path),
                 ]
             }))
             .collect();
@@ -550,7 +551,7 @@ pub async fn show_project(ctx: &mut Ctx, target: WorkspaceTarget, reveal: bool) 
     )));
     let runtime = &profile.runtime;
     out.kv(&[
-        ("路径", profile.path.clone()),
+        ("路径", plain_path(&profile.path)),
         (
             "在服务里",
             if in_service {
@@ -629,11 +630,17 @@ pub fn print_endpoints(ctx: &Ctx, status: &HubStatusDto) {
 
 /// 本机项目那一列：目录不在了就在路径后面标出来。
 fn local_location(out: crate::output::Output, path: &str) -> String {
+    let shown = plain_path(path);
     if directory_is_gone(path) {
-        format!("{path}  {}", out.yellow("（目录不在了）"))
+        format!("{shown}  {}", out.yellow("（目录不在了）"))
     } else {
-        path.to_string()
+        shown
     }
+}
+
+/// 给人看的本地路径：去掉 Windows `canonicalize()` 留下的 `\\?\` verbatim 前缀；`--json` 仍输出原字段。
+pub fn plain_path(path: &str) -> String {
+    gld_core::display_plain_path(std::path::Path::new(path))
 }
 
 /// 和 `gld prune` 同一个口径，规则写在 core 那边。

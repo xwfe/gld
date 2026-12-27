@@ -104,7 +104,9 @@ async fn shared_directories(selectors: &[String], out: Output) -> Result<Vec<Str
         if ensured.created {
             out.note(format!(
                 "已登记本机项目「{}」（{}）。这一步只写本机记录，配对取消也不会撤销；不要了就 gld rm {}。",
-                ensured.profile.name, ensured.profile.path, ensured.profile.name
+                ensured.profile.name,
+                crate::commands::service::plain_path(&ensured.profile.path),
+                ensured.profile.name
             ));
         }
         resolved.push(ensured.profile.id);

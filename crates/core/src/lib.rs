@@ -58,6 +58,7 @@ pub mod usage;
 pub mod workspace;
 
 pub use error::{AppError, AppResult};
+pub use gld_runtime::path_clean::display_plain_path;
 
 /// 当前 crate 版本；MCP `serverInfo.version` 与命令行 `--version` 共用。
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
