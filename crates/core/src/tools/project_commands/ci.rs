@@ -7,14 +7,23 @@
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
+#[cfg(feature = "ci-workflows")]
 use yaml_rust2::parser::Parser;
+#[cfg(feature = "ci-workflows")]
 use yaml_rust2::{Event, Yaml, YamlLoader};
 
-use super::{read_manifest, script_preview, segment_role, touches_remote, Report};
+#[cfg(feature = "ci-workflows")]
+use super::{read_manifest, script_preview};
+use super::{segment_role, touches_remote, Report};
+#[cfg(not(feature = "ci-workflows"))]
+use crate::tools::workspace::Workspace;
+#[cfg(feature = "ci-workflows")]
 use crate::tools::workspace::{relative_display, Workspace};
 
+#[cfg(feature = "ci-workflows")]
 const MAX_CI_STEPS: usize = 60;
 /// 工作流文件正常不过十来层。再深的不解析：解析出来的树释放时是递归的，深到几十万层会把栈撑爆。
+#[cfg(feature = "ci-workflows")]
 const MAX_YAML_DEPTH: usize = 64;
 
 pub(super) struct Step {
@@ -52,6 +61,10 @@ impl Step {
     }
 }
 
+#[cfg(not(feature = "ci-workflows"))]
+pub(super) fn add_steps(_ws: &Workspace, _files: &[PathBuf], _report: &mut Report) {}
+
+#[cfg(feature = "ci-workflows")]
 pub(super) fn add_steps(ws: &Workspace, files: &[PathBuf], report: &mut Report) {
     for path in files {
         let rel = relative_display(ws.root(), path);
@@ -86,6 +99,7 @@ pub(super) fn add_steps(ws: &Workspace, files: &[PathBuf], report: &mut Report) 
 }
 
 /// 加一个工作流里的步骤；到了上限返回 false。
+#[cfg(feature = "ci-workflows")]
 fn add_workflow(rel: &str, doc: &Yaml, report: &mut Report) -> bool {
     let Some(jobs) = doc["jobs"].as_hash() else {
         return true;
@@ -151,6 +165,7 @@ fn add_workflow(rel: &str, doc: &Yaml, report: &mut Report) -> bool {
 /// 不可信的 YAML 先过一遍事件流再建树。yaml-rust2 建树时把别名指向的节点整个复制一份，
 /// 十几层互相引用的锚点就能用几 KB 的文件撑出几十 GB 内存（"十亿笑"）；GitHub 的工作流
 /// 基本用不到别名，有就不解析，让 AI 自己读。
+#[cfg(feature = "ci-workflows")]
 fn safe_to_load(text: &str) -> Result<(), String> {
     let mut parser = Parser::new_from_str(text);
     let mut depth = 0usize;
@@ -177,6 +192,7 @@ fn safe_to_load(text: &str) -> Result<(), String> {
     }
 }
 
+#[cfg(feature = "ci-workflows")]
 fn default_workdir(node: &Yaml) -> Option<String> {
     node["defaults"]["run"]["working-directory"]
         .as_str()
@@ -184,6 +200,7 @@ fn default_workdir(node: &Yaml) -> Option<String> {
 }
 
 /// 只要名字：值常是 `${{ secrets.X }}`，也可能直接写着口令。
+#[cfg(feature = "ci-workflows")]
 fn env_names(node: &Yaml) -> Vec<String> {
     node.as_hash()
         .map(|env| {
@@ -195,6 +212,7 @@ fn env_names(node: &Yaml) -> Vec<String> {
 }
 
 /// `./web/` → `web`，空和 `./` → `.`：和清单那边的 workdir 写法一致，能原样交给 exec_command。
+#[cfg_attr(not(any(test, feature = "ci-workflows")), allow(dead_code))]
 fn normalize_dir(raw: &str) -> String {
     let trimmed = raw.trim().trim_end_matches('/');
     let trimmed = trimmed.strip_prefix("./").unwrap_or(trimmed);
@@ -207,6 +225,7 @@ fn normalize_dir(raw: &str) -> String {
 
 /// 按命令内容猜：先认装依赖、再认会动远端的，再找第一个认得出的子命令
 /// （`cargo clippy …` → lint，`pnpm run test` → test）。
+#[cfg_attr(not(any(test, feature = "ci-workflows")), allow(dead_code))]
 fn ci_role(run: &str) -> &'static str {
     if installs(run) {
         return "install";
@@ -224,6 +243,7 @@ fn ci_role(run: &str) -> &'static str {
 }
 
 /// 会下载依赖的步骤：`pnpm install`、`npm ci`、`pip install`、`uv sync`、`playwright install` 这类。
+#[cfg_attr(not(any(test, feature = "ci-workflows")), allow(dead_code))]
 fn installs(run: &str) -> bool {
     run.lines().any(|line| {
         let tokens: Vec<&str> = line.split_whitespace().collect();
@@ -239,6 +259,12 @@ fn installs(run: &str) -> bool {
 }
 
 /// 工作流文件：起点和工作区根两处的 `.github/workflows/*.yml|yaml`，各取按名字排的前 10 个。
+#[cfg(not(feature = "ci-workflows"))]
+pub(super) fn workflow_files(_ws: &Workspace, _start: &Path) -> Vec<PathBuf> {
+    Vec::new()
+}
+
+#[cfg(feature = "ci-workflows")]
 pub(super) fn workflow_files(ws: &Workspace, start: &Path) -> Vec<PathBuf> {
     let mut dirs = vec![start.to_path_buf()];
     if start != ws.root() {
@@ -299,6 +325,7 @@ mod tests {
     }
 
     /// 几 KB 的文件靠别名就能展开成几十 GB；有别名就不建树。
+    #[cfg(feature = "ci-workflows")]
     #[test]
     fn aliases_and_deep_nesting_are_refused_before_building_the_tree() {
         let laughs = "a: &a [x, x]\nb: &b [*a, *a]\nc: &c [*b, *b]\n";

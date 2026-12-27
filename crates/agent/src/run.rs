@@ -368,16 +368,16 @@ pub fn launch(launch: Launch) -> Result<AgentTask, String> {
     }
     #[cfg(all(unix, any(test, feature = "test-hooks")))]
     dispatch_test_hook::after_stop_check(&root);
-    let spawned = spawn(
-        &argv,
-        &root,
-        &task_dir,
-        &profile,
-        prompt_on_stdin.then_some(prompt.as_str()),
-        &remove_env,
-        &set_env,
-        search_path_ref,
-    );
+    let spawned = spawn(SpawnSpec {
+        argv: &argv,
+        root: &root,
+        task_dir: &task_dir,
+        profile: &profile,
+        stdin_text: prompt_on_stdin.then_some(prompt.as_str()),
+        remove_env: &remove_env,
+        set_env: &set_env,
+        search_path: search_path_ref,
+    });
     drop(gate_guard);
     let child = match spawned {
         Ok(child) => child,
@@ -419,43 +419,51 @@ pub fn launch(launch: Launch) -> Result<AgentTask, String> {
     Ok(started)
 }
 
-fn spawn(
-    argv: &[String],
-    root: &Path,
-    task_dir: &Path,
-    profile: &AgentProfile,
-    stdin_text: Option<&str>,
-    remove_env: &[String],
-    set_env: &[(String, String)],
-    search_path: Option<&OsStr>,
-) -> Result<Child, String> {
+struct SpawnSpec<'a> {
+    argv: &'a [String],
+    root: &'a Path,
+    task_dir: &'a Path,
+    profile: &'a AgentProfile,
+    stdin_text: Option<&'a str>,
+    remove_env: &'a [String],
+    set_env: &'a [(String, String)],
+    search_path: Option<&'a OsStr>,
+}
+
+fn spawn(spec: SpawnSpec<'_>) -> Result<Child, String> {
     let open = |name: &str| {
-        create_private_file(&task_dir.join(name)).map_err(|error| format!("建不了 {name}：{error}"))
+        create_private_file(&spec.task_dir.join(name))
+            .map_err(|error| format!("建不了 {name}：{error}"))
     };
-    let program = gld_runtime::exec::resolve_system_program(&argv[0], root, search_path)
-        .unwrap_or_else(|| PathBuf::from(&argv[0]));
-    let mut command =
-        gld_runtime::exec::std_command_for_program(&program, &argv[1..], search_path, true);
+    let program =
+        gld_runtime::exec::resolve_system_program(&spec.argv[0], spec.root, spec.search_path)
+            .unwrap_or_else(|| PathBuf::from(&spec.argv[0]));
+    let mut command = gld_runtime::exec::std_command_for_program(
+        &program,
+        &spec.argv[1..],
+        spec.search_path,
+        true,
+    );
     command
-        .current_dir(root)
+        .current_dir(spec.root)
         .stdin(Stdio::piped())
         .stdout(open(store::STDOUT_FILE)?)
         .stderr(open(store::STDERR_FILE)?);
-    for name in remove_env {
+    for name in spec.remove_env {
         command.env_remove(name);
     }
     // 和 exec_command 共用密钥过滤规则；档案可以放行 Agent 登录需要的变量。
     for name in gld_runtime::exec::withheld_env_names() {
-        if !profile.env_pass.contains(&name) {
+        if !spec.profile.env_pass.contains(&name) {
             command.env_remove(name);
         }
     }
-    for (key, value) in set_env {
+    for (key, value) in spec.set_env {
         command.env(key, value);
     }
     let mut child = command.spawn().map_err(|error| error.to_string())?;
     let mut stdin = child.stdin.take();
-    let text = stdin_text.unwrap_or_default().to_string();
+    let text = spec.stdin_text.unwrap_or_default().to_string();
     // 另起线程写：提示很长、Agent 又不急着读的话，写满管道会卡住这里。
     std::thread::spawn(move || {
         if let Some(stdin) = stdin.as_mut() {

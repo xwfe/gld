@@ -20,21 +20,26 @@ pub const BUILD_COMMIT: Option<&str> = option_env!("GLD_BUILD_COMMIT");
 
 pub mod agent_context;
 pub mod agents;
+#[cfg(feature = "app-facade")]
 pub mod app;
 pub mod async_rt;
 pub mod auth;
 pub mod bridge;
 pub mod capabilities;
+#[cfg(feature = "machine-mcp")]
 pub mod computer;
 pub mod data;
+pub mod diagnosis;
 pub mod error;
 pub mod generation;
 pub mod harness;
+#[cfg(feature = "app-facade")]
 pub mod health;
 pub mod home;
 pub mod hub;
 pub mod local_network;
 pub mod logs;
+#[cfg(feature = "machine-mcp")]
 pub mod machine_mcp;
 pub(crate) mod managed_workspaces;
 pub mod mcp;
@@ -42,10 +47,12 @@ pub mod nodes;
 pub mod planning;
 pub mod platform;
 mod private_file;
+#[cfg(feature = "app-facade")]
 pub mod runtime;
 pub mod secret;
 pub mod settings;
 pub mod tools;
+#[cfg(feature = "tunnels")]
 pub mod tunnel;
 pub mod usage;
 pub mod workspace;

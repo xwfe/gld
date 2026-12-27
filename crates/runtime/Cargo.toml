@@ -7,6 +7,10 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 
+[features]
+default = ["image-preview"]
+image-preview = ["dep:image", "dep:base64"]
+
 [dependencies]
 gld-policy = { workspace = true }
 gld-protocol = { workspace = true }
@@ -21,8 +25,8 @@ toexec-text = { workspace = true }
 walkdir = "2"
 regex = "1"
 glob = "0.3"
-image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
-base64 = "0.22"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp"], optional = true }
+base64 = { version = "0.22", optional = true }
 which = "7"
 shell-words = "1"
 

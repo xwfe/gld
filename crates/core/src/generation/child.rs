@@ -547,7 +547,7 @@ impl Generation {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "app-facade"))]
 pub(crate) fn test_dispatch_with_hub(hub: Arc<Hub>) -> impl Fn(Op) -> Result<Value, String> {
     let generation = Generation::new(Arc::new(FrameWriter::new(tempfile::tempfile().unwrap())));
     *generation.hub.write().unwrap() = Some(HubSlot { hub, sweep: None });

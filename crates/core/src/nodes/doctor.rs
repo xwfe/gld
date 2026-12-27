@@ -6,7 +6,9 @@ use std::time::Duration;
 
 use tokio::net::TcpStream;
 
-use crate::app::{Diagnosis, DoctorCheck, DoctorLevel};
+#[cfg(test)]
+use crate::diagnosis::DoctorLevel;
+use crate::diagnosis::{Diagnosis, DoctorCheck};
 
 use super::autostart;
 use super::client::{probe, HubProbe};
@@ -24,26 +26,16 @@ const SCOPE: &str = "节点";
 const TCP_TIMEOUT: Duration = Duration::from_secs(5);
 const LOG_LINES: usize = 5;
 
-fn check(label: &str, level: DoctorLevel, detail: impl Into<String>, fix: &str) -> DoctorCheck {
-    DoctorCheck {
-        scope: SCOPE.into(),
-        label: label.into(),
-        level,
-        detail: detail.into(),
-        fix: fix.into(),
-    }
-}
-
 fn ok(label: &str, detail: impl Into<String>) -> DoctorCheck {
-    check(label, DoctorLevel::Ok, detail, "")
+    DoctorCheck::ok(SCOPE, label, detail)
 }
 
 fn fail(label: &str, detail: impl Into<String>, fix: &str) -> DoctorCheck {
-    check(label, DoctorLevel::Fail, detail, fix)
+    DoctorCheck::fail(SCOPE, label, detail, fix)
 }
 
 fn warn(label: &str, detail: impl Into<String>, fix: &str) -> DoctorCheck {
-    check(label, DoctorLevel::Warn, detail, fix)
+    DoctorCheck::warn(SCOPE, label, detail, fix)
 }
 
 pub async fn diagnose(path: &Path) -> Diagnosis {

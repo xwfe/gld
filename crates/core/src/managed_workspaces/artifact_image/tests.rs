@@ -1,5 +1,7 @@
 use super::*;
-use image::{DynamicImage, RgbImage};
+use base64::{engine::general_purpose::STANDARD, Engine};
+use image::{DynamicImage, ImageFormat, RgbImage};
+use std::io::Cursor;
 
 fn encoded(width: u32, height: u32, format: ImageFormat) -> Vec<u8> {
     let image = DynamicImage::ImageRgb8(RgbImage::from_pixel(

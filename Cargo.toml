@@ -15,7 +15,7 @@ rust-version = "1.89"
 gld-policy = { path = "crates/policy" }
 gld-protocol = { path = "crates/protocol" }
 gld-transport = { path = "crates/transport" }
-gld-runtime = { path = "crates/runtime" }
+gld-runtime = { path = "crates/runtime", default-features = false }
 gld-agent = { path = "crates/agent" }
 gld-core = { path = "crates/core" }
 gld-host = { path = "crates/host" }

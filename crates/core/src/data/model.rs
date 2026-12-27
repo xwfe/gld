@@ -94,6 +94,7 @@ impl OpaqueLegacyGrants {
         self.0.is_none()
     }
 
+    #[cfg(any(test, feature = "app-facade"))]
     pub(crate) fn requires_rebuild(&self) -> bool {
         match self.0.as_ref() {
             None | Some(serde_json::Value::Null) => false,
@@ -106,6 +107,7 @@ impl OpaqueLegacyGrants {
 
     /// 提取旧 `profiles.json` 中格式合法的非浏览器限定范围 OAuth grant（只读范围与 `oauth_password`，
     /// 忽略旧静态 `bearer_token` 和 `browser` 短期项），用于首次初始化 `AccessStore` 时无痛迁入。
+    #[cfg(any(test, feature = "app-facade"))]
     pub(crate) fn extract_legacy_oauth_grants(&self) -> Option<Vec<crate::auth::LegacyOAuthGrant>> {
         let serde_json::Value::Array(items) = self.0.as_ref()? else {
             return None;

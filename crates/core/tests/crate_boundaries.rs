@@ -140,3 +140,40 @@ fn extracted_crates_keep_their_dependency_boundaries() {
         );
     }
 }
+
+#[test]
+fn node_core_feature_excludes_heavy_optional_dependencies() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let output = Command::new(env!("CARGO"))
+        .current_dir(root)
+        .args([
+            "tree",
+            "-p",
+            "gld-core",
+            "--no-default-features",
+            "--features",
+            "node-core",
+            "--edges",
+            "normal",
+            "--prefix",
+            "none",
+            "--offline",
+            "--locked",
+        ])
+        .output()
+        .expect("读取 node-core 依赖树");
+    assert!(
+        output.status.success(),
+        "cargo tree 失败：{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let tree = String::from_utf8_lossy(&output.stdout);
+    for forbidden in ["toexec-mcp ", "image ", "yaml-rust2 "] {
+        assert!(
+            !tree
+                .lines()
+                .any(|line| line.trim_start().starts_with(forbidden)),
+            "node-core 最小特性集不应引入可选重依赖 {forbidden}：\n{tree}"
+        );
+    }
+}

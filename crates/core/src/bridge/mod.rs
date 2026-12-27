@@ -12,6 +12,9 @@
 //! | [`session`] | 连接池：按需开、一个成员一条、空闲回收 |
 
 pub mod member;
+#[cfg(feature = "ccnm-bridge")]
 pub mod peer;
+#[cfg(feature = "ccnm-bridge")]
 pub mod session;
+#[cfg(feature = "ccnm-bridge")]
 pub mod tools;

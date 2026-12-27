@@ -6,9 +6,10 @@ use crate::error::{AppError, AppResult};
 use crate::settings::AppSettings;
 use crate::workspace::WorkspaceProfile;
 
+#[cfg(feature = "app-facade")]
+use super::migrate::load_existing;
 use super::migrate::{
-    data_file_path, has_legacy_root_files, load_existing, load_or_migrate,
-    maybe_backup_legacy_files, save,
+    data_file_path, has_legacy_root_files, load_or_migrate, maybe_backup_legacy_files, save,
 };
 use super::model::AppData;
 
@@ -104,6 +105,7 @@ impl DataStore {
     ///
     /// 文件不在了就沿用内存里的（下次保存会写回去）。当成空配置的话，误删一个文件
     /// 就会让守护进程把所有工作区和密钥一起抹掉。文件坏了则报错，不覆盖它。
+    #[cfg(feature = "app-facade")]
     pub(crate) fn lock_latest(&mut self) -> AppResult<DataFileGuard> {
         let guard = lock_data_file()?;
         if let Some(data) = load_existing()? {

@@ -11,6 +11,25 @@ rust-version.workspace = true
 name = "gld_core"
 path = "src/lib.rs"
 
+[features]
+default = ["full"]
+full = [
+    "node-core",
+    "app-facade",
+    "machine-mcp",
+    "tunnels",
+    "ccnm-bridge",
+    "image-preview",
+    "ci-workflows",
+]
+node-core = []
+app-facade = ["tunnels", "ccnm-bridge"]
+machine-mcp = ["dep:toexec-mcp"]
+tunnels = []
+ccnm-bridge = []
+image-preview = ["dep:image", "gld-runtime/image-preview"]
+ci-workflows = ["dep:yaml-rust2"]
+
 [dependencies]
 gld-policy = { workspace = true }
 gld-protocol = { workspace = true }
@@ -25,7 +44,7 @@ uuid = { workspace = true }
 dirs = { workspace = true }
 fs2 = { workspace = true }
 toexec-fs = { workspace = true }
-toexec-mcp = { workspace = true }
+toexec-mcp = { workspace = true, optional = true }
 toexec-skill = { workspace = true }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
 # 与现有 axum 0.8.9 的可选 WebSocket 依赖同版，不为了节点链路升级 HTTP 栈。
@@ -37,7 +56,7 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["ring",
 ring = { version = "0.17", default-features = false }
 walkdir = "2"
 regex = "1"
-image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp"], optional = true }
 base64 = "0.22"
 percent-encoding = "2"
 sha2 = "0.10"
@@ -46,7 +65,23 @@ which = "7"
 # 读 Cargo.toml / .cargo/config.toml（list_project_commands）。toexec-skill 已经带进来同一版本，不新增下载。
 toml = "0.9"
 # 读 .github/workflows（list_project_commands 的 ci_steps）。纯 Rust；关掉默认的 encoding（工作流文件都是 UTF-8），新增 4 个包。
-yaml-rust2 = { version = "0.13", default-features = false }
+yaml-rust2 = { version = "0.13", default-features = false, optional = true }
+
+[[test]]
+name = "app_cleanup"
+required-features = ["app-facade"]
+
+[[test]]
+name = "ccnm_background_lifecycle"
+required-features = ["app-facade", "ccnm-bridge"]
+
+[[test]]
+name = "project_commands"
+required-features = ["ci-workflows"]
+
+[[test]]
+name = "call_tool_security"
+required-features = ["image-preview"]
 
 [dev-dependencies]
 axum = { version = "0.8", features = ["form", "ws"] }

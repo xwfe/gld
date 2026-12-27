@@ -12,6 +12,7 @@ pub(super) const INSTRUCTIONS_BASE: &str = "This server is a gld hub: one connec
 pub(super) const INSTRUCTIONS_REMOTE: &str = " A workspace listed with kind=remote is managed by ccnm and is reached only through the tools named remote_*, which it lists; the hub's own tools do not work on it and the remote_* tools do not work on a local workspace. The two sets are different contracts even where the names look alike, so never substitute one for the other, and read a remote workspace only through its own tools rather than assuming anything about it from a local one.";
 
 impl Hub {
+    #[cfg(feature = "machine-mcp")]
     pub(super) fn installed_mcp(&self) -> Installed {
         #[cfg(test)]
         if let Some(installed) = &self.installed {
@@ -20,8 +21,14 @@ impl Hub {
         machine_mcp::read_installed()
     }
 
+    #[cfg(not(feature = "machine-mcp"))]
+    pub(super) fn relay_definitions(&self, _settings: &AppSettings) -> Vec<Value> {
+        Vec::new()
+    }
+
     /// 开着而且装着的 MCP server 转给 AI 的那三个工具；一个都没有、或者服务是
     /// read-only 时不列（转过去的工具能做什么由 server 决定，只读管不住它）。
+    #[cfg(feature = "machine-mcp")]
     pub(super) fn relay_definitions(&self, settings: &AppSettings) -> Vec<Value> {
         if self.tool_profile == "read-only" || settings.relayed_mcp_servers.is_empty() {
             return Vec::new();
@@ -82,11 +89,7 @@ impl Hub {
             Ok((_, settings))
                 if auth.may_use_machine_mcp() && !self.relay_definitions(settings).is_empty() =>
             {
-                format!(
-                "\n\nMCP servers installed on this machine are relayed too, outside any workspace: {} lists them and their tools, {} calls one.",
-                machine_mcp::relay::LIST,
-                machine_mcp::relay::CALL
-                )
+                machine_mcp_relayed_notice()
             }
             _ => String::new(),
         };
@@ -148,7 +151,7 @@ impl Hub {
                     self.relay_definitions(&settings)
                         .into_iter()
                         .filter(|tool| {
-                            tool["name"].as_str() != Some(machine_mcp::relay::CALL)
+                            !tool["name"].as_str().is_some_and(is_machine_mcp_call_tool)
                                 || auth.may_call_machine_mcp()
                         }),
                 );
@@ -165,7 +168,7 @@ impl Hub {
                 let any_coding = remotes
                     .iter()
                     .any(|r| self.ccnm_write_access(auth, r).is_ok());
-                tools.extend(remote_tools::definitions(any_coding));
+                tools.extend(remote_tool_definitions(any_coding));
             }
         }
         tools
@@ -197,13 +200,28 @@ impl Hub {
             || name == WORKSPACE_CONTEXT
             || (name == work_sessions::TOOL && auth.may_manage_workspaces())
             || (auth.may_use_machine_mcp()
-                && machine_mcp::is_tool(name)
-                && (name != machine_mcp::relay::CALL || auth.may_call_machine_mcp()))
-            || remote_tools::find(name).is_some()
-            || remote_tools::is_session_tool(name)
+                && is_machine_mcp_tool(name)
+                && (!is_machine_mcp_call_tool(name) || auth.may_call_machine_mcp()))
+            || find_remote_tool(name).is_some()
+            || is_remote_session_tool(name)
             || (!HIDDEN_TOOLS.contains(&name)
                 && exposed_tool_names(&self.tool_profile).contains(&name)
                 && (!read_only || read_only_allows(name)))
+    }
+}
+
+fn machine_mcp_relayed_notice() -> String {
+    #[cfg(feature = "machine-mcp")]
+    {
+        format!(
+            "\n\nMCP servers installed on this machine are relayed too, outside any workspace: {} lists them and their tools, {} calls one.",
+            machine_mcp::relay::LIST,
+            machine_mcp::relay::CALL
+        )
+    }
+    #[cfg(not(feature = "machine-mcp"))]
+    {
+        String::new()
     }
 }
 

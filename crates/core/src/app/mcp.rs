@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use super::state::App;
 use crate::error::{AppError, AppResult};
+#[cfg(feature = "machine-mcp")]
 use crate::machine_mcp::{self, installed, open::Opener, pool};
 
 /// `gld mcp ls` 的一行。
@@ -56,6 +57,40 @@ pub struct McpTestDto {
     pub error: Option<String>,
 }
 
+#[cfg(not(feature = "machine-mcp"))]
+impl App {
+    pub fn mcp_servers(&self) -> AppResult<McpServersDto> {
+        let settings = self.settings()?;
+        Ok(McpServersDto {
+            servers: Vec::new(),
+            missing: settings.relayed_mcp_servers,
+            problems: vec!["当前构建未启用本机 MCP 中继（feature `machine-mcp` 已关闭）".into()],
+            tool_profile: crate::tools::registry::normalize_tool_profile(
+                &settings.hub.tool_profile,
+            )
+            .into(),
+        })
+    }
+
+    pub fn switch_mcp_servers(
+        &self,
+        _names: Vec<String>,
+        _on: bool,
+        _all: bool,
+    ) -> AppResult<McpServersDto> {
+        Err(AppError::Message(
+            "当前构建未启用本机 MCP 中继（feature `machine-mcp` 已关闭）".into(),
+        ))
+    }
+
+    pub fn test_mcp_server(&self, _name: &str) -> AppResult<McpTestDto> {
+        Err(AppError::Message(
+            "当前构建未启用本机 MCP 中继（feature `machine-mcp` 已关闭）".into(),
+        ))
+    }
+}
+
+#[cfg(feature = "machine-mcp")]
 impl App {
     pub fn mcp_servers(&self) -> AppResult<McpServersDto> {
         let settings = self.settings()?;
@@ -167,6 +202,7 @@ impl App {
     }
 }
 
+#[cfg(feature = "machine-mcp")]
 fn overview(installed: &installed::Installed, on: &[String], profile: &str) -> McpServersDto {
     let servers = installed
         .servers
@@ -232,6 +268,7 @@ fn overview(installed: &installed::Installed, on: &[String], profile: &str) -> M
 }
 
 /// 配置本身决定了起不来的情况，说成人话。
+#[cfg(feature = "machine-mcp")]
 fn config_problem(server: &installed::Server) -> Option<String> {
     if !server.missing_env.is_empty() {
         return Some(format!(
@@ -247,6 +284,7 @@ fn config_problem(server: &installed::Server) -> Option<String> {
     None
 }
 
+#[cfg(feature = "machine-mcp")]
 fn not_installed(name: &str, installed: &installed::Installed) -> String {
     let close: Vec<&str> = installed
         .servers
@@ -273,7 +311,7 @@ fn not_installed(name: &str, installed: &installed::Installed) -> String {
     )
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "machine-mcp"))]
 mod tests {
     use super::*;
     use crate::machine_mcp::installed::{Installed, Source};

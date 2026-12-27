@@ -5,9 +5,9 @@ mod credential;
 pub mod discovery;
 
 pub use access_store::{
-    openai_tunnel_name, AccessReader, AccessRecord, AccessSnapshot, AccessStore, CredentialRecord,
-    GrantCreation, IssuedAccess, LegacyOAuthGrant, OAuthBinding, TunnelBinding, TunnelRejection,
-    UrlRejection, HUB_OAUTH_GRANT_ID, HUB_OAUTH_GRANT_NAME,
+    is_openai_tunnel_id, openai_tunnel_name, AccessReader, AccessRecord, AccessSnapshot,
+    AccessStore, CredentialRecord, GrantCreation, IssuedAccess, LegacyOAuthGrant, OAuthBinding,
+    TunnelBinding, TunnelRejection, UrlRejection, HUB_OAUTH_GRANT_ID, HUB_OAUTH_GRANT_NAME,
 };
 pub use bearer::{bearer_token, constant_time_eq_str};
 pub use client_registry::{

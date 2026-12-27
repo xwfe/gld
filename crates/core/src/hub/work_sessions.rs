@@ -278,7 +278,7 @@ impl Hub {
             return Ok(plain_result(tool_err(error)));
         }
         let record = &operation.record;
-        if remote_tools::find(tool).is_some() || remote_tools::is_session_tool(tool) {
+        if find_remote_tool(tool).is_some() || is_remote_session_tool(tool) {
             return Ok(plain_result(tool_err(WorkspaceError::invalid_argument(
                 "Managed workspaces are local; remote_* tools do not operate on them",
             ))));

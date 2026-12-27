@@ -191,10 +191,22 @@ impl AccessRecord {
 /// 隧道绑定里隧道标识的前缀；目前只有 OpenAI Secure MCP Tunnel 一种受信隧道。
 const OPENAI_TUNNEL_PREFIX: &str = "openai:";
 
+/// `tunnel_` 后面一串小写字母、数字或下划线。
+///
+/// 放在 `auth` 数据模型里，使最小 `node-core` 构建在不编译 `tunnel` 子进程管理器时
+/// 仍可校验授权文件中的隧道绑定记录。
+pub fn is_openai_tunnel_id(value: &str) -> bool {
+    value.strip_prefix("tunnel_").is_some_and(|rest| {
+        !rest.is_empty()
+            && rest
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+    })
+}
+
 /// 把配置里的 OpenAI 隧道 ID 写成绑定用的隧道标识；格式不对返回 `None`。
 pub fn openai_tunnel_name(tunnel_id: &str) -> Option<String> {
-    crate::tunnel::openai::is_tunnel_id(tunnel_id)
-        .then(|| format!("{OPENAI_TUNNEL_PREFIX}{tunnel_id}"))
+    is_openai_tunnel_id(tunnel_id).then(|| format!("{OPENAI_TUNNEL_PREFIX}{tunnel_id}"))
 }
 
 /// 一条隧道到一个 token 类型 grant 的显式绑定。只存引用，不存隧道密钥或 token 秘密：
@@ -225,7 +237,7 @@ impl TunnelBinding {
         if !self
             .tunnel
             .strip_prefix(OPENAI_TUNNEL_PREFIX)
-            .is_some_and(crate::tunnel::openai::is_tunnel_id)
+            .is_some_and(is_openai_tunnel_id)
         {
             return Err("Invalid tunnel name".into());
         }

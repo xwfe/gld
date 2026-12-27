@@ -23,7 +23,8 @@ pub use lifecycle::{
     GrantCreation, IssuedAccess, LegacyOAuthGrant, HUB_OAUTH_GRANT_ID, HUB_OAUTH_GRANT_NAME,
 };
 pub use model::{
-    openai_tunnel_name, AccessRecord, CredentialRecord, TunnelBinding, MAX_URL_TTL_SECONDS,
+    is_openai_tunnel_id, openai_tunnel_name, AccessRecord, CredentialRecord, TunnelBinding,
+    MAX_URL_TTL_SECONDS,
 };
 
 #[cfg(test)]

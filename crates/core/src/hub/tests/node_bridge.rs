@@ -1,3 +1,5 @@
+use std::sync::atomic::Ordering;
+
 use super::*;
 
 #[test]
@@ -98,6 +100,7 @@ fn hub_without_node_bridge_reports_registry_unavailable_and_retryable() {
     assert_eq!(result["structuredContent"]["error"]["retryable"], true);
 }
 
+#[cfg(all(feature = "ccnm-bridge", feature = "machine-mcp"))]
 #[test]
 fn host_node_cleanup_stays_between_workspace_connections_and_machine_mcp() {
     let (mut hub, opened, _dir) = relay_hub(&["context7"], "compact");

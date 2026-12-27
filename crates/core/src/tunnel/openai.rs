@@ -49,12 +49,7 @@ pub struct OpenAiTunnelHandle {
 /// 官方文档说是 `tunnel_` 加 32 位小写字母数字，另有带命名空间的写法没给格式，
 /// 所以只拦明显贴错的（贴成了 Runtime Key、带了空格），细的交给 OpenAI 判。
 pub fn is_tunnel_id(value: &str) -> bool {
-    value.strip_prefix("tunnel_").is_some_and(|rest| {
-        !rest.is_empty()
-            && rest
-                .chars()
-                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
-    })
+    crate::auth::is_openai_tunnel_id(value)
 }
 
 /// 找 tunnel-client。Homebrew 装的叫 `tunnel-client`，发布页 zip 里的叫 `tunnel-client-runtime`，

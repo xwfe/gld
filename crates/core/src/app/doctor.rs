@@ -13,9 +13,8 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use serde::{Deserialize, Serialize};
-
 use super::App;
+pub use crate::diagnosis::{Diagnosis, DoctorCheck, DoctorLevel};
 use crate::error::AppResult;
 use crate::hub::{
     runtime::{HubState, TunnelSnapshot},
@@ -28,85 +27,6 @@ use crate::workspace::WorkspaceProfile;
 
 /// 服务那几条检查的归属。
 pub const SERVICE_SCOPE: &str = "MCP 服务";
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum DoctorLevel {
-    /// 正常。
-    Ok,
-    /// 现在能用，但有风险或将来会出问题。
-    Warn,
-    /// 已经坏了或一定起不来。
-    Fail,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct DoctorCheck {
-    /// 归属：`环境`、`MCP 服务`、`全局入口` 或项目名称。
-    pub scope: String,
-    pub label: String,
-    pub level: DoctorLevel,
-    pub detail: String,
-    /// 怎么修；正常项为空。
-    #[serde(default)]
-    pub fix: String,
-}
-
-impl DoctorCheck {
-    pub(super) fn ok(scope: &str, label: &str, detail: impl Into<String>) -> Self {
-        Self {
-            scope: scope.into(),
-            label: label.into(),
-            level: DoctorLevel::Ok,
-            detail: detail.into(),
-            fix: String::new(),
-        }
-    }
-
-    pub(super) fn warn(
-        scope: &str,
-        label: &str,
-        detail: impl Into<String>,
-        fix: impl Into<String>,
-    ) -> Self {
-        Self {
-            scope: scope.into(),
-            label: label.into(),
-            level: DoctorLevel::Warn,
-            detail: detail.into(),
-            fix: fix.into(),
-        }
-    }
-
-    fn fail(scope: &str, label: &str, detail: impl Into<String>, fix: impl Into<String>) -> Self {
-        Self {
-            scope: scope.into(),
-            label: label.into(),
-            level: DoctorLevel::Fail,
-            detail: detail.into(),
-            fix: fix.into(),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Diagnosis {
-    pub checks: Vec<DoctorCheck>,
-}
-
-impl Diagnosis {
-    pub fn count(&self, level: DoctorLevel) -> usize {
-        self.checks
-            .iter()
-            .filter(|check| check.level == level)
-            .count()
-    }
-
-    /// 没有任何 Fail 就算健康（Warn 不影响退出码）。
-    pub fn is_healthy(&self) -> bool {
-        self.count(DoctorLevel::Fail) == 0
-    }
-}
 
 /// 一个项目某项密钥是否已设置（Actions 用）。
 ///

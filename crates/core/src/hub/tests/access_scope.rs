@@ -119,6 +119,7 @@ fn completion_state_keeps_read_only_grant_and_workspace_boundaries() {
     assert_eq!(std::fs::read(foreign_path).unwrap(), foreign_before);
 }
 
+#[cfg(feature = "ccnm-bridge")]
 #[test]
 fn ccnm_rotation_keeps_the_lease_but_a_handle_does_not_keep_write_authority() {
     use crate::auth::GrantCreation;
@@ -190,6 +191,7 @@ fn ccnm_rotation_keeps_the_lease_but_a_handle_does_not_keep_write_authority() {
     assert!(f.spy.calls().is_empty());
 }
 
+#[cfg(feature = "ccnm-bridge")]
 #[test]
 fn ccnm_coding_never_lifts_hub_or_identity_limits() {
     let mut f = coding_fixture(RemoteSpy::new());

@@ -13,8 +13,8 @@ use tokio_tungstenite::tungstenite::{
 };
 use tokio_tungstenite::{Connector, WebSocketStream};
 
-use crate::bridge::peer::{Peer, PeerError, Transport};
 use crate::nodes::transport::{socket_config, WebSocketTransport, MAX_MESSAGE_BYTES};
+use gld_transport::peer::{Peer, PeerError, Transport};
 
 const WAIT: Duration = Duration::from_secs(5);
 // 仅测试用的自签 CA/localhost 证书与私钥；2020–2040 有效，不用于发行或连接真实机器。

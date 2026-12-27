@@ -18,20 +18,20 @@ impl WorkspaceService {
     }
 }
 
-impl From<crate::runtime::ServiceKind> for WorkspaceService {
-    fn from(kind: crate::runtime::ServiceKind) -> Self {
+impl From<gld_protocol::service::ServiceKind> for WorkspaceService {
+    fn from(kind: gld_protocol::service::ServiceKind) -> Self {
         match kind {
-            crate::runtime::ServiceKind::Mcp => Self::Mcp,
-            crate::runtime::ServiceKind::Actions => Self::Actions,
+            gld_protocol::service::ServiceKind::Mcp => Self::Mcp,
+            gld_protocol::service::ServiceKind::Actions => Self::Actions,
         }
     }
 }
 
-impl From<crate::tunnel::TunnelServiceKind> for WorkspaceService {
-    fn from(kind: crate::tunnel::TunnelServiceKind) -> Self {
+impl From<gld_protocol::service::TunnelServiceKind> for WorkspaceService {
+    fn from(kind: gld_protocol::service::TunnelServiceKind) -> Self {
         match kind {
-            crate::tunnel::TunnelServiceKind::Mcp => Self::Mcp,
-            crate::tunnel::TunnelServiceKind::Actions => Self::Actions,
+            gld_protocol::service::TunnelServiceKind::Mcp => Self::Mcp,
+            gld_protocol::service::TunnelServiceKind::Actions => Self::Actions,
         }
     }
 }

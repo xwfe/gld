@@ -400,6 +400,7 @@ fn failure_retention_and_explicit_pinning_do_not_claim_the_task_closed() {
     }
 }
 
+#[cfg(feature = "image-preview")]
 #[test]
 fn artifact_image_is_an_mcp_block_and_never_leaks_to_another_owner() {
     let fixture = Fixture::new(true);

@@ -49,6 +49,7 @@ mod native;
 #[cfg(test)]
 mod node_transport_tests;
 mod remote;
+#[cfg(feature = "tunnels")]
 pub mod runtime;
 mod schema;
 #[cfg(test)]
@@ -64,13 +65,19 @@ use serde_json::{json, Value};
 
 use crate::agent_context::render_skill_catalog_for_profile;
 use crate::auth::AuthContext;
-use crate::bridge::member::{CcnmMember, Mode};
+use crate::bridge::member::CcnmMember;
+#[cfg(any(test, feature = "ccnm-bridge"))]
+use crate::bridge::member::Mode;
+#[cfg(feature = "ccnm-bridge")]
 use crate::bridge::peer::PeerError;
-#[cfg(test)]
+#[cfg(feature = "ccnm-bridge")]
+use crate::bridge::session::CodingError;
+#[cfg(all(test, feature = "ccnm-bridge"))]
 use crate::bridge::session::Open;
-use crate::bridge::session::{CodingError, Connections};
+#[cfg(feature = "ccnm-bridge")]
 use crate::bridge::tools::{self as remote_tools, RemoteTool};
 use crate::data::DataStore;
+#[cfg(feature = "machine-mcp")]
 use crate::machine_mcp::{self, installed::Installed, relay::Relay};
 use crate::nodes::config::NodeAccess;
 use crate::nodes::NativeMember;
@@ -130,7 +137,10 @@ pub const HUB_TUNNEL_SECRET_KEYS: &[&str] = &["cloudflare_token", "openai_runtim
 pub fn public_base_url(settings: &AppSettings) -> String {
     let hub = &settings.hub;
     match hub.tunnel_type.as_str() {
+        #[cfg(feature = "tunnels")]
         "frp" => return crate::tunnel::standalone::frp_public_base(&frp_spec(hub), settings),
+        #[cfg(not(feature = "tunnels"))]
+        "frp" => return String::new(),
         "cloudflare" if hub.cloudflare_mode == "named" => {
             return hub.public_url.trim_end_matches('/').to_string()
         }
@@ -150,6 +160,7 @@ pub fn public_base_url(settings: &AppSettings) -> String {
 
 /// 服务那条 FRP 隧道的参数。`name` 也是它的 frpc 配置和日志目录名，和
 /// [`HUB_SCOPE`] 一样，于是 frpc 的日志就落在服务自己的日志目录里。
+#[cfg(feature = "tunnels")]
 pub fn frp_spec(hub: &HubConfig) -> crate::tunnel::standalone::FrpSpec<'_> {
     crate::tunnel::standalone::FrpSpec {
         name: HUB_SCOPE,
@@ -169,6 +180,51 @@ pub const WORKSPACE_CONTEXT: &str = "workspace_context";
 pub use inventory::known_owner_keys;
 pub(crate) use local::context_fingerprint;
 use {inventory::*, remote::*, schema::*};
+
+#[cfg(feature = "machine-mcp")]
+type HubRelay = Relay;
+
+#[cfg(not(feature = "machine-mcp"))]
+struct HubRelay;
+
+#[cfg(not(feature = "machine-mcp"))]
+impl HubRelay {
+    fn new() -> Self {
+        Self
+    }
+
+    fn holds_state(&self) -> bool {
+        false
+    }
+
+    fn retain(&self, _on: &[String]) {}
+
+    fn close_all(&self) {}
+}
+
+fn is_machine_mcp_tool(name: &str) -> bool {
+    #[cfg(feature = "machine-mcp")]
+    {
+        machine_mcp::is_tool(name)
+    }
+    #[cfg(not(feature = "machine-mcp"))]
+    {
+        let _ = name;
+        false
+    }
+}
+
+fn is_machine_mcp_call_tool(name: &str) -> bool {
+    #[cfg(feature = "machine-mcp")]
+    {
+        name == machine_mcp::relay::CALL
+    }
+    #[cfg(not(feature = "machine-mcp"))]
+    {
+        let _ = name;
+        false
+    }
+}
 
 /// 成员名单从哪儿来。
 enum Members {
@@ -293,11 +349,11 @@ pub struct Hub {
     /// 宿主注入实际节点表，执行代注入管道桥；节点自身不再转发到其他节点。
     node_bridge: Option<Arc<dyn NodeBridge>>,
     /// 转发本机装好的 MCP server（`gld mcp on` 开了才有东西）。
-    relay: Relay,
+    relay: HubRelay,
     /// 测试用：不读这台机器的 `~/.claude.json`，用给定的一份；也不真起进程。
-    #[cfg(test)]
+    #[cfg(all(test, feature = "machine-mcp"))]
     installed: Option<Installed>,
-    #[cfg(test)]
+    #[cfg(all(test, feature = "machine-mcp"))]
     opener: Option<Box<dyn toexec_mcp::Open>>,
     #[cfg(test)]
     managed_home: Option<PathBuf>,
@@ -319,7 +375,7 @@ impl Hub {
     }
 
     /// 测试用：成员名单固定，远端连接也用合成通道，不起任何子进程。
-    #[cfg(test)]
+    #[cfg(all(test, feature = "ccnm-bridge"))]
     fn fixed_with_opener(config: &HubConfig, fixed: Fixed, opener: Box<dyn Open>) -> Self {
         Self::with_members(
             config,
@@ -340,10 +396,10 @@ impl Hub {
             contexts: Mutex::new(HashMap::new()),
             connections: Arc::new(connections),
             node_bridge: None,
-            relay: Relay::new(),
-            #[cfg(test)]
+            relay: HubRelay::new(),
+            #[cfg(all(test, feature = "machine-mcp"))]
             installed: None,
-            #[cfg(test)]
+            #[cfg(all(test, feature = "machine-mcp"))]
             opener: None,
             #[cfg(test)]
             managed_home: None,
@@ -389,7 +445,7 @@ impl Hub {
         };
         let canonical = canonical_tool_name(name);
         // 本机 MCP server 的进程不分工作区，但有连接和会话，整个算一个“工作区”。
-        if machine_mcp::is_tool(canonical) {
+        if is_machine_mcp_tool(canonical) {
             return ExecutionRoute::Owned(MACHINE_MCP_ROUTE.into());
         }
         let args = crate::mcp::tool_arguments(name, &params);
@@ -460,13 +516,30 @@ impl Hub {
     }
 
     /// 测试用：换成内存里的 MCP server，装了哪些也由测试给。
-    #[cfg(test)]
+    #[cfg(all(test, feature = "machine-mcp"))]
     fn with_relay(mut self, opener: Box<dyn toexec_mcp::Open>, installed: Installed) -> Self {
         self.opener = Some(opener);
         self.installed = Some(installed);
         self
     }
 
+    #[cfg(not(feature = "machine-mcp"))]
+    fn call_relay(
+        &self,
+        _auth: &AuthContext,
+        tool: &str,
+        _args: &Value,
+        _settings: &AppSettings,
+    ) -> Value {
+        plain_result(tool_err(WorkspaceError::Tool {
+            code: "CAPABILITY_UNAVAILABLE",
+            message: format!("{tool} is disabled in this build (feature `machine-mcp` is off)."),
+            category: "capability",
+            retryable: false,
+        }))
+    }
+
+    #[cfg(feature = "machine-mcp")]
     fn call_relay(
         &self,
         auth: &AuthContext,
@@ -665,7 +738,7 @@ impl Hub {
                 &settings,
             ));
         }
-        if machine_mcp::is_tool(canonical) {
+        if is_machine_mcp_tool(canonical) {
             let args = crate::mcp::tool_arguments(name, params);
             return Ok(self.call_relay(auth, canonical, &args, &settings));
         }
@@ -700,7 +773,7 @@ impl Hub {
         }
 
         // 会话工具（begin/end）也是远端的，先分出去。
-        if remote_tools::is_session_tool(canonical) {
+        if is_remote_session_tool(canonical) {
             return Ok(match member {
                 Member::Remote(remote) => {
                     *routed = Some(Routed {
@@ -723,7 +796,7 @@ impl Hub {
         }
 
         // 原生节点复用项目工具；ccnm 的 remote_* 保持独立，绝不跨类型兜底执行。
-        match (remote_tools::find(canonical), member) {
+        match (find_remote_tool(canonical), member) {
             (remote_tool, Member::Native(native)) => {
                 *routed = Some(Routed { workspace_id: native.id.clone(), context: None });
                 if remote_tool.is_some() {
