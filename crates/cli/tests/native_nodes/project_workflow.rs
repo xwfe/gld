@@ -160,3 +160,184 @@ fn native_project_recovers_offline_test_result_without_replay() {
     );
     assert_no_daemon(&machine);
 }
+
+#[test]
+fn offline_revocation_reclaims_running_test_on_reconnect_without_disturbing_other_grant() {
+    const RECLAIM_FIXTURE: &str = r#"
+#[test]
+fn waits_for_release_or_revocation() {
+    std::fs::write("test-process", std::process::id().to_string()).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while !std::path::Path::new("finish-test").exists() {
+        assert!(std::time::Instant::now() < deadline, "test release timed out");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+"#;
+
+    let hub = Env::new();
+    let machine = Env::new();
+    let ids = projects(&machine, "offline-revoke");
+    command_tests::prepare_cargo_project(&machine, RECLAIM_FIXTURE);
+
+    let registered = register(&hub, "offline-revoke", TOKEN_A);
+    let handle =
+        gld_core::nodes::workspace_handle(registered["machine_id"].as_str().unwrap(), &ids[0]);
+    let (revoked_token, survivor_token) = {
+        let store = AccessStore::open_in(hub.home.path()).unwrap();
+        (
+            issue_node_token(
+                &store,
+                "offline-revoked",
+                ProjectScope::Selected(vec![handle.clone()]),
+                true,
+            ),
+            issue_node_token(
+                &store,
+                "offline-survivor",
+                ProjectScope::Selected(vec![handle.clone()]),
+                true,
+            ),
+        )
+    };
+
+    let mut service = hub.serve("local", "oauth");
+    service.token = survivor_token.clone();
+    service.workspace = handle.clone();
+    let relay = TlsRelay::new(service.port);
+    let mut cfg = config(&machine, &relay, &registered, TOKEN_A, &ids[..1]);
+    cfg["hub_url"] = json!(format!("https://localhost:{}", relay.port));
+    cfg["writable_workspaces"] = json!([ids[0]]);
+    cfg["runnable_workspaces"] = json!([ids[0]]);
+    let mut node = NodeProcess::start(
+        &machine,
+        &write_config(&machine, "offline-revoke.json", &cfg),
+    );
+    wait_until("native project not online", || {
+        project_online(&service, true)
+    });
+
+    let project = machine.project.path().join("api").canonicalize().unwrap();
+    let marker = project.join("test-process");
+    let call = |token: &str, name: &str, arguments: Value| {
+        let reply = post_json(
+            service.port,
+            "/mcp",
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": { "name": name, "arguments": arguments }
+            })
+            .to_string(),
+            Some(token),
+        );
+        assert_eq!(reply.status, 200, "{}", reply.body);
+        reply.json()["result"].clone()
+    };
+    let start_test = |token: &str| {
+        let result = call(
+            token,
+            "exec_command",
+            json!({
+                "workspace": handle,
+                "argv": ["cargo", "test", "--locked", "--offline"],
+                "yield_time_ms": 0,
+                "timeout_ms": 90000
+            }),
+        );
+        assert_eq!(result["structuredContent"]["ok"], true, "{result}");
+        let session = result["structuredContent"]["session_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        wait_until("fixture did not enter its test", || {
+            std::fs::read_to_string(&marker)
+                .ok()
+                .is_some_and(|s| s.parse::<u32>().is_ok())
+        });
+        let pid: u32 = std::fs::read_to_string(&marker).unwrap().parse().unwrap();
+        std::fs::remove_file(&marker).unwrap();
+        (session, pid)
+    };
+
+    let (session_a, pid_a) = start_test(&revoked_token);
+    let (session_b, pid_b) = start_test(&survivor_token);
+    let alive = |pid| gld_core::platform::platform().is_process_alive(pid);
+    assert!(alive(pid_a));
+    assert!(alive(pid_b));
+
+    // 断开 WSS 连接，使节点处于离线且两个测试仍在运行的状态。
+    let connections = relay.connections();
+    relay.set_available(false);
+    wait_until("WSS connection did not go offline", || {
+        relay.active.load(Ordering::SeqCst) == 0 && project_online(&service, false)
+    });
+
+    // 断网期间在 Hub 撤销第一个 grant：Hub 立即拒绝其 HTTP 请求，但离线节点上的进程此刻仍在跑。
+    let removed = hub.json(&["--json", "grant", "rm", "offline-revoked"]);
+    assert_eq!(removed["grant"]["status"], "revoked", "{removed}");
+    let refused = post_json(
+        service.port,
+        "/mcp",
+        &json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}).to_string(),
+        Some(&revoked_token),
+    );
+    assert_eq!(refused.status, 401, "{}", refused.body);
+    assert!(
+        alive(pid_a),
+        "node is still offline before reconnect reconciliation"
+    );
+    assert!(alive(pid_b));
+
+    // 恢复网络：节点重连上线前会先核对离线期间的撤销，只停掉被撤 grant 的运行中测试。
+    relay.set_available(true);
+    wait_until("same node did not republish its project", || {
+        project_online(&service, true)
+    });
+    assert!(relay.connections() > connections);
+    assert!(node.0.as_mut().unwrap().try_wait().unwrap().is_none());
+    wait_until("offline-revoked test still alive after reconnect", || {
+        !alive(pid_a)
+    });
+    let runs = runs_for(&machine, &project);
+    let revoked_record = runs.join(&session_a).join("run.json");
+    wait_until("revoked run record was not finalized as killed", || {
+        std::fs::read(&revoked_record)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+            .is_some_and(|r| r["status"] == "killed")
+    });
+
+    // 另一主体既读不到已撤会话，自己的运行中测试也毫发无损，放行后正常取回通过结果。
+    assert!(alive(pid_b), "surviving grant test must not be disturbed");
+    for tool in ["read_output", "kill_session"] {
+        let stolen = call(
+            &survivor_token,
+            tool,
+            json!({"workspace": handle, "session_id": session_a}),
+        );
+        assert_eq!(
+            stolen["structuredContent"]["error"]["code"], "SESSION_NOT_FOUND",
+            "{stolen}"
+        );
+    }
+    machine.write("api/finish-test", "");
+    wait_for_successful_record(&runs, &session_b);
+    let result = call(
+        &survivor_token,
+        "read_output",
+        json!({"workspace": handle, "session_id": session_b}),
+    );
+    assert_eq!(result["structuredContent"]["command_ok"], true, "{result}");
+    assert_eq!(result["structuredContent"]["exit_code"], 0, "{result}");
+    assert_eq!(result["structuredContent"]["complete"], true, "{result}");
+    assert!(
+        result["structuredContent"]["content"]
+            .as_str()
+            .unwrap()
+            .contains("1 passed; 0 failed"),
+        "{result}"
+    );
+    assert_no_daemon(&machine);
+}
