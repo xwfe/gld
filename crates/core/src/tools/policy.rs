@@ -464,7 +464,14 @@ pub fn validate_command_for_workspace(
     for key in ["workdir", "cwd"] {
         if let Some(workdir) = arguments.get(key).and_then(Value::as_str) {
             let path = Path::new(workdir);
-            if path.is_absolute() || path.components().any(|part| part == Component::ParentDir) {
+            if path.is_absolute()
+                || path.components().any(|part| {
+                    matches!(
+                        part,
+                        Component::ParentDir | Component::RootDir | Component::Prefix(_)
+                    )
+                })
+            {
                 return Err(PolicyError::new(
                     PolicyReason::WorkdirOutsideWorkspace,
                     "workdir must stay inside the configured workspace",
@@ -1404,6 +1411,10 @@ mod tests {
             json!({"cmd": "pwd", "env": {"A": "1"}}),
             json!({"cmd": "pwd", "timeout_ms": 3_600_000}),
             json!({"cmd": "pwd", "workdir": "/etc"}),
+            #[cfg(windows)]
+            json!({"cmd": "pwd", "workdir": "\\Windows"}),
+            #[cfg(windows)]
+            json!({"cmd": "pwd", "workdir": "C:foo"}),
         ];
         for args in &kept {
             assert!(
