@@ -427,7 +427,7 @@ mod access_tests {
                         issued.grant.credential.issued_at_unix_secs,
                     )
                     .unwrap();
-                let rotated = app.rotate_token_grant("rebuilt-client", None).unwrap();
+                let rotated = app.rotate_grant("rebuilt-client", None).unwrap();
                 assert_eq!(rotated.grant.id, issued.grant.id);
                 assert_eq!(rotated.grant.credential.revision, 2);
                 let rotated_json = serde_json::to_value(&rotated).unwrap();
@@ -528,12 +528,20 @@ mod access_tests {
                 }
                 let before = store.snapshot().unwrap();
                 let mut spec = GrantCreate::new("service-url");
-                assert!(app.rotate_token_grant("service-oauth", None).is_err());
+                assert!(app
+                    .rotate_grant(
+                        "service-oauth",
+                        Some(crate::auth::CredentialTtl::Seconds(3600)),
+                    )
+                    .is_err());
                 assert!(Arc::ptr_eq(&before, &store.snapshot().unwrap()));
                 spec.via = CredentialKind::Url;
                 spec.service_access = true;
                 assert!(app.create_grant(spec, Some(hub)).is_err());
                 assert!(Arc::ptr_eq(&before, &store.snapshot().unwrap()));
+                let rotated_oauth = app.rotate_grant("service-oauth", None).unwrap();
+                assert_eq!(rotated_oauth.grant.credential.revision, 2);
+                assert!(rotated_oauth.grant.permissions.service.user_prompts);
                 assert_eq!(app.list_grants().unwrap().len(), 2);
             })
         });

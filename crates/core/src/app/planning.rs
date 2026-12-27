@@ -257,7 +257,7 @@ mod tests {
             .collect();
 
         // 轮换凭据不换 grant_id，提请验收时的授权仍算有效。
-        app.rotate_token_grant(&grant_id, None).expect("rotate");
+        app.rotate_grant(&grant_id, None).expect("rotate");
         let accepted = app.accept_plan_review(&id, &plans[0]).expect("accept");
         assert_eq!(accepted.status, PlanStatus::Archived);
 
